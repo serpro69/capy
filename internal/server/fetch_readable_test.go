@@ -9,9 +9,15 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/table"
 	"github.com/serpro69/capy/internal/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 // syntheticGitHubToken matches the sanitizer's ghp_ pattern; it is not a real
@@ -215,6 +221,46 @@ func TestConvertHTMLToMarkdown_ArticleSelection(t *testing.T) {
 			want:    []string{"token", "export T=", "link"},
 			notWant: []string{"A1b2C3A1b2C3"},
 		},
+		{
+			name: "a token split across inline elements is redacted after escaping",
+			html: `<body><p>Key <span>ghp_</span><span>` + syntheticGitHubToken[4:] + `</span> rotates.</p>
+<p>Escaped <span>\</span><span>ghp_</span><span>` + syntheticGitHubToken[4:] + `</span> too.</p></body>`,
+			// The literal backslash keeps its escape; the token's escape is replaced.
+			want:    []string{`Key \[REDACTED\_SECRET\] rotates.`, `Escaped \\\[REDACTED\_SECRET\] too.`},
+			notWant: []string{"A1b2C3A1b2C3"},
+		},
+		{
+			name: "the tail of a token whose head was redacted on the tree goes too",
+			html: `<body><p>Key <span>sk-ant-` + strings.Repeat("A", 24) + `</span><span>TAILSECRET99</span> end.</p>
+<p>Whole ` + syntheticGitHubToken + `. Next sentence.</p></body>`,
+			want:    []string{`Key \[REDACTED\_SECRET\] end.`, `Whole \[REDACTED\_SECRET]. Next sentence.`},
+			notWant: []string{"TAILSECRET99"},
+		},
+		{
+			name:    "a redacted split token cannot become a link",
+			html:    `<body><p>Key <span>ghp_</span><span>` + syntheticGitHubToken[4:] + `</span>(appendix) end.</p></body>`,
+			want:    []string{`Key \[REDACTED\_SECRET\](appendix) end.`},
+			notWant: []string{"A1b2C3A1b2C3", "[REDACTED_SECRET](appendix)"},
+		},
+		{
+			name: "a redacted split token cannot close an earlier bracket",
+			html: `<body><p>[1 <span>ghp_</span><span>` + syntheticGitHubToken[4:] + `</span>(javascript:alert(1)) end.</p></body>`,
+			want: []string{`\[REDACTED\_SECRET\](javascript:alert(1))`},
+			// Only an unescaped "]" could close the page's "[".
+			notWant: []string{"A1b2C3A1b2C3", "SECRET](javascript"},
+		},
+		{
+			name:    "a dotted tail after a redacted head goes too",
+			html:    `<body><p>Set <span>token=` + strings.Repeat("a", 24) + `</span><span>..tail..secret99</span> now.</p></body>`,
+			want:    []string{`Set \[REDACTED\_SECRET\] now.`},
+			notWant: []string{"tail", "secret99"},
+		},
+		{
+			name:    "a split token without escapes is redacted before admission",
+			html:    `<body><p>Key <span>AKIA</span><span>ABCDEFGHIJKLMNOP</span> end.</p></body>`,
+			want:    []string{`Key \[REDACTED\_SECRET\] end.`},
+			notWant: []string{"ABCDEFGHIJKLMNOP"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -354,6 +400,7 @@ func TestFetchReadablePage_IndexedAsMarkdownAndSanitized(t *testing.T) {
 			disableSSRFValidation(t)
 			page := `<html><head><title>Ignored</title></head><body><nav>menu wombat</nav>
 <main><h1>Quokka Reference</h1><p>Token ` + syntheticGitHubToken + ` rotates daily.</p>
+<p>Split <span>ghp_</span><span>` + syntheticGitHubToken[4:] + `</span> token.</p>
 <private><p>private sentinel</p></private></main></body></html>`
 			ts := htmlServer(t, "text/html; charset=utf-8", &page)
 			srv := newTestServer(t, nil)
@@ -364,7 +411,8 @@ func TestFetchReadablePage_IndexedAsMarkdownAndSanitized(t *testing.T) {
 			// Tree-level placeholders pass through Markdown escaping.
 			assert.Contains(t, text, `REDACTED\_SECRET`)
 			assert.Contains(t, text, `REDACTED]`)
-			assert.NotContains(t, text, syntheticGitHubToken)
+			// The suffix alone: a split token renders escaped (ghp\_…).
+			assert.NotContains(t, text, syntheticGitHubToken[4:])
 			assert.NotContains(t, text, "private sentinel")
 			assert.NotContains(t, text, "wombat")
 
@@ -378,7 +426,7 @@ func TestFetchReadablePage_IndexedAsMarkdownAndSanitized(t *testing.T) {
 			for _, c := range chunks {
 				stored.WriteString(c.Content)
 			}
-			assert.NotContains(t, stored.String(), syntheticGitHubToken)
+			assert.NotContains(t, stored.String(), syntheticGitHubToken[4:])
 			assert.NotContains(t, stored.String(), "private sentinel")
 			assert.NotContains(t, stored.String(), "wombat")
 		})
@@ -458,4 +506,265 @@ func TestFetchReadablePage_UTF16XHTML(t *testing.T) {
 			assert.NotContains(t, resultText(r), "✗")
 		})
 	}
+}
+
+func raggedTable(cols, rows int) string {
+	var sb strings.Builder
+	sb.WriteString("<body><table><tr>")
+	for range cols {
+		sb.WriteString("<td>h</td>")
+	}
+	sb.WriteString("</tr>")
+	for range rows {
+		sb.WriteString("<tr><td>r</td></tr>")
+	}
+	sb.WriteString("</table></body>")
+	return sb.String()
+}
+
+// tableCharge normalizes and expands a parsed page the way conversion does
+// and returns the charged table bytes.
+func tableCharge(t *testing.T, page string) (int, bool) {
+	t.Helper()
+	doc, err := html.Parse(strings.NewReader(page))
+	require.NoError(t, err)
+	normalizeStructure(doc)
+	return expandTables(doc, store.DefaultMaxSourceBytes)
+}
+
+// pluginMarkdown renders page with the pinned table plugin alone, spans and
+// all, for comparison with capy's expansion.
+func pluginMarkdown(t *testing.T, page string) string {
+	t.Helper()
+	conv := converter.NewConverter(converter.WithPlugins(base.NewBasePlugin(), commonmark.NewCommonmarkPlugin(),
+		table.NewTablePlugin(table.WithCellPaddingBehavior(table.CellPaddingBehaviorMinimal))))
+	md, err := conv.ConvertString(page)
+	require.NoError(t, err)
+	return strings.TrimSpace(md)
+}
+
+// The table renderer fills every row to the widest row and expands spans into
+// cells, so grid tables share the output budget with link destinations and
+// have their spans expanded before rendering.
+func TestConvertHTMLToMarkdown_TableBudget(t *testing.T) {
+	row := func(width int) int { return width*tableCellCost + tableRowCost }
+	t.Run("grid cost", func(t *testing.T) {
+		tests := []struct {
+			name string
+			html string
+			want int
+		}{
+			{"plain 3x2", `<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr><tr><td>e</td><td>f</td></tr></table>`, (3 + 2) * row(2)},
+			{"colspan widens", `<table><thead><tr><th colspan="4">h</th></tr></thead><tbody><tr><td>a</td></tr></tbody></table>`, (2 + 2) * row(4)},
+			{"rowspan pushes later cells right", `<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><td>c</td></tr></table>`, (2 + 2) * row(2)},
+			{"rowspan ends at the last row", `<table><tr><td>a</td></tr><tr><td rowspan="500">b</td></tr></table>`, (2 + 2) * row(1)},
+			{"rowspan zero fills its row group", `<table><tbody><tr><td rowspan="0">a</td><td>b</td></tr><tr><td>c</td></tr><tr><td>d</td></tr></tbody><tbody><tr><td>e</td></tr></tbody></table>`, (4 + 2) * row(2)},
+			{"spans are clamped as browsers do", `<table><tr><td colspan="10000">a</td></tr>` + strings.Repeat(`<tr><td>b</td></tr>`, 100) + `</table>`, (101 + 2) * row(maxColspan)},
+			{"invalid spans count as one", `<table><tr><td colspan="0" rowspan="x">a</td></tr></table>`, (1 + 2) * row(1)},
+			// Every table is charged for its own rows; nested ones on their own.
+			{"outer and nested table", `<table><tr><td><table><tr><td>x</td></tr></table></td></tr></table>`, 2 * (1 + 2) * row(1)},
+			{"table holding a list", `<table><tr><td colspan="9"><ul><li>x</li></ul></td></tr></table>`, (1 + 2) * row(9)},
+			{"presentation table", `<table role="presentation"><tr><td colspan="9">x</td></tr></table>`, 0},
+			{"row header after a rowspan keeps its column", `<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><th>h</th></tr></table>`, (2 + 2) * row(2)},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				got, ok := tableCharge(t, tt.html)
+				require.True(t, ok)
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	})
+
+	t.Run("simple spans render as the plugin renders them", func(t *testing.T) {
+		for name, page := range map[string]string{
+			"colspan":           `<table><tr><th>a</th><th>b</th><th>c</th></tr><tr><td colspan="2">wide</td><td>z</td></tr></table>`,
+			"rowspan first col": `<table><tr><th>k</th><th>v</th></tr><tr><td rowspan="2">key</td><td>one</td></tr><tr><td>two</td></tr></table>`,
+			"both":              `<table><tr><th>a</th><th>b</th><th>c</th></tr><tr><td rowspan="2" colspan="2">block</td><td>x</td></tr><tr><td>y</td></tr></table>`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				md, err := convertHTMLToMarkdown(`<body>`+page+`</body>`, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+				require.NoError(t, err)
+				assert.Equal(t, pluginMarkdown(t, `<body>`+page+`</body>`), strings.TrimSpace(md))
+			})
+		}
+	})
+
+	t.Run("rendered tables stay within the charge", func(t *testing.T) {
+		for name, page := range map[string]string{
+			"ragged":      raggedTable(60, 60),
+			"spans":       `<body><table><tr><td rowspan="40" colspan="40">x</td><td>y</td></tr>` + strings.Repeat(`<tr><td>z</td></tr>`, 40) + `</table></body>`,
+			"long column": `<body><table><tr><td>` + strings.Repeat("w", 5000) + `</td></tr>` + strings.Repeat("<tr><td>a</td></tr>", 500) + `</table></body>`,
+			"one column":  `<body><table><tr><td>x</td></tr></table></body>`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				charged, ok := tableCharge(t, page)
+				require.True(t, ok)
+				md, err := convertHTMLToMarkdown(page, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+				require.NoError(t, err)
+				var text int // visible cell text
+				for _, s := range []string{"x", "y", "z", "w", "a", "r", "h"} {
+					text += strings.Count(md, s)
+				}
+				assert.LessOrEqual(t, len(strings.TrimSpace(md)), charged+text, "the grid charge plus the cell text bounds the rendering")
+			})
+		}
+	})
+
+	t.Run("oversized grids fail before rendering", func(t *testing.T) {
+		// Spans are clamped to browser limits (colspan 1000), so the span
+		// shapes use enough rows to exceed the default limit after clamping.
+		for name, page := range map[string]string{
+			"ragged rows":         raggedTable(3000, 3000),
+			"rowspan and colspan": `<body><table><tr><td rowspan="100000" colspan="100000">x</td></tr>` + strings.Repeat(`<tr><td>y</td></tr>`, 1000) + `</table></body>`,
+			// The list keeps the table from rendering as a grid until link
+			// rewriting removes the textless link holding it.
+			"list in a removed link": `<body><p>text</p><table><tr><td colspan="99999999"><a href="/x"><ul></ul></a>x</td></tr>` + strings.Repeat(`<tr><td>y</td></tr>`, 1000) + `</table></body>`,
+			// The renderer's own rewriting removes or renames these before it
+			// decides whether to draw a grid.
+			"rule in bold":        `<body><p>t</p><table><tr><td colspan="99999999">x<b><hr></b></td></tr>` + strings.Repeat(`<tr><td>y</td></tr>`, 1000) + `</table></body>`,
+			"heading in emphasis": `<body><p>t</p><table><tr><td colspan="99999999">x<em><h2>y</h2></em></td></tr>` + strings.Repeat(`<tr><td>y</td></tr>`, 1000) + `</table></body>`,
+			"list in bold":        `<body><p>t</p><table><tr><td colspan="99999999">x<b><ul><li>z</li></ul></b></td></tr>` + strings.Repeat(`<tr><td>y</td></tr>`, 1000) + `</table></body>`,
+			"rule in code":        `<body><p>t</p><table><tr><td colspan="99999999">x<code><hr></code></td></tr>` + strings.Repeat(`<tr><td>y</td></tr>`, 1000) + `</table></body>`,
+			"empty table in code": `<body><p>t</p><table><tr><td colspan="99999999">x<code><table></table></code></td></tr>` + strings.Repeat(`<tr><td>y</td></tr>`, 1000) + `</table></body>`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				start := time.Now()
+				md, err := convertHTMLToMarkdown(page, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+				require.ErrorContains(t, err, fmt.Sprintf("rendered tables and resolved link destinations exceed the %d-byte source limit", store.DefaultMaxSourceBytes))
+				assert.Empty(t, md)
+				assert.Less(t, time.Since(start), 5*time.Second)
+			})
+		}
+	})
+
+	t.Run("huge spans are clamped, not overflowed", func(t *testing.T) {
+		page := `<body><table><tr><td colspan="9223372036854775807">x</td><td colspan="9223372036854775807">y</td></tr></table></body>`
+		charged, ok := tableCharge(t, page)
+		require.True(t, ok)
+		assert.Equal(t, (1+2)*row(2*maxColspan), charged)
+		_, err := convertHTMLToMarkdown(page, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+		require.NoError(t, err)
+	})
+
+	t.Run("foreign table parts are not cells", func(t *testing.T) {
+		for name, page := range map[string]string{
+			"svg colspan":      `<body><table><tr><td>a<svg><td colspan="2000000">x</td></svg></td></tr>` + strings.Repeat(`<tr><td>b</td></tr>`, 1000) + `</table></body>`,
+			"mathml spans":     `<body><table><tr><td>a<math><td rowspan="100000" colspan="100000">x</td></math></td></tr></table></body>`,
+			"nested svg cells": `<body><table><tr><td><svg>` + strings.Repeat("<td>", 200) + strings.Repeat("word ", 2000) + `</svg></td></tr></table></body>`,
+			"foreign row":      `<body><table><tr><td>a<svg><tr><td colspan="99999">x</td></tr></svg></td></tr></table></body>`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				start := time.Now()
+				md, err := convertHTMLToMarkdown(page, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+				require.NoError(t, err)
+				assert.Less(t, len(md), 2*len(page))
+				assert.Less(t, time.Since(start), 5*time.Second)
+			})
+		}
+	})
+
+	t.Run("deep blockquotes and lists are flattened", func(t *testing.T) {
+		lines := strings.Repeat("ab<br>", 2000)
+		for name, page := range map[string]string{
+			"blockquotes": "<body>" + strings.Repeat("<blockquote>", 200) + lines + strings.Repeat("</blockquote>", 200) + "</body>",
+			"lists":       "<body>" + strings.Repeat("<ul><li>", 200) + lines + strings.Repeat("</li></ul>", 200) + "</body>",
+			"mixed":       "<body>" + strings.Repeat("<ol><li><blockquote>", 100) + lines + strings.Repeat("</blockquote></li></ol>", 100) + "</body>",
+			"bare lists":  "<body>" + strings.Repeat("<ul>", 200) + lines + strings.Repeat("</ul>", 200) + "</body>",
+			"stray items": "<body>" + strings.Repeat("<li><blockquote>", 100) + lines + strings.Repeat("</blockquote></li>", 100) + "</body>",
+		} {
+			t.Run(name, func(t *testing.T) {
+				md, err := convertHTMLToMarkdown(page, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+				require.NoError(t, err)
+				assert.Equal(t, 2000, strings.Count(md, "ab"))
+				// At most maxNesting levels of a few prefix bytes per line.
+				assert.Less(t, len(md), 2000*(len("ab\n")+4*maxNesting+2))
+			})
+		}
+	})
+
+	t.Run("spans parse like HTML", func(t *testing.T) {
+		md, err := convertHTMLToMarkdown(`<body><table><tr><td colspan=" +2x">a</td><td>b</td></tr><tr><td>c</td><td>d</td><td>e</td></tr></table></body>`,
+			"text/html", testPageURL, store.DefaultMaxSourceBytes)
+		require.NoError(t, err)
+		assert.Contains(t, md, "| a |  | b |", `colspan=" +2x" spans two columns`)
+		charged, ok := tableCharge(t, `<table><tr><td colspan="99999999999999999999999">a</td></tr></table>`)
+		require.True(t, ok)
+		assert.Equal(t, (1+2)*row(maxColspan), charged, "a value past the integer range saturates at the clamp")
+	})
+
+	t.Run("rowspan zero is not clamped", func(t *testing.T) {
+		rows := maxRowspan + 3
+		doc, err := html.Parse(strings.NewReader(`<table><tr><td rowspan="0">a</td><td>b</td></tr>` + strings.Repeat(`<tr><td>c</td></tr>`, rows-1) + `</table>`))
+		require.NoError(t, err)
+		normalizeStructure(doc)
+		_, ok := expandTables(doc, store.DefaultMaxSourceBytes)
+		require.True(t, ok)
+		last := ownRows(findElement(doc, atom.Table))[rows-1]
+		first := last.FirstChild
+		for first != nil && first.Type != html.ElementNode {
+			first = first.NextSibling
+		}
+		require.NotNil(t, first)
+		assert.Nil(t, first.FirstChild, "the last row's first column is still covered by the zero rowspan")
+	})
+
+	t.Run("row groups bound rowspans", func(t *testing.T) {
+		md, err := convertHTMLToMarkdown(`<body><table><tbody><tr><td rowspan="0">a</td><td>b</td></tr><tr><td>c</td></tr></tbody>`+
+			`<tbody><tr><td>d</td><td>e</td></tr></tbody></table></body>`, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+		require.NoError(t, err)
+		assert.Contains(t, md, "|  | c |")
+		assert.Contains(t, md, "| d | e |", "a rowspan does not reach into the next row group")
+	})
+
+	t.Run("cells outside a row are unwrapped", func(t *testing.T) {
+		doc, err := html.Parse(strings.NewReader(`<table><caption>cap</caption><tr><td>y</td></tr></table>`))
+		require.NoError(t, err)
+		caption := findElement(doc, atom.Caption)
+		require.NotNil(t, caption)
+		// Foreign content can leave an HTML header cell outside any row; the
+		// renderer would take its parent as the header row and read its spans.
+		th := &html.Node{Type: html.ElementNode, Data: "th", DataAtom: atom.Th, Attr: []html.Attribute{{Key: "colspan", Val: "99999999"}}}
+		th.AppendChild(&html.Node{Type: html.TextNode, Data: "x"})
+		caption.AppendChild(th)
+		normalizeStructure(doc)
+		assert.Nil(t, findElement(caption, atom.Th))
+		assert.Contains(t, attrValue(caption, "colspan")+caption.LastChild.Data, "x")
+		cost, ok := expandTables(doc, store.DefaultMaxSourceBytes)
+		require.True(t, ok)
+		assert.Equal(t, (1+2)*row(1), cost)
+	})
+
+	t.Run("a promoted row header keeps its column", func(t *testing.T) {
+		md, err := convertHTMLToMarkdown(`<body><table><tr><td rowspan="2">a</td><td>b</td></tr><tr><th>h</th></tr></table></body>`, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+		require.NoError(t, err)
+		assert.Contains(t, md, "|  | h |")
+	})
+
+	t.Run("cloned link titles and long list starts are dropped", func(t *testing.T) {
+		title := strings.Repeat("t", 10000)
+		md, err := convertHTMLToMarkdown(`<body><p><a href="https://x.test/" title="`+title+`">link`+strings.Repeat("<p>y", 1000)+`</body>`, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+		require.NoError(t, err)
+		assert.NotContains(t, md, "ttttt")
+		md, err = convertHTMLToMarkdown(`<body><p>text <svg><a href="https://x.test/" title="`+title+`"><text>svg link</text></a></svg></p></body>`, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+		require.NoError(t, err)
+		assert.NotContains(t, md, "ttttt", "titles are dropped on SVG anchors too")
+		lines := strings.Repeat("ab<br>", 2000)
+		page := "<body>" + strings.Repeat(`<ol start="999999999999999999"><li>`, 8) + lines + strings.Repeat("</li></ol>", 8) + "</body>"
+		md, err = convertHTMLToMarkdown(page, "text/html", testPageURL, store.DefaultMaxSourceBytes)
+		require.NoError(t, err)
+		assert.NotContains(t, md, "999999999999999999")
+		assert.Less(t, len(md), 2000*(len("ab\n")+4*maxNesting+2))
+	})
+
+	t.Run("tables and links share the budget", func(t *testing.T) {
+		table := `<table><tr><td>a</td></tr></table>`
+		link := `<p><a href="/next">next</a></p>`
+		dest := "https://docs.example.test/next"
+		tableCost := (1 + 2) * row(1)
+		_, err := convertHTMLToMarkdown(`<body>`+table+link+`</body>`, "text/html", testPageURL, tableCost+len(dest))
+		require.NoError(t, err)
+		_, err = convertHTMLToMarkdown(`<body>`+table+link+`</body>`, "text/html", testPageURL, tableCost+len(dest)-1)
+		require.ErrorContains(t, err, "rendered tables and resolved link destinations exceed")
+	})
 }

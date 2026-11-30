@@ -275,3 +275,25 @@ func TestStripPrivateLeavesSecretPatterns(t *testing.T) {
 		t.Errorf("StripPrivate(%q) = %q, want %q", input, got, want)
 	}
 }
+
+func TestSecretRanges(t *testing.T) {
+	pat := "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij"
+	input := "a " + pat + " b token=" + pat + " <private>x</private>"
+	got := SecretRanges(input)
+	// The PAT and the key=value match overlapping the second PAT merge.
+	want := [][2]int{{2, 2 + len(pat)}, {strings.Index(input, "token="), strings.Index(input, " <private>")}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("SecretRanges = %v, want %v", got, want)
+	}
+	// A placeholder joined to token characters is the tail of a redacted
+	// secret; a sentence's full stop is not.
+	tail := "x " + RedactedSecret + "TAIL99.more end " + RedactedSecret + ". done"
+	got = SecretRanges(tail)
+	start := strings.Index(tail, RedactedSecret)
+	if len(got) != 1 || got[0] != [2]int{start, strings.Index(tail, " end")} {
+		t.Errorf("SecretRanges(%q) = %v, want one range over the first placeholder and its tail", tail, got)
+	}
+	if r := SecretRanges("nothing secret here"); r != nil {
+		t.Errorf("SecretRanges without a match = %v, want nil", r)
+	}
+}

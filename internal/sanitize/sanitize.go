@@ -1,7 +1,9 @@
 package sanitize
 
 import (
+	"cmp"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -75,4 +77,40 @@ func StripSecrets(content string) string {
 	}
 
 	return content
+}
+
+// redactedTailRe matches a secret placeholder directly followed by token
+// characters: the rest of a secret whose head was redacted while its tail sat
+// in a separate piece of text. Periods count only when a token character
+// follows them, so a sentence ending after a placeholder keeps its full stop.
+var redactedTailRe = regexp.MustCompile(regexp.QuoteMeta(RedactedSecret) + `(?:[A-Za-z0-9_\-/+]|\.+[A-Za-z0-9_\-/+])+`)
+
+// rangePatterns are the patterns SecretRanges reports.
+var rangePatterns = append(slices.Clone(secretPatterns), redactedTailRe)
+
+// SecretRanges returns the sorted, merged byte ranges [start, end) of content
+// that any secret pattern matches, for a caller that detects secrets in one
+// representation and redacts the corresponding bytes of another. A secret
+// placeholder joined to the token characters that follow it is reported as
+// one range. Private tags are not reported.
+func SecretRanges(content string) [][2]int {
+	var ranges [][2]int
+	for _, pat := range rangePatterns {
+		for _, m := range pat.FindAllStringIndex(content, -1) {
+			ranges = append(ranges, [2]int{m[0], m[1]})
+		}
+	}
+	if len(ranges) == 0 {
+		return nil
+	}
+	slices.SortFunc(ranges, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
+	merged := ranges[:1]
+	for _, r := range ranges[1:] {
+		if last := &merged[len(merged)-1]; r[0] <= last[1] {
+			last[1] = max(last[1], r[1])
+			continue
+		}
+		merged = append(merged, r)
+	}
+	return merged
 }
