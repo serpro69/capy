@@ -10,6 +10,8 @@
 `capy_fetch_and_index` redacts `<private>` regions and recognized secrets in
 fetched HTML before rendering it to Markdown, because the renderer's Markdown
 escaping (`ghp_` → `ghp\_`) hides token prefixes from the store's sanitizer.
+It also redacts the rendered Markdown with escapes ignored (a token split
+across inline elements is joined only by the renderer).
 The store's `max_source_bytes` gate therefore measures the converted,
 already-redacted Markdown for HTML responses. An over-limit page whose redaction
 savings bring it under the limit is admitted. This is a deliberate exception to
@@ -19,6 +21,10 @@ placeholder length; a `<private>` region is
 replaced entirely, so a page can be admitted after removing private content
 larger than the limit. Decided in
 [readable fetched pages](../feat/wip/readable-fetched-pages/tasks.md) Task 1.
+The same feature later charged resolved link destinations (Task 2) and, on
+2026-11-30, table grids (Task 3) against this limit during conversion, before
+rendering: they are the main ways a rendering outgrows the response body.
+Other parser and renderer costs are not bounded by this limit (issue #169).
 
 ## Amendment: admission limits versus stored expansion (2026-10-12)
 

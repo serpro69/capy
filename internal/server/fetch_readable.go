@@ -50,7 +50,9 @@ const htmlCharsetPrescanLen = 1024
 // root has no <h1>, but a title alone never makes an empty page readable.
 //
 // Links resolve against finalURL, the response URL after redirects; see
-// rewriteReferences for the destination rules and the maxSourceBytes budget.
+// rewriteReferences for the destination rules. normalizeStructure and
+// expandTables keep the renderer's work proportional to the page; link
+// destinations and then tables share the maxSourceBytes budget.
 func convertHTMLToMarkdown(body, contentType string, finalURL *url.URL, maxSourceBytes int) (string, error) {
 	decoded, err := decodeHTML(body, contentType)
 	if err != nil {
@@ -89,8 +91,15 @@ func convertHTMLToMarkdown(body, contentType string, finalURL *url.URL, maxSourc
 	if root == nil {
 		return "", errNoReadableContent
 	}
-	if err := rewriteReferences(root, finalURL, maxSourceBytes); err != nil {
+	normalizeStructure(root)
+	// Link destinations and tables share the output budget: they are the
+	// parts of the rendering that can outgrow the response body.
+	spent, err := rewriteReferences(root, finalURL, maxSourceBytes)
+	if err != nil {
 		return "", err
+	}
+	if _, ok := expandTables(root, maxSourceBytes-spent); !ok {
+		return "", outputBudgetError(maxSourceBytes)
 	}
 	// After the rewrite, so text that image replacement and link removal made
 	// adjacent is redacted as the one string the renderer will emit.
@@ -113,7 +122,9 @@ func convertHTMLToMarkdown(body, contentType string, finalURL *url.URL, maxSourc
 		converter.WithPlugins(
 			base.NewBasePlugin(),
 			commonmark.NewCommonmarkPlugin(),
-			table.NewTablePlugin(),
+			// Aligned padding repeats each column's widest cell width on every
+			// row, so one long cell times many rows outgrows any body size.
+			table.NewTablePlugin(table.WithCellPaddingBehavior(table.CellPaddingBehaviorMinimal)),
 		),
 	)
 	md, err := conv.ConvertNode(root)
@@ -123,7 +134,66 @@ func convertHTMLToMarkdown(body, contentType string, finalURL *url.URL, maxSourc
 	if len(bytes.TrimSpace(md)) == 0 {
 		return "", errNoReadableContent
 	}
-	return string(md), nil
+	return redactEscapedSecrets(string(md)), nil
+}
+
+// escapedRedactedSecret is the secret placeholder as the renderer escapes it,
+// with both brackets escaped, so a placeholder inserted after rendering can
+// neither open a Markdown link with following text such as "(url)" nor close
+// one opened by an earlier unmatched "[".
+var escapedRedactedSecret = strings.NewReplacer("[", `\[`, "]", `\]`, "_", `\_`).Replace(sanitize.RedactedSecret)
+
+// redactEscapedSecrets redacts secrets that only the renderer assembles: a
+// token split across inline elements (<span>ghp_</span><span>…</span>) is
+// joined in the output and often escaped there (ghp\_…), so neither redactTree
+// nor the store's sanitizer sees it whole. When redactTree already replaced
+// the head of such a token, the placeholder and the remaining tail are
+// redacted together. Matches are found in a copy without Markdown backslash
+// escapes and the corresponding bytes of md are replaced. It runs on every
+// page, escaped or not, so the store's size check never measures a secret
+// the renderer joined. A literal "\_" inside code may be read as an escape,
+// which can only redact more.
+func redactEscapedSecrets(md string) string {
+	plain := md
+	var escaped []int // plain offsets of escaped bytes, ascending
+	if strings.Contains(md, `\`) {
+		var b strings.Builder
+		b.Grow(len(md))
+		for i := 0; i < len(md); i++ {
+			if md[i] == '\\' && i+1 < len(md) && isASCIIPunct(md[i+1]) {
+				escaped = append(escaped, b.Len())
+				i++ // drop the escape; keep the escaped byte, even a backslash
+			}
+			b.WriteByte(md[i])
+		}
+		plain = b.String()
+	}
+	ranges := sanitize.SecretRanges(plain)
+	if len(ranges) == 0 {
+		return md
+	}
+	// A plain offset maps to md past the escapes dropped before it, so a
+	// match's start includes its own escape and its end includes none after.
+	mdOffset := func(p int) int {
+		before, _ := slices.BinarySearch(escaped, p)
+		return p + before
+	}
+	var out strings.Builder
+	out.Grow(len(md))
+	prev := 0
+	for _, r := range ranges {
+		start, end := mdOffset(r[0]), mdOffset(r[1])
+		out.WriteString(md[prev:start])
+		out.WriteString(escapedRedactedSecret)
+		prev = end
+	}
+	out.WriteString(md[prev:])
+	return out.String()
+}
+
+// isASCIIPunct reports the bytes CommonMark lets a backslash escape.
+func isASCIIPunct(b byte) bool {
+	return strings.IndexByte("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", b) >= 0
 }
 
 // decodeHTML returns body as UTF-8. The encoding comes from a byte-order mark,
@@ -401,6 +471,13 @@ func pruneUnreadable(doc *html.Node) {
 				if drop {
 					f.n.RemoveChild(c)
 				} else {
+					if c.Data == "a" {
+						// The parser clones a formatting element, attributes
+						// included, into every block it reopens it in, and the
+						// renderer writes a link's title each time; titles are
+						// not indexed.
+						c.Attr = slices.DeleteFunc(c.Attr, func(a html.Attribute) bool { return a.Key == "title" })
+					}
 					stack = append(stack, frame{c, f.inArticle || c.DataAtom == atom.Article})
 				}
 			}
@@ -470,6 +547,13 @@ func hiddenElement(n *html.Node) bool {
 		}
 	}
 	for _, a := range n.Attr {
+		switch a.Key {
+		case "hidden", "aria-hidden", "role", "style":
+		default:
+			// Only these values are read; others, such as titles the parser
+			// cloned into many blocks, are left untouched.
+			continue
+		}
 		val := strings.ToLower(strings.TrimSpace(a.Val))
 		switch a.Key {
 		case "hidden":
@@ -563,12 +647,11 @@ func selectReadableRoot(doc *html.Node) *html.Node {
 // the alt text as its label. A link without visible text is removed. Any
 // other link stays a link only when linkResolver accepts its destination;
 // otherwise it is replaced by its children. Destinations count against
-// maxSourceBytes: links are the only step that can make the output larger
-// than the body, so exceeding the limit fails before rendering, like any
-// conversion failure. Links inside code elements are left alone because the
+// maxSourceBytes and the total is returned for the table share: exceeding
+// the limit fails before rendering, like any conversion failure. Links inside code elements are left alone because the
 // renderer emits only their text, and a link inside a link is unwrapped, as
 // the renderer would.
-func rewriteReferences(root *html.Node, finalURL *url.URL, maxSourceBytes int) error {
+func rewriteReferences(root *html.Node, finalURL *url.URL, maxSourceBytes int) (spent int, err error) {
 	var images, links, nested []*html.Node
 	type frame struct {
 		n              *html.Node
@@ -621,9 +704,7 @@ func rewriteReferences(root *html.Node, finalURL *url.URL, maxSourceBytes int) e
 		dest, cost, ok := resolver.resolve(attrValue(a, "href"))
 		total += cost
 		if total > maxSourceBytes {
-			// total stops at the first destination over the limit, so name the
-			// limit rather than a misleading partial size.
-			return fmt.Errorf("resolved link destinations exceed the %d-byte source limit (configure store.max_source_bytes to adjust)", maxSourceBytes)
+			return 0, outputBudgetError(maxSourceBytes)
 		}
 		if !ok {
 			unwrapElement(a)
@@ -632,7 +713,306 @@ func rewriteReferences(root *html.Node, finalURL *url.URL, maxSourceBytes int) e
 		a.Attr = slices.DeleteFunc(a.Attr, func(attr html.Attribute) bool { return attr.Key == "href" })
 		a.Attr = append(a.Attr, html.Attribute{Key: "href", Val: dest})
 	}
-	return nil
+	return total, nil
+}
+
+// maxNesting caps the blockquote and list levels the renderer sees. It
+// writes each nested line once per enclosing level and prefixes it at every
+// level, so deep nesting multiplies both output and allocation.
+const maxNesting = 8
+
+// maxListStart bounds the characters of an ordered list's start number,
+// which sets the indent of every continuation line in the list.
+const maxListStart = 4
+
+// tableStructure names the table elements the renderer matches by name in
+// any namespace.
+var tableStructure = map[string]bool{
+	"table": true, "caption": true, "colgroup": true, "col": true,
+	"thead": true, "tbody": true, "tfoot": true, "tr": true, "td": true, "th": true,
+}
+
+// normalizeStructure reshapes the selected root so the renderer's work stays
+// proportional to its input:
+//   - table parts outside the shape the parser normally builds are unwrapped
+//     (see misplacedTablePart): the table renderer matches rows and cells by
+//     name among all descendants, so it would count them as further rows or
+//     cells, with their spans, and render each nested cell again inside its
+//     parent;
+//   - blockquotes, lists and stray list items nested deeper than maxNesting
+//     become plain blocks, keeping their text; an item of a flattened list
+//     then counts as stray and is flattened too;
+//   - an ordered list's start number is dropped when it is longer than
+//     maxListStart characters.
+func normalizeStructure(root *html.Node) {
+	type frame struct {
+		n     *html.Node
+		depth int
+	}
+	stack := []frame{{root, 0}}
+	for len(stack) > 0 {
+		f := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for c := f.n.FirstChild; c != nil; {
+			next := c.NextSibling
+			if c.Type != html.ElementNode {
+				c = next
+				continue
+			}
+			if misplacedTablePart(c) {
+				// Rescan the unwrapped children in place.
+				if first := c.FirstChild; first != nil {
+					next = first
+				}
+				unwrapElement(c)
+				c = next
+				continue
+			}
+			child := frame{c, f.depth}
+			if c.Namespace == "" {
+				if c.DataAtom == atom.Ol && len(strings.TrimSpace(attrValue(c, "start"))) > maxListStart {
+					c.Attr = slices.DeleteFunc(c.Attr, func(a html.Attribute) bool { return a.Key == "start" })
+				}
+				if nestsPrefix(c) {
+					if f.depth >= maxNesting {
+						toBlock(c)
+					} else {
+						child.depth++
+					}
+				}
+			}
+			stack = append(stack, child)
+			c = next
+		}
+	}
+}
+
+// misplacedTablePart reports a table part outside the shape the parser
+// builds for ordinary markup: any part in SVG or MathML, a cell whose parent
+// is not a row, a row outside a row group or table, and a row group, caption
+// or column group outside a table. Foreign content and its integration points
+// can leave HTML cells and rows elsewhere; expandTables relies on each cell
+// being a child of its row.
+func misplacedTablePart(n *html.Node) bool {
+	if !tableStructure[n.Data] {
+		return false
+	}
+	if n.Namespace != "" {
+		return true
+	}
+	parentIs := func(as ...atom.Atom) bool {
+		p := n.Parent
+		return p != nil && p.Type == html.ElementNode && p.Namespace == "" && slices.Contains(as, p.DataAtom)
+	}
+	switch n.DataAtom {
+	case atom.Td, atom.Th:
+		return !parentIs(atom.Tr)
+	case atom.Tr:
+		return !parentIs(atom.Table, atom.Thead, atom.Tbody, atom.Tfoot)
+	case atom.Thead, atom.Tbody, atom.Tfoot, atom.Caption, atom.Colgroup:
+		return !parentIs(atom.Table)
+	case atom.Col:
+		return !parentIs(atom.Table, atom.Colgroup)
+	}
+	return false
+}
+
+// nestsPrefix reports elements whose content the renderer indents or
+// prefixes one level deeper: blockquotes, lists (even nested without items)
+// and list items outside a list, which the parser lets nest through
+// blockquotes. An item inside a list shares its list's level.
+func nestsPrefix(n *html.Node) bool {
+	switch n.DataAtom {
+	case atom.Blockquote, atom.Ul, atom.Ol:
+		return true
+	case atom.Li:
+		p := n.Parent
+		return p == nil || p.Namespace != "" || (p.DataAtom != atom.Ul && p.DataAtom != atom.Ol)
+	}
+	return false
+}
+
+// toBlock turns n into a plain <div>.
+func toBlock(n *html.Node) {
+	n.Data, n.DataAtom, n.Attr = "div", atom.Div, nil
+}
+
+// outputBudgetError reports that link destinations and tables would render
+// beyond the source limit. The running total stops at the first charge over
+// the limit, so the message names the limit rather than a partial size.
+func outputBudgetError(maxSourceBytes int) error {
+	return fmt.Errorf("rendered tables and resolved link destinations exceed the %d-byte source limit (configure store.max_source_bytes to adjust)", maxSourceBytes)
+}
+
+// Rendered table size: each cell renders as its text between a space, a
+// space and a pipe, and each row adds a leading pipe and a newline. The
+// header and delimiter rows add two rows.
+const (
+	tableCellCost = 4
+	tableRowCost  = 2
+)
+
+// expandTables charges the grid of every table under root against limit and
+// returns the bytes spent, or ok=false once the total would exceed limit.
+// The renderer fills every row to the widest row and expands rowspan and
+// colspan into cells, so a few bytes of markup can describe an arbitrarily
+// large grid, and it applies spans by repeated insertion. Each table's spans
+// are therefore expanded here, in one pass, into explicit empty cells
+// following the HTML table model (see expandTable). Cell text is charged by
+// the store's size check as part of the rendered page.
+//
+// Whether the renderer finally draws a table as a grid depends on its own
+// rewriting of the tree, so every table is charged except role="presentation",
+// which it never draws as a grid; a table drawn as text only costs budget,
+// and its empty cells render as nothing. Run it after normalizeStructure.
+func expandTables(root *html.Node, limit int) (spent int, ok bool) {
+	ok = true
+	walkElements(root, func(t *html.Node) bool {
+		if !ok {
+			return false
+		}
+		if t.DataAtom != atom.Table || t.Namespace != "" || attrValue(t, "role") == "presentation" {
+			return true
+		}
+		cost, fits := expandTable(t, limit-spent)
+		if !fits {
+			ok = false
+			return false
+		}
+		spent += cost
+		return true // nested tables are charged on their own
+	})
+	return spent, ok
+}
+
+// HTML span limits, as browsers clamp them.
+const (
+	maxColspan = 1000
+	maxRowspan = 65534
+)
+
+// ownRows returns t's rows in document order; rows of nested tables belong to
+// those tables. After normalizeStructure every row's cells are its td and th
+// children, which is how the renderer finds them.
+func ownRows(t *html.Node) []*html.Node {
+	var rows []*html.Node
+	walkElements(t, func(n *html.Node) bool {
+		if n == t {
+			return true
+		}
+		if n.DataAtom == atom.Table {
+			return false
+		}
+		if n.DataAtom == atom.Tr {
+			rows = append(rows, n)
+			return false
+		}
+		return true
+	})
+	return rows
+}
+
+// expandTable expands t's spans into empty cells and returns its rendered
+// grid cost, or fits=false, leaving t unchanged, when that cost would exceed
+// budget. Occupancy follows source order within each row group, as in HTML:
+// a rowspan stops at the end of its group, and rowspan="0" fills it. The
+// renderer promotes its header row afterwards, keeping each cell in its
+// column.
+func expandTable(t *html.Node, budget int) (cost int, fits bool) {
+	type cellPlan struct {
+		cell          *html.Node
+		before, after int // empty cells for rowspans above, and for colspan
+	}
+	rows := ownRows(t)
+	// groupEnd[r] is the index just past the last row in rows[r]'s group.
+	groupEnd := make([]int, len(rows))
+	for r := len(rows) - 1; r >= 0; r-- {
+		groupEnd[r] = r + 1
+		if r+1 < len(rows) && rows[r+1].Parent == rows[r].Parent {
+			groupEnd[r] = groupEnd[r+1]
+		}
+	}
+	// Every row costs at least this much per column, so it bounds the width
+	// checked before any per-column work.
+	maxWidth := max(0, (budget/(len(rows)+2)-tableRowCost)/tableCellCost)
+	plans := make([][]cellPlan, len(rows))
+	var pending []int // rows each column stays covered by a rowspan above
+	width := 0
+	for r, row := range rows {
+		if r > 0 && row.Parent != rows[r-1].Parent {
+			pending = pending[:0]
+		}
+		col := 0
+		for c := row.FirstChild; c != nil; c = c.NextSibling {
+			if c.Type != html.ElementNode || (c.DataAtom != atom.Td && c.DataAtom != atom.Th) {
+				continue
+			}
+			before := 0
+			for col < len(pending) && pending[col] > 0 {
+				pending[col]--
+				col++
+				before++
+			}
+			colspan := min(max(spanAttr(c, "colspan", maxColspan), 1), maxColspan)
+			rowspan := spanAttr(c, "rowspan", maxRowspan)
+			if rowspan == 0 {
+				rowspan = groupEnd[r] - r // grows to the end of its group, unclamped
+			}
+			rowspan = min(rowspan, groupEnd[r]-r)
+			if colspan > maxWidth-col {
+				return 0, false
+			}
+			for k := range colspan {
+				if col+k == len(pending) {
+					pending = append(pending, 0)
+				}
+				pending[col+k] = max(pending[col+k], rowspan-1)
+			}
+			plans[r] = append(plans[r], cellPlan{c, before, colspan - 1})
+			col += colspan
+		}
+		width = max(width, col)
+		for ; col < len(pending); col++ {
+			if pending[col] > 0 {
+				pending[col]--
+			}
+		}
+	}
+	cost = (len(rows) + 2) * (width*tableCellCost + tableRowCost)
+	if cost > budget {
+		return 0, false
+	}
+	emptyCell := func() *html.Node { return &html.Node{Type: html.ElementNode, Data: "td", DataAtom: atom.Td} }
+	for _, plan := range plans {
+		for _, p := range plan {
+			for range p.before {
+				p.cell.Parent.InsertBefore(emptyCell(), p.cell)
+			}
+			for range p.after {
+				p.cell.Parent.InsertBefore(emptyCell(), p.cell.NextSibling)
+			}
+			p.cell.Attr = slices.DeleteFunc(p.cell.Attr, func(a html.Attribute) bool {
+				return a.Key == "colspan" || a.Key == "rowspan"
+			})
+		}
+	}
+	return cost, true
+}
+
+// spanAttr parses cell's span attribute with the HTML rules for non-negative
+// integers (leading whitespace, an optional "+", then the leading digits;
+// "2x" is 2), saturating at limit. A missing or invalid value is 1.
+func spanAttr(cell *html.Node, key string, limit int) int {
+	v := strings.TrimLeft(attrValue(cell, key), " \t\n\f\r")
+	v = strings.TrimPrefix(v, "+")
+	n, digits := 0, 0
+	for ; digits < len(v) && v[digits] >= '0' && v[digits] <= '9'; digits++ {
+		n = min(n*10+int(v[digits]-'0'), limit)
+	}
+	if digits == 0 {
+		return 1
+	}
+	return n
 }
 
 // linkResolver resolves a page's link destinations against its final URL (a

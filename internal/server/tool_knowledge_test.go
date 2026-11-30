@@ -1106,17 +1106,31 @@ func TestIsBinaryContent(t *testing.T) {
 }
 
 func TestFetchAndIndex_BinaryContent(t *testing.T) {
-	disableSSRFValidation(t)
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "image/png")
-		w.Write([]byte{0x89, 0x50, 0x4E, 0x47}) // PNG magic bytes
-	}))
-	defer ts.Close()
+	// Only a bounded, valid media type is echoed, never remote parameters.
+	tests := []struct {
+		name, contentType, want string
+	}{
+		{"parameters dropped", "Image/PNG; name=\"" + strings.Repeat("x", 64) + "\"", "image/png"},
+		{"overlong media type", "image/" + strings.Repeat("x", 4096), "unrecognized"},
+		{"malformed media type", "image/png/" + strings.Repeat("x", 64), "unrecognized"},
+		{"bare token", "attachment", "unrecognized"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			disableSSRFValidation(t)
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tt.contentType)
+				w.Write([]byte{0x89, 0x50, 0x4E, 0x47, 0x00}) // PNG magic bytes and a NUL
+			}))
+			defer ts.Close()
 
-	srv := newTestServer(t, nil)
-	r := callFetchAndIndex(t, srv, map[string]any{"url": ts.URL, "source": "test-binary"})
-	assert.True(t, r.IsError)
-	assert.Contains(t, resultText(r), "binary content")
+			srv := newTestServer(t, nil)
+			r := callFetchAndIndex(t, srv, map[string]any{"url": ts.URL, "source": "test-binary"})
+			assert.True(t, r.IsError)
+			assert.Contains(t, resultText(r), "binary content from "+ts.URL+" (Content-Type: "+tt.want+")")
+			assert.NotContains(t, resultText(r), "xxxx")
+		})
+	}
 }
 
 // ─── TTL cache tests ─────────────────────────────────────────────────────────

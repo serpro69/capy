@@ -286,7 +286,7 @@ func TestConvertHTMLToMarkdown_LinkBudget(t *testing.T) {
 		limit := 2*len(dest) - 1
 		md, err := convertHTMLToMarkdown(twoLinks, "text/html", testPageURL, limit)
 		require.EqualError(t, err, fmt.Sprintf(
-			"resolved link destinations exceed the %d-byte source limit (configure store.max_source_bytes to adjust)", limit))
+			"rendered tables and resolved link destinations exceed the %d-byte source limit (configure store.max_source_bytes to adjust)", limit))
 		assert.Empty(t, md)
 	})
 
@@ -324,7 +324,7 @@ func TestConvertHTMLToMarkdown_LinkBudget(t *testing.T) {
 		base := mustParseURL("https://user:pw@docs.example.test/" + strings.Repeat("d", 99) + "/page")
 		page := `<body><p>` + strings.Repeat(`<a href="b">x</a> `, 10) + `</p></body>`
 		_, err := convertHTMLToMarkdown(page, "text/html", base, 999)
-		require.ErrorContains(t, err, "resolved link destinations exceed")
+		require.ErrorContains(t, err, "rendered tables and resolved link destinations exceed")
 	})
 
 	t.Run("a long final path does not multiply per-link work", func(t *testing.T) {
@@ -346,11 +346,17 @@ func TestConvertHTMLToMarkdown_LinkBudget(t *testing.T) {
 				start := time.Now()
 				_, err := convertHTMLToMarkdown(page, "text/html", base, store.DefaultMaxSourceBytes)
 				if tc.wantErr {
-					require.ErrorContains(t, err, "resolved link destinations exceed")
+					require.ErrorContains(t, err, "rendered tables and resolved link destinations exceed")
 				} else {
 					require.NoError(t, err)
 				}
-				assert.Less(t, time.Since(start), 10*time.Second, "work must stay near what is charged")
+				// A per-link scan of the 64 KiB path would take minutes; the
+				// race detector alone makes this linear work take ~10 s.
+				limit := 10 * time.Second
+				if raceEnabled {
+					limit = 60 * time.Second
+				}
+				assert.Less(t, time.Since(start), limit, "work must stay near what is charged")
 			})
 		}
 	})
@@ -588,11 +594,11 @@ func TestFetchLinkBudget_KeepsPriorCopy(t *testing.T) {
 			text := resultText(r)
 			if batch {
 				require.False(t, r.IsError, text)
-				assert.Contains(t, text, "✗ "+pageURL+" — index error: converting fetched HTML: resolved link destinations exceed the 4096-byte source limit")
+				assert.Contains(t, text, "✗ "+pageURL+" — index error: converting fetched HTML: rendered tables and resolved link destinations exceed the 4096-byte source limit")
 				assert.Contains(t, text, "✓ sibling — indexed")
 			} else {
 				require.True(t, r.IsError)
-				assert.Contains(t, text, "converting fetched HTML: resolved link destinations exceed the 4096-byte source limit")
+				assert.Contains(t, text, "converting fetched HTML: rendered tables and resolved link destinations exceed the 4096-byte source limit")
 			}
 			assert.Contains(t, text, "configure store.max_source_bytes")
 

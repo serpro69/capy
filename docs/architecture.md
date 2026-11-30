@@ -136,7 +136,7 @@ vocabulary table; the vault passes `nil`).
 2. Git platform URL detection → redirect to platform CLI
 3. TTL cache check against nullable `fetch_validated_at_ms` (skip re-fetch within the request's effective window only for a matching kind and nonfuture marker; `ttl: 0` or `force: true` bypasses)
 4. HTTP fetch with timeout and size limits; capture validation time after the complete body passes admission, before conversion, cleanup and batch queueing
-5. Content-type routing: HTML → markdown conversion, JSON → key-path chunking, text → plaintext chunking
+5. Content-type routing: HTML → readable-article Markdown, JSON → key-path chunking, text → plaintext chunking. HTML conversion (`fetch_readable.go`) decodes the charset, removes `<private>` regions on the token stream, prunes hidden and boilerplate nodes on the parsed tree, selects the readable root, normalizes table structure and deep nesting, rewrites links against the final URL, then expands and charges table grids within a shared `max_source_bytes` budget, redacts secrets on the tree and again after rendering, and fails (keeping the prior copy) on an empty shell or ambiguous input. See [fetched HTML pages](reference/tools.md#fetched-html-pages)
 6. Atomically index as ephemeral (default, 24h retention TTL) or durable (explicit), pairing the content with its validation time
 
 Migration 021 adds nullable integer milliseconds without changing `indexed_at`.

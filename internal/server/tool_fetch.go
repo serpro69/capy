@@ -54,7 +54,7 @@ const (
 // truncation), Go uses native net/http directly — no truncation constraint applies.
 func (s *Server) handleFetchAndIndex(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := req.GetArguments()
-	url := req.GetString("url", "")
+	rawURL := req.GetString("url", "")
 	source := req.GetString("source", "")
 	force, err := boolArg(args, "force", false)
 	if err != nil {
@@ -91,21 +91,21 @@ func (s *Server) handleFetchAndIndex(ctx context.Context, req mcp.CallToolReques
 		return errorResult("Invalid requests: provide an array of {url, source?} objects, each with a non-empty url"), nil
 	}
 
-	if url == "" {
+	if rawURL == "" {
 		return errorResult("Missing required parameter: url (or requests for batch mode)"), nil
 	}
 
 	// SSRF protection (scheme gate): reject non-http(s) URLs cheaply before any
 	// cache or network work. IP-level classification happens at connect time in
 	// the SSRF-safe transport below, closing the DNS-rebinding TOCTOU window.
-	if err := validateFetchScheme(url); err != nil {
+	if err := validateFetchScheme(rawURL); err != nil {
 		return errorResult(fmt.Sprintf("Blocked URL: %v", err)), nil
 	}
 
 	// Git platform issue/PR/MR URLs should use platform CLI for comprehension,
 	// not BM25-fragmented indexing. Block at the server level so this works for
 	// ALL MCP clients (Claude Code, Codex, Cursor, etc.), not just those running hooks.
-	if info, ok := giturl.ParsePlatformURL(url); ok {
+	if info, ok := giturl.ParsePlatformURL(rawURL); ok {
 		return s.trackToolResponse("capy_fetch_and_index", textResult(gitPlatformRedirectMessage(info))), nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -117,13 +117,13 @@ func (s *Server) handleFetchAndIndex(ctx context.Context, req mcp.CallToolReques
 
 	label := source
 	if label == "" {
-		label = url
+		label = rawURL
 	}
 
 	// Cache/storage key includes the URL so two distinct URLs sharing one label
 	// don't collide — without it, the first URL's cached response would mask the
 	// second's. Used as both the GetSourceMeta lookup key and the storage label.
-	cacheKey := composeFetchCacheKey(label, url)
+	cacheKey := composeFetchCacheKey(label, rawURL)
 
 	// TTL cache check — only successful remote validation establishes freshness.
 	if !force && ttl > 0 {
@@ -152,7 +152,7 @@ func (s *Server) handleFetchAndIndex(ctx context.Context, req mcp.CallToolReques
 	}
 
 	// Fetch the remote content (SSRF-safe transport, redirect cap, size limit).
-	page, outcome, fetchErr := s.fetchRemoteContent(ctx, url)
+	page, outcome, fetchErr := s.fetchRemoteContent(ctx, rawURL)
 	if fetchErr != "" {
 		return errorResult(fetchErr), nil
 	}
@@ -166,7 +166,7 @@ func (s *Server) handleFetchAndIndex(ctx context.Context, req mcp.CallToolReques
 	content, indexed, err := indexFetchedContent(st, page, cacheKey, kind)
 	if err != nil {
 		if errors.Is(err, errNoReadableContent) {
-			return errorResult(fmt.Sprintf("No readable content in %s: %s.", url, noReadableContentDetail)), nil
+			return errorResult(fmt.Sprintf("No readable content in %s: %s.", rawURL, noReadableContentDetail)), nil
 		}
 		return errorResult(fmt.Sprintf("Index error: %v", err)), nil
 	}
@@ -247,8 +247,8 @@ func fetchCacheFresh(meta *store.SourceMeta, kind store.SourceKind, now time.Tim
 // label, so a later fetch of the same label+url hits the same entry. Callers can
 // still recover the source with capy_search(source: "<label>") because the search
 // source filter is LIKE-based — the friendly label is a substring of the key.
-func composeFetchCacheKey(label, url string) string {
-	return label + "|" + url
+func composeFetchCacheKey(label, rawURL string) string {
+	return label + "|" + rawURL
 }
 
 // truncateRunes returns s truncated to at most n bytes without splitting a
@@ -288,7 +288,7 @@ type fetchedPage struct {
 // invoke it concurrently. The request honors ctx, so a client cancellation aborts
 // the in-flight fetch (in addition to the fetchTimeout ceiling) — important for
 // the batch path, where up to maxFetchBatchRequests fetches may be in flight.
-func (s *Server) fetchRemoteContent(ctx context.Context, url string) (page fetchedPage, outcome fetchCacheOutcome, errMsg string) {
+func (s *Server) fetchRemoteContent(ctx context.Context, rawURL string) (page fetchedPage, outcome fetchCacheOutcome, errMsg string) {
 	// Fetch with timeout, redirect limit, and SSRF-safe transport. The transport's
 	// DialContext resolves DNS and classifies every IP at connect time, so each
 	// redirect to a new host is re-validated (DNS-rebinding defense).
@@ -303,7 +303,7 @@ func (s *Server) fetchRemoteContent(ctx context.Context, url string) (page fetch
 		},
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	httpReq, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
 		return fetchedPage{}, fetchNotAttempted, fmt.Sprintf("Invalid URL: %v", err)
 	}
@@ -321,7 +321,7 @@ func (s *Server) fetchRemoteContent(ctx context.Context, url string) (page fetch
 			outcome = fetchNotAttempted
 		}
 		retryable := transientFetchError(ctx, err)
-		message := fmt.Sprintf("Failed to fetch %s: %v", url, err)
+		message := fmt.Sprintf("Failed to fetch %s: %v", rawURL, err)
 		if retryable {
 			message += fetchRetryHint
 		}
@@ -330,25 +330,25 @@ func (s *Server) fetchRemoteContent(ctx context.Context, url string) (page fetch
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fetchedPage{}, fetchCacheMiss, fmt.Sprintf("Failed to fetch %s: HTTP %d", url, resp.StatusCode)
+		return fetchedPage{}, fetchCacheMiss, fmt.Sprintf("Failed to fetch %s: HTTP %d", rawURL, resp.StatusCode)
 	}
 
 	// Read body with size limit
 	limited := io.LimitReader(resp.Body, fetchMaxBody+1)
 	body, err := io.ReadAll(limited)
 	if err != nil {
-		return fetchedPage{}, fetchCacheMiss, fmt.Sprintf("Failed to read response from %s: %v", url, err)
+		return fetchedPage{}, fetchCacheMiss, fmt.Sprintf("Failed to read response from %s: %v", rawURL, err)
 	}
 	if len(body) > fetchMaxBody {
 		return fetchedPage{}, fetchCacheMiss, fmt.Sprintf("Response too large (>%dMB)", fetchMaxBody/(1024*1024))
 	}
 	if len(body) == 0 {
-		return fetchedPage{}, fetchCacheMiss, fmt.Sprintf("Fetched %s but got empty content", url)
+		return fetchedPage{}, fetchCacheMiss, fmt.Sprintf("Fetched %s but got empty content", rawURL)
 	}
 
 	ct := resp.Header.Get("Content-Type")
 	if isBinaryContent(ct, body) {
-		return fetchedPage{}, fetchCacheMiss, fmt.Sprintf("Cannot index binary content from %s (Content-Type: %s)", url, ct)
+		return fetchedPage{}, fetchCacheMiss, fmt.Sprintf("Cannot index binary content from %s (Content-Type: %s)", rawURL, displayMediaType(ct))
 	}
 
 	// resp.Request is the last request in the redirect chain.
@@ -426,6 +426,18 @@ func indexFetchedContent(st *store.ContentStore, page fetchedPage, cacheKey stri
 func fetchMediaType(contentType string) string {
 	mediaType, _, _ := strings.Cut(contentType, ";")
 	return strings.ToLower(strings.TrimSpace(mediaType))
+}
+
+// displayMediaType returns a remote Content-Type's media type for a tool
+// message: a valid type/subtype of at most 64 bytes, otherwise "unrecognized"
+// (mime.ParseMediaType also accepts a bare token such as "attachment"),
+// so a hostile header cannot flood the response.
+func displayMediaType(contentType string) string {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if (err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter)) || len(mediaType) > 64 || !strings.Contains(mediaType, "/") {
+		return "unrecognized"
+	}
+	return mediaType
 }
 
 // fetchItemResult is the per-URL outcome of the concurrent fetch phase in batch
