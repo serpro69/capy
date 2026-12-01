@@ -148,7 +148,8 @@ func (s *ContentStore) indexPreparedChunksChecked(ctx context.Context, content, 
 	var existingKind SourceKind
 	var existingFilePath sql.NullString
 	var existingSeq int64
-	err = tx.StmtContext(ctx, s.stmtFindSourceByLabel).QueryRowContext(ctx, label).Scan(&existingID, &existingHash, &existingKind, &existingFilePath, &existingSeq)
+	var existingChunks int
+	err = tx.StmtContext(ctx, s.stmtFindSourceByLabel).QueryRowContext(ctx, label).Scan(&existingID, &existingHash, &existingKind, &existingFilePath, &existingSeq, &existingChunks)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("finding existing source: %w", err)
 	}
@@ -182,9 +183,12 @@ func (s *ContentStore) indexPreparedChunksChecked(ctx context.Context, content, 
 				}
 			}
 			result := &IndexResult{
-				SourceID:       existingID,
-				Label:          label,
-				Kind:           kind,
+				SourceID: existingID,
+				Label:    label,
+				Kind:     kind,
+				// The stored count, not len(chunks): dedup keeps the old
+				// sections even when today's chunker would split differently.
+				RetainedChunks: existingChunks,
 				AlreadyIndexed: true,
 			}
 			if validatedAtMS != nil {
@@ -246,12 +250,13 @@ func (s *ContentStore) indexPreparedChunksChecked(ctx context.Context, content, 
 	}
 
 	return &IndexResult{
-		SourceID:    sourceID,
-		Label:       label,
-		TotalChunks: len(chunks),
-		CodeChunks:  codeChunks,
-		ContentType: contentType,
-		Kind:        kind,
+		SourceID:       sourceID,
+		Label:          label,
+		TotalChunks:    len(chunks),
+		CodeChunks:     codeChunks,
+		RetainedChunks: len(chunks),
+		ContentType:    contentType,
+		Kind:           kind,
 	}, nil
 }
 

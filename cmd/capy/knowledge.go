@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
+	"regexp"
 
 	"github.com/serpro69/capy/internal/config"
+	"github.com/serpro69/capy/internal/sanitize"
 	"github.com/serpro69/capy/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -27,6 +30,49 @@ func commandProjectDir(cmd *cobra.Command) (string, error) {
 		projectDir = config.DetectProjectRoot()
 	}
 	return projectDir, nil
+}
+
+// projectHint tells a printed capy command how to select this invocation's
+// knowledge database again. Source IDs and section positions are local to one
+// database, so a printed command that silently selected another project could
+// show an unrelated source with the same number.
+type projectHint struct {
+	// arg is " --project-dir <absolute path>" when the project was selected by
+	// flag and its path can be printed as one shell word; otherwise empty.
+	arg string
+	// manual is set when the project was selected by flag but its path cannot
+	// be printed. No runnable command is shown then, only its arguments.
+	manual bool
+}
+
+// shellSafePath matches paths that need no shell quoting. Other paths are not
+// quoted for the reader: the hint falls back to instructions instead.
+var shellSafePath = regexp.MustCompile(`^/[A-Za-z0-9_@%+=:,./-]*$`)
+
+// commandProjectHint reports how to repeat an explicit --project-dir. A project
+// detected from the working directory or environment needs no flag: the same
+// shell selects it again. A path the secret redactor would change is not
+// printed either.
+func commandProjectHint(cmd *cobra.Command) projectHint {
+	flag := cmd.Flags().Lookup("project-dir")
+	if flag == nil || !flag.Changed || flag.Value.String() == "" {
+		return projectHint{}
+	}
+	dir, err := filepath.Abs(flag.Value.String())
+	if err != nil || !shellSafePath.MatchString(dir) || sanitize.StripSecrets(dir) != dir {
+		return projectHint{manual: true}
+	}
+	return projectHint{arg: " --project-dir " + dir}
+}
+
+// searchCommand renders how to run capy search with the given flags against
+// this invocation's database: a command that can be pasted as printed, or,
+// when the project path cannot be printed, wording that is not a command.
+func (h projectHint) searchCommand(flags string) string {
+	if h.manual {
+		return "run capy search with " + flags + " and this command's --project-dir"
+	}
+	return "capy search " + flags + h.arg
 }
 
 func loadKnowledgeTarget(cmd *cobra.Command) (*knowledgeTarget, error) {

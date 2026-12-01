@@ -101,10 +101,16 @@ type SourceMeta struct {
 
 // IndexResult is returned after indexing content.
 type IndexResult struct {
-	SourceID       int64
-	Label          string
-	TotalChunks    int
-	CodeChunks     int
+	SourceID    int64
+	Label       string
+	TotalChunks int
+	CodeChunks  int
+	// RetainedChunks is the section count stored for SourceID by the
+	// transaction that decided this result: the inserted count for new or
+	// changed content, and the count already stored when AlreadyIndexed.
+	// TotalChunks and CodeChunks keep their earlier meaning and stay zero on
+	// ordinary deduplication.
+	RetainedChunks int
 	ContentType    string
 	Kind           SourceKind
 	AlreadyIndexed bool

@@ -73,6 +73,11 @@ type ContentStore struct {
 	// Optional read seam, fixed before first use. Nil uses fileio.ReadAll.
 	readFileContent func(io.Reader, int) ([]byte, error)
 
+	// Optional test seam, nil outside tests and never changed while the store
+	// is shared between goroutines. GetSectionPage calls it inside its read
+	// transaction, after the source row is read.
+	afterSectionSourceRead func()
+
 	// Fuzzy correction cache: nil value = "no correction"; key-missing = "not cached".
 	fuzzyCacheMu sync.RWMutex
 	fuzzyCache   map[string]*string
@@ -254,7 +259,7 @@ func (s *ContentStore) prepareStatements(db *sql.DB) error {
 	}
 
 	s.stmtFindSourceByLabel, err = db.Prepare(`
-		SELECT id, content_hash, kind, file_path, file_check_seq FROM sources WHERE label = ?`)
+		SELECT id, content_hash, kind, file_path, file_check_seq, chunk_count FROM sources WHERE label = ?`)
 	if err != nil {
 		return err
 	}
