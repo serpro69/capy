@@ -3,16 +3,20 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/serpro69/capy/internal/knowledge"
 	"github.com/serpro69/capy/internal/store"
 )
 
@@ -43,6 +47,59 @@ func runKnowledgeCLI(t *testing.T, command stdioCommand) (string, string, int) {
 		code = exit.ExitCode()
 	}
 	return stdout.String(), stderr.String(), code
+}
+
+// The hint is a pasteable command, or instructions when the project path
+// cannot be printed as a shell word (the ambient temp root may be such a path).
+var receiptSourceIDPattern = regexp.MustCompile(`(?m)^Source ID: ([1-9][0-9]*) \(list sections: (?:capy search --sections-of ([1-9][0-9]*)(?: --project-dir \S+)?|run capy search with --sections-of ([1-9][0-9]*) and this command's --project-dir)\)$`)
+
+// receiptSourceID returns the source ID printed on a single-file receipt.
+func receiptSourceID(t *testing.T, out string) string {
+	t.Helper()
+	match := receiptSourceIDPattern.FindStringSubmatch(out)
+	if match == nil || match[1] != match[2]+match[3] {
+		t.Fatalf("receipt has no source ID: %s", out)
+	}
+	return match[1]
+}
+
+// The receipt writer has no store access, so it can only report the result its
+// own index transaction returned. A later change to the label cannot alter it.
+func TestIndexReceiptDescribesItsResult(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		result  store.IndexResult
+		project projectHint
+		want    string
+	}{
+		{
+			name:   "new source",
+			result: store.IndexResult{SourceID: 7, Label: "guide", TotalChunks: 3, RetainedChunks: 3},
+			want:   "Indexed \"guide\": 3 retained sections; 41 bytes read\nSource ID: 7 (list sections: capy search --sections-of 7)\n",
+		},
+		{
+			name:    "unchanged source keeps its stored count and explicit project",
+			result:  store.IndexResult{SourceID: 7, Label: "guide", RetainedChunks: 2, AlreadyIndexed: true},
+			project: projectHint{arg: " --project-dir /work/project"},
+			want:    "Unchanged \"guide\": 2 retained sections; 41 bytes read\nSource ID: 7 (list sections: capy search --sections-of 7 --project-dir /work/project)\n",
+		},
+		{
+			name:    "project path that cannot be printed as a shell word",
+			result:  store.IndexResult{SourceID: 7, Label: "guide", RetainedChunks: 2},
+			project: projectHint{manual: true},
+			want:    "Indexed \"guide\": 2 retained sections; 41 bytes read\nSource ID: 7 (list sections: run capy search with --sections-of 7 and this command's --project-dir)\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := writeIndexReceipt(&out, knowledge.FileResult{BytesRead: 41, Result: &tc.result}, tc.project); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tc.want {
+				t.Fatalf("receipt:\n%s\nwant:\n%s", out.String(), tc.want)
+			}
+		})
+	}
 }
 
 func indexLabels(t *testing.T, project, key string) []string {
@@ -149,13 +206,25 @@ func TestIndexCLI(t *testing.T) {
 			}
 			writeCLIKeyFixture(t, filepath.Join(fileRoot, "note.md"), "# Orchard\n\nThe transport orchard retains amberlynx.")
 			command.args = []string{"index", input, "--project-dir", project, "--source", "cli:orchard"}
+			var sourceID string
 			for _, status := range []string{"Indexed", "Unchanged"} {
 				out, stderr, code := runKnowledgeCLI(t, command)
 				if code != 0 || !strings.Contains(out, status+` "cli:orchard": 1 retained sections`) {
 					t.Fatalf("file index: code=%d, stdout=%s, stderr=%s", code, out, stderr)
 				}
+				id := receiptSourceID(t, out)
+				if sourceID != "" && id != sourceID {
+					t.Fatalf("unchanged receipt names another source: %s, then %s", sourceID, id)
+				}
+				sourceID = id
 				stdioCheckpointed(t, owner)
 			}
+			// The receipt's ID opens the indexed file directly.
+			command.args = []string{"search", "--project-dir", project, "--sections-of", sourceID}
+			if out, stderr, code := runKnowledgeCLI(t, command); code != 0 || !strings.Contains(out, "Source "+sourceID+` "cli:orchard" (durable): 1 stored sections`) || !strings.Contains(out, "amberlynx") {
+				t.Fatalf("receipt ID did not open the source: code=%d, stdout=%s, stderr=%s", code, out, stderr)
+			}
+			stdioCheckpointed(t, owner)
 			p := startStdioProcess(t, stdioCommand{
 				executable: bin, args: []string{"serve", "--project-dir", project}, dir: command.dir, env: command.env, secrets: command.secrets,
 			})
@@ -171,6 +240,103 @@ func TestIndexCLI(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(absent, "knowledge.db")); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("wrong DB owner created a database: %v", err)
 				}
+			}
+		})
+	}
+
+	t.Run("receipt describes the committed source", func(t *testing.T) {
+		const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+		project, command := fixture(t)
+		writeCLIKeyFixture(t, filepath.Join(project, "note.md"), "# One\n\nfirst\n\n# Two\n\nsecond\n\n# Three\n\nthird\n")
+		command.args = []string{"index", "note.md", "--project-dir", project, "--source", secret + strings.Repeat("界", 300)}
+		receipt := func(status string, sections int) string {
+			t.Helper()
+			out, stderr, code := runKnowledgeCLI(t, command)
+			first, _, _ := strings.Cut(out, "\n")
+			label, rest, ok := strings.Cut(strings.TrimPrefix(first, status+" "), `": `)
+			if code != 0 || !ok || !strings.HasPrefix(rest, fmt.Sprintf("%d retained sections; ", sections)) {
+				t.Fatalf("%s receipt: code=%d, stdout=%s, stderr=%s", status, code, out, stderr)
+			}
+			if len(label)+1 > store.SourceLabelDisplayBytes || !strings.HasSuffix(label, "…") || strings.Contains(out, "ghp_") || !strings.Contains(label, "[REDACTED_SECRET]") {
+				t.Fatalf("receipt label is unbounded or unredacted: %s", out)
+			}
+			return receiptSourceID(t, out)
+		}
+		indexed := receipt("Indexed", 3)
+		stdioCheckpointed(t, project)
+		// Give the stored source the shape an older chunker left behind: the
+		// same content with fewer sections than today's chunker produces.
+		db, err := sql.Open("sqlite3", store.EncryptedDSN(filepath.Join(project, "knowledge.db"), key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, execErr := db.ExecContext(t.Context(), `
+			DELETE FROM chunks WHERE rowid = (SELECT max(rowid) FROM chunks);
+			DELETE FROM chunks_trigram WHERE rowid = (SELECT max(rowid) FROM chunks_trigram);
+			UPDATE sources SET chunk_count = 2`)
+		if closeErr := db.Close(); execErr != nil || closeErr != nil {
+			t.Fatalf("historical fixture: %v, %v", execErr, closeErr)
+		}
+		if unchanged := receipt("Unchanged", 2); unchanged != indexed {
+			t.Fatalf("unchanged receipt names another source: %s, then %s", indexed, unchanged)
+		}
+		stdioCheckpointed(t, project)
+	})
+
+	// The label names another source by the time the command reports. A trigger
+	// replaces the source row inside the deciding transaction, right after its
+	// label lookup; that stands in for a writer replacing it just after commit,
+	// a moment the command cannot be paused at. The receipt and the directory
+	// total must still describe what this command's own transaction decided.
+	for _, mode := range []string{"file", "directory"} {
+		t.Run("report after the label is replaced/"+mode, func(t *testing.T) {
+			project, command := fixture(t)
+			writeCLIKeyFixture(t, filepath.Join(project, "docs", "note.md"), "# One\n\nfirst\n\n# Two\n\nsecond\n\n# Three\n\nthird\n")
+			input, label := "docs/note.md", "kept"
+			if mode == "directory" {
+				input, label = "docs", "kept:note.md"
+			}
+			// The temp root may sit inside a checkout that ignores it.
+			command.args = []string{"index", input, "--project-dir", project, "--source", "kept", "--respect-gitignore=false"}
+			if out, stderr, code := runKnowledgeCLI(t, command); code != 0 || !strings.Contains(out, "3 retained sections") && !strings.Contains(out, "retained sections: 3") {
+				t.Fatalf("seed: code=%d, stdout=%s, stderr=%s", code, out, stderr)
+			}
+			stdioCheckpointed(t, project)
+			db, err := sql.Open("sqlite3", store.EncryptedDSN(filepath.Join(project, "knowledge.db"), key))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			stored := func() (id int64, sections int) {
+				t.Helper()
+				if err := db.QueryRowContext(t.Context(), "SELECT id, chunk_count FROM sources WHERE label = ?", label).Scan(&id, &sections); err != nil {
+					t.Fatal(err)
+				}
+				return id, sections
+			}
+			committedID, _ := stored()
+			if _, err := db.ExecContext(t.Context(), `
+				CREATE TRIGGER replaced_after_decision AFTER UPDATE OF last_accessed_at ON sources
+				BEGIN
+					DELETE FROM sources WHERE id = OLD.id;
+					INSERT INTO sources (label, content_type, chunk_count, code_chunk_count, content_hash, kind)
+					VALUES (OLD.label, OLD.content_type, 1, 0, 'replacement', OLD.kind);
+				END`); err != nil {
+				t.Fatal(err)
+			}
+			out, stderr, code := runKnowledgeCLI(t, command)
+			if replacedID, sections := stored(); replacedID == committedID || sections != 1 {
+				t.Fatalf("fixture did not replace the label before reporting: id %d, %d sections", replacedID, sections)
+			}
+			if mode == "file" {
+				if code != 0 || !strings.Contains(out, `Unchanged "kept": 3 retained sections`) || receiptSourceID(t, out) != fmt.Sprint(committedID) {
+					t.Fatalf("receipt describes another source: code=%d, stdout=%s, stderr=%s", code, out, stderr)
+				}
+				return
+			}
+			if code != 0 || !strings.Contains(out, "Directory scan: complete") || !strings.Contains(out, "Indexed: 0; unchanged: 1;") ||
+				!strings.Contains(out, "failed: 0") || !strings.Contains(out, "retained sections: 3") {
+				t.Fatalf("directory total describes another source: code=%d, stdout=%s, stderr=%s", code, out, stderr)
 			}
 		})
 	}

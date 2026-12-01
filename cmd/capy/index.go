@@ -11,6 +11,8 @@ import (
 
 	"github.com/serpro69/capy/internal/knowledge"
 	"github.com/serpro69/capy/internal/security"
+	"github.com/serpro69/capy/internal/store"
+	"github.com/serpro69/capy/internal/terminal"
 	"github.com/spf13/cobra"
 )
 
@@ -108,20 +110,24 @@ func runIndex(cmd *cobra.Command, path, source string, options knowledge.Directo
 	if indexErr != nil {
 		return indexErr
 	}
-	result := out.File.Result
-	status, chunks := "Indexed", result.TotalChunks
+	return writeIndexReceipt(cmd.OutOrStdout(), *out.File, commandProjectHint(cmd))
+}
+
+// writeIndexReceipt reports one committed file. It has no store access: the ID
+// and count are those of the transaction that decided the result, so the
+// receipt describes one source even if its label is replaced afterwards.
+func writeIndexReceipt(w io.Writer, file knowledge.FileResult, project projectHint) error {
+	result := file.Result
+	status := "Indexed"
 	if result.AlreadyIndexed {
 		status = "Unchanged"
-		meta, err := st.GetSourceMeta(result.Label)
-		if err != nil {
-			return fmt.Errorf("read indexed source metadata: %w", err)
-		}
-		if meta == nil {
-			return fmt.Errorf("indexed source no longer exists")
-		}
-		chunks = meta.ChunkCount
 	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %q: %d retained sections; %d bytes read\n", status, result.Label, chunks, out.File.BytesRead)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s: %d retained sections; %d bytes read\n", status,
+		terminal.QuotedField(result.Label, store.SourceLabelDisplayBytes), result.RetainedChunks, file.BytesRead)
+	fmt.Fprintf(&b, "Source ID: %d (list sections: %s)\n", result.SourceID,
+		project.searchCommand(fmt.Sprintf("--sections-of %d", result.SourceID)))
+	_, err := io.WriteString(w, b.String())
 	return err
 }
 
