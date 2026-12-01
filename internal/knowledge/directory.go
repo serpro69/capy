@@ -471,19 +471,12 @@ func (w *directoryWalk) indexFile(ctx context.Context, path, alias string) {
 	}
 	if out.Result.AlreadyIndexed {
 		w.out.Unchanged++
-		meta, err := w.indexer.store.GetSourceMeta(label)
-		if err != nil || meta == nil {
-			if err == nil {
-				err = fmt.Errorf("indexed source no longer exists")
-			}
-			w.fail(path, err)
-			return
-		}
-		w.out.Chunks += meta.ChunkCount
 	} else {
 		w.out.Indexed++
-		w.out.Chunks += out.Result.TotalChunks
 	}
+	// Count what this file's own transaction committed. Re-reading the label
+	// here could report a later replacement, or fail a write that succeeded.
+	w.out.Chunks += out.Result.RetainedChunks
 	if err := ctx.Err(); err != nil {
 		w.fail(path, err)
 		w.stopped = true

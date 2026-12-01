@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/serpro69/capy/internal/store"
+	"github.com/serpro69/capy/internal/terminal"
 )
 
 func TestSearchCLI(t *testing.T) {
@@ -378,7 +379,7 @@ func TestKnowledgeSearchOutput(t *testing.T) {
 		{name: "secret across cutoff", input: strings.Repeat("x", searchSnippetBytes-10) + secret},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			text := knowledgeSearchText(tc.input, searchSnippetBytes)
+			text := terminal.BoundedText(tc.input, searchSnippetBytes)
 			if len(text) > searchSnippetBytes || !utf8.ValidString(text) || strings.Contains(text, "ghp_") {
 				t.Fatal("invalid snippet boundary")
 			}
