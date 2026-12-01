@@ -1,6 +1,6 @@
 # Index the readable article in a fetched page
 
-**Status** Proposed · [Implementation](implementation.md) · [Tasks](tasks.md)
+**Status** Done — Tasks 1–3 implemented, reviewed and verified · [Implementation](implementation.md) · [Tasks](tasks.md)
 
 When a developer indexes an API manual, search should find the article, its examples and working reference links. Capy already converts HTML to Markdown, including tables, and removes scripts and common page chrome. The conversion receives the whole document and no final URL. An aside can outweigh the actual article, relative references lose their origin after a redirect, and a successful HTTP response can contain only a client-rendered shell.
 

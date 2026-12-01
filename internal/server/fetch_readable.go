@@ -966,7 +966,9 @@ func expandTable(t *html.Node, budget int) (cost int, fits bool) {
 				if col+k == len(pending) {
 					pending = append(pending, 0)
 				}
-				pending[col+k] = max(pending[col+k], rowspan-1)
+				// A colspan overlapping a rowspan from above (a table-model
+				// error) still uses up this row of that rowspan.
+				pending[col+k] = max(pending[col+k]-1, rowspan-1)
 			}
 			plans[r] = append(plans[r], cellPlan{c, before, colspan - 1})
 			col += colspan
@@ -1000,16 +1002,20 @@ func expandTable(t *html.Node, budget int) (cost int, fits bool) {
 }
 
 // spanAttr parses cell's span attribute with the HTML rules for non-negative
-// integers (leading whitespace, an optional "+", then the leading digits;
-// "2x" is 2), saturating at limit. A missing or invalid value is 1.
+// integers (leading whitespace, an optional sign, then the leading digits;
+// "2x" is 2 and "-0" is 0), saturating at limit. A missing, invalid or
+// negative value is 1.
 func spanAttr(cell *html.Node, key string, limit int) int {
 	v := strings.TrimLeft(attrValue(cell, key), " \t\n\f\r")
-	v = strings.TrimPrefix(v, "+")
+	negative := strings.HasPrefix(v, "-")
+	if negative || strings.HasPrefix(v, "+") {
+		v = v[1:]
+	}
 	n, digits := 0, 0
 	for ; digits < len(v) && v[digits] >= '0' && v[digits] <= '9'; digits++ {
 		n = min(n*10+int(v[digits]-'0'), limit)
 	}
-	if digits == 0 {
+	if digits == 0 || (negative && n != 0) {
 		return 1
 	}
 	return n

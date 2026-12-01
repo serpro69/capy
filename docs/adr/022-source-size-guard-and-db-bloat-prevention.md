@@ -20,7 +20,7 @@ replacement changes size by roughly the matched length minus the (escaped)
 placeholder length; a `<private>` region is
 replaced entirely, so a page can be admitted after removing private content
 larger than the limit. Decided in
-[readable fetched pages](../feat/wip/readable-fetched-pages/tasks.md) Task 1.
+[readable fetched pages](../feat/done/readable-fetched-pages/tasks.md) Task 1.
 The same feature later charged resolved link destinations (Task 2) and, on
 2026-11-30, table grids (Task 3) against this limit during conversion, before
 rendering: they are the main ways a rendering outgrows the response body.

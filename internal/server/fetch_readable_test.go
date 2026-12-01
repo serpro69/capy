@@ -566,6 +566,7 @@ func TestConvertHTMLToMarkdown_TableBudget(t *testing.T) {
 			{"table holding a list", `<table><tr><td colspan="9"><ul><li>x</li></ul></td></tr></table>`, (1 + 2) * row(9)},
 			{"presentation table", `<table role="presentation"><tr><td colspan="9">x</td></tr></table>`, 0},
 			{"row header after a rowspan keeps its column", `<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><th>h</th></tr></table>`, (2 + 2) * row(2)},
+			{"colspan over a rowspan uses up its row", `<table><tr><td>x</td><td rowspan="2">a</td></tr><tr><td colspan="2">b</td></tr><tr><td>c</td><td>d</td></tr></table>`, (3 + 2) * row(2)},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -688,6 +689,19 @@ func TestConvertHTMLToMarkdown_TableBudget(t *testing.T) {
 			"text/html", testPageURL, store.DefaultMaxSourceBytes)
 		require.NoError(t, err)
 		assert.Contains(t, md, "| a |  | b |", `colspan=" +2x" spans two columns`)
+		for value, want := range map[string]string{
+			" -0": "|  | c |", // signed zero is zero: fills the group
+			"-1":  "| c |  |", // a negative value is invalid: one row
+		} {
+			md, err := convertHTMLToMarkdown(`<body><table><tr><td rowspan="`+value+`">a</td><td>b</td></tr><tr><td>c</td></tr></table></body>`,
+				"text/html", testPageURL, store.DefaultMaxSourceBytes)
+			require.NoError(t, err)
+			assert.Contains(t, md, want, "rowspan=%q", value)
+		}
+		md, err = convertHTMLToMarkdown(`<body><table><tr><td>x</td><td rowspan="2">a</td></tr><tr><td colspan="2">b</td></tr><tr><td>c</td><td>d</td></tr></table></body>`,
+			"text/html", testPageURL, store.DefaultMaxSourceBytes)
+		require.NoError(t, err)
+		assert.Contains(t, md, "| c | d |", "a rowspan overlapped by a colspan ends after its declared rows")
 		charged, ok := tableCharge(t, `<table><tr><td colspan="99999999999999999999999">a</td></tr></table>`)
 		require.True(t, ok)
 		assert.Equal(t, (1+2)*row(maxColspan), charged, "a value past the integer range saturates at the clamp")
