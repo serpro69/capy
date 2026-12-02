@@ -25,8 +25,11 @@ type sessionItem struct {
 
 // Title indents children below their visible parent. A child whose parent is
 // absent carries the parent ID inline so it reads as a standalone row.
+// Imported titles fall back to the raw first user message, which may span
+// lines; the default delegate does not split titles, so an embedded newline
+// would grow the view past its height and the renderer would drop the top rows.
 func (i sessionItem) Title() string {
-	t := strings.TrimSpace(i.sess.EffectiveTitle())
+	t := oneLine(i.sess.EffectiveTitle())
 	if t == "" {
 		t = "(untitled)"
 	}

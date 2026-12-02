@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +32,27 @@ func TestSessionItem_Display(t *testing.T) {
 func TestSessionItem_UntitledFallback(t *testing.T) {
 	it := sessionItem{sess: vault.Session{UUID: "deadbeef00"}}
 	assert.Equal(t, "(untitled)", it.Title())
+}
+
+// A title imported from a multi-line first prompt must stay on one row: the
+// renderer keeps only the last `height` lines of an oversized view, so each
+// extra line would hide a row at the top of the list.
+func TestListModel_MultiLineTitleKeepsViewWithinHeight(t *testing.T) {
+	var sessions []vault.Session
+	for i := range 20 {
+		sessions = append(sessions, vault.Session{
+			UUID:  fmt.Sprintf("%08d-0000-0000-0000-000000000000", i),
+			Title: fmt.Sprintf("Implement plan %d:\n\n# Heading\n\nbody", i),
+		})
+	}
+	m := newListModel(sessions, vault.ListOptions{}, DefaultStyles(), 80, 24)
+
+	assert.Equal(t, "Implement plan 0: # Heading body", m.list.Items()[0].(sessionItem).Title())
+	view := m.View()
+	lines := strings.Split(view, "\n")
+	assert.LessOrEqual(t, len(lines), 24)
+	assert.Contains(t, lines[0], "Vault")
+	assert.Contains(t, view, "Implement plan 0: # Heading body")
 }
 
 func TestSessionItem_EffectiveTitle(t *testing.T) {
