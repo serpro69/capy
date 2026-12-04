@@ -266,3 +266,65 @@ func TestIndexFileReadFailureAndCancellation(t *testing.T) {
 		})
 	}
 }
+
+// A receipt and a directory total describe what each file's own transaction
+// committed, even when the label is replaced or evicted before reporting.
+func TestRetainedCountDescribesCommittedWrite(t *testing.T) {
+	const committed = "# One\n\nfirst committedmarker\n\n# Two\n\nsecond\n\n# Three\n\nthird\n"
+	for _, mode := range []string{"file", "directory"} {
+		for _, unchanged := range []bool{false, true} {
+			for _, later := range []string{"replaced", "evicted"} {
+				name := mode + "/new/" + later
+				if unchanged {
+					name = mode + "/unchanged/" + later
+				}
+				t.Run(name, func(t *testing.T) {
+					i, st, project := testIndexer(t, 0, "")
+					root := filepath.Join(project, "docs")
+					directoryFiles(t, root, map[string]string{"note.md": committed})
+					path, label := filepath.Join(root, "note.md"), "kept"
+					if mode == "directory" {
+						label = "kept:note.md"
+					}
+					if unchanged {
+						if _, err := i.IndexFile(t.Context(), path, label); err != nil {
+							t.Fatal(err)
+						}
+					}
+					var committedID int64
+					write := i.indexContent
+					i.indexContent = func(content, source, path string) (*store.IndexResult, error) {
+						result, err := write(content, source, path)
+						if err != nil {
+							return result, err
+						}
+						committedID = result.SourceID
+						// Deterministic boundary: the store commit has completed and
+						// the caller has not yet reported it.
+						if later == "evicted" {
+							_, err = st.EvictByLabel(source, false)
+						} else {
+							_, err = st.Index("one replacement section", source, "", store.KindDurable)
+						}
+						if err != nil {
+							t.Errorf("fixture %s: %v", later, err)
+						}
+						return result, nil
+					}
+					if mode == "file" {
+						out, err := i.IndexFile(t.Context(), path, label)
+						if err != nil || out.Result == nil || out.Result.AlreadyIndexed != unchanged ||
+							out.Result.SourceID != committedID || out.Result.RetainedChunks != 3 {
+							t.Fatalf("receipt does not describe the committed write: %+v, %v", out.Result, err)
+						}
+						return
+					}
+					out, err := i.IndexDirectory(t.Context(), root, "kept", DirectoryOptions{})
+					if err != nil || !out.Complete || out.Failed != 0 || out.Chunks != 3 || out.Indexed+out.Unchanged != 1 || (out.Unchanged == 1) != unchanged {
+						t.Fatalf("directory total does not describe the committed write: %+v, %v", out, err)
+					}
+				})
+			}
+		}
+	}
+}
