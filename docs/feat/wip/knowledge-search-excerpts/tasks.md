@@ -26,6 +26,10 @@
 - **Can run in parallel with:** Task 1
 - **Docs:** [Passage selection](implementation.md#selecting-and-displaying-a-passage)
 
+### Execution context
+
+- **2026-12-08 · observed** From [knowledge source browsing](../knowledge-source-browsing/tasks.md) Task 2: the CLI now prints each snippet line behind a `"  | "` gutter (`writeKnowledgeSearch` in `cmd/capy/search.go`, through `terminal.PreviewLines`), with two generated browse lines above it. The gutter keeps stored text from posing as those lines, so the shared selector must keep it. Two things are open for this task: whether gutter bytes count toward the 1,500-byte body, and CRLF, which `PreviewLines` shows as U+FFFD plus a line break where this design normalizes it to LF. The browse position names the whole stored section, so `Sections after this result` continues after the section even when the excerpt comes from its middle.
+
 - [ ] Replace the MCP window collector and CLI prefix path with the shared selector. Pass query and winner's highlights through both public paths. Preserve CLI quoting, cancellation and output errors. Apply source/title redaction, one-line MCP escaping and the two per-field bounds independently of the compact-replies rollout.
 - [ ] Return fitting display-safe bodies in full. For long bodies, score visible term groups, exact identifiers and validated marker locations. Reserve omission bytes, choose contiguous lines or a rune-safe slice of an oversized line, and exercise first-nonblank opening context.
 - [ ] Compare the same late answer on CLI and MCP. Exercise short/full and title-only bodies, a repetitive weak prefix, invalid UTF-8, CJK, case folding, literal controls and secret redaction before a prospective cut. Check long multibyte metadata with an embedded newline and a synthetic credential.
