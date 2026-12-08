@@ -30,6 +30,10 @@ func newSearchCmd() *cobra.Command {
 		Long: `Search knowledge in the selected project's encrypted database.
 Query arguments are joined with spaces. Results include a source, title and a
 snippet of at most 1,500 bytes; long snippets show a prefix with an ellipsis.
+Each result also prints its source ID with a command that lists that source's
+sections from the start, and a command that lists the sections after the
+result. Snippet lines start with "  | ": they are stored text, never commands.
+That prefix is not counted in the 1,500 bytes.
 
 Only durable knowledge is included by default. Repeat --include-kind to select
 durable and/or ephemeral content. A nonempty --source is a literal substring
@@ -46,13 +50,14 @@ storage, output or close failures and cancellation return exit 1.
 
 --sections-of <id> lists one stored source's sections in order instead of
 searching: each entry shows its title, stored size and the start of its text.
-The ID comes from a capy index receipt. --after-section <position> continues
-after a position printed by an earlier page. Pages hold three sections unless
---limit sets 1 to 8. This mode takes no query and none of --source, --type or
---include-kind; it reads stored content only. IDs and positions belong to one
-knowledge database. Printed commands repeat an explicit --project-dir when its
-path can be printed safely, and otherwise say to add it; a command typed by
-hand needs the same one. An empty page returns exit 0. An ID
+The ID comes from a capy index receipt or a search result. --after-section
+<position> continues after a position printed by a search result or an earlier
+page. Pages hold three sections unless --limit sets 1 to 8. This mode takes no
+query and none of --source, --type or --include-kind; it reads stored content
+only. IDs and positions belong to one knowledge database. Printed commands
+repeat an explicit --project-dir when its path can be printed safely, and
+otherwise say to add it; a command typed by hand needs the same one. An empty
+page, including the one after a source's last section, returns exit 0. An ID
 that is no longer stored, or a position from another source, returns exit 1.`,
 		Example: `  capy search connection pooling
   capy search timeout --source 'project-docs:' --limit 10
@@ -147,18 +152,36 @@ func runSearch(cmd *cobra.Command, query string, limit int, opts store.SearchOpt
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return writeKnowledgeSearch(cmd.OutOrStdout(), results)
+	return writeKnowledgeSearch(cmd.OutOrStdout(), results, commandProjectHint(cmd))
 }
 
-func writeKnowledgeSearch(w io.Writer, results []store.SearchResult) error {
+// writeKnowledgeSearch renders ranked results. A result's browse commands are
+// built only from its numeric source ID, the position of the row that supplied
+// its snippet and the project hint.
+func writeKnowledgeSearch(w io.Writer, results []store.SearchResult, project projectHint) error {
 	if len(results) == 0 {
 		_, err := fmt.Fprintln(w, "No knowledge results found.")
 		return err
 	}
 	for i, result := range results {
-		_, err := fmt.Fprintf(w, "%d. Source: %q\nTitle: %q\n%s\n\n", i+1,
+		sections := fmt.Sprintf("--sections-of %d", result.SourceID)
+		browse := fmt.Sprintf("Source ID: %d (list sections: %s)\n", result.SourceID, project.searchCommand(sections))
+		// The position says where to resume. It does not promise that the
+		// source has a later section.
+		if position := store.HitPosition(result); !position.IsZero() {
+			browse += fmt.Sprintf("Sections after this result: %s\n", project.searchCommand(sections+" --after-section "+position.String()))
+		}
+		var snippet strings.Builder
+		// The gutter marks stored text as content, so a stored line cannot pose
+		// as a browse command or as another result.
+		for _, line := range terminal.PreviewLines(result.Content, searchSnippetBytes) {
+			snippet.WriteString("  | ")
+			snippet.WriteString(line)
+			snippet.WriteByte('\n')
+		}
+		_, err := fmt.Fprintf(w, "%d. Source: %q\nTitle: %q\n%s%s\n", i+1,
 			terminal.BoundedText(result.Label, 512), terminal.BoundedText(result.Title, 256),
-			terminal.BoundedText(result.Content, searchSnippetBytes))
+			browse, snippet.String())
 		if err != nil {
 			return fmt.Errorf("write search results: %w", err)
 		}
@@ -241,7 +264,7 @@ func runSections(cmd *cobra.Command, request sectionRequest) (runErr error) {
 	page, err := st.GetSectionPage(ctx, request.sourceID, request.after, request.limit)
 	switch {
 	case errors.Is(err, store.ErrSourceUnavailable):
-		return fmt.Errorf("source %d is not stored in this knowledge database; it may have been replaced or removed. Get the current ID from a new capy index receipt", request.sourceID)
+		return fmt.Errorf("source %d is not stored in this knowledge database; it may have been replaced or removed. Get the current ID from a new capy index receipt or search result", request.sourceID)
 	case errors.Is(err, store.ErrPositionNotInSource):
 		return fmt.Errorf("position %s is not a section of source %d; start again: %s", request.after, request.sourceID,
 			request.project.searchCommand(fmt.Sprintf("--sections-of %d", request.sourceID)))

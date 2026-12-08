@@ -50,6 +50,72 @@ func sectionTitles(out string) []string {
 	return titles
 }
 
+// rankedResult is one keyword result's title and browse commands as printed.
+type rankedResult struct{ title, list, after string }
+
+// rankedResults reads the fixed lines directly below each "N. Source:" line.
+// Snippet lines sit behind a gutter, so stored text never starts such a line.
+func rankedResults(t *testing.T, out string) []rankedResult {
+	t.Helper()
+	lines := strings.Split(out, "\n")
+	var results []rankedResult
+	for i, line := range lines {
+		if !strings.HasPrefix(line, strconv.Itoa(len(results)+1)+". Source: ") {
+			continue
+		}
+		if i+3 >= len(lines) {
+			t.Fatalf("result %d is cut short: %s", len(results)+1, out)
+		}
+		title, err := strconv.Unquote(strings.TrimPrefix(lines[i+1], "Title: "))
+		_, list, listed := strings.Cut(strings.TrimSuffix(lines[i+2], ")"), " (list sections: ")
+		after, located := strings.CutPrefix(lines[i+3], "Sections after this result: ")
+		if err != nil || !listed || !located || !strings.HasPrefix(lines[i+2], "Source ID: ") {
+			t.Fatalf("result %d header: %q", len(results)+1, lines[i:i+4])
+		}
+		results = append(results, rankedResult{title: title, list: list, after: after})
+	}
+	return results
+}
+
+// previewSections returns the section numbers named by the first preview line
+// of each entry of a page over the rankedManualDoc fixture.
+func previewSections(out string) []int {
+	var sections []int
+	for _, line := range strings.Split(out, "\n") {
+		if rest, ok := strings.CutPrefix(line, "  | body of section "); ok {
+			digits, _, _ := strings.Cut(rest, ".")
+			n, _ := strconv.Atoi(digits)
+			sections = append(sections, n)
+		}
+	}
+	return sections
+}
+
+// rankedManualDoc builds a 90-section source whose bodies name their own
+// section. Sections 79 to 81 share a heading. Section 80 has a stemmed form
+// only the porter table matches ("annotated"), a substring only the trigram
+// table matches ("illfeath"), and a word whose embedded repeats put the trigram
+// row ahead when both tables match ("tamarind"). The store's TestHitPosition
+// covers the remaining winners on the same text.
+func rankedManualDoc() string {
+	var b strings.Builder
+	for i := range 90 {
+		title, extra := fmt.Sprintf("manual %d", i), ""
+		switch i {
+		case 79:
+			title, extra = "Recurring", " The otter was harvesting reeds."
+		case 80:
+			title, extra = "Recurring", " A quillfeather pen for annotating margins. tamarind xxtamarindxx yytamarindyy."
+		case 81:
+			title = "Recurring"
+		case 89:
+			extra = " lastmarker"
+		}
+		fmt.Fprintf(&b, "# %s\n\nbody of section %d.%s\n\n", title, i, extra)
+	}
+	return b.String()
+}
+
 func TestSearchSectionsCLI(t *testing.T) {
 	bin := buildStdioCapy(t)
 	const key = "synthetic-sections-cli-project-passphrase-12345"
@@ -134,7 +200,7 @@ func TestSearchSectionsCLI(t *testing.T) {
 		if code != 0 || stderr != "" {
 			t.Fatalf("help: %d, %s", code, stderr)
 		}
-		for _, want := range []string{"--sections-of", "--after-section", "1 to 8", "explicit --project-dir"} {
+		for _, want := range []string{"--sections-of", "--after-section", "1 to 8", "explicit --project-dir", "receipt or a search result", "stored text, never commands"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("help missing %q", want)
 			}
@@ -289,6 +355,92 @@ func TestSearchSectionsCLI(t *testing.T) {
 		stdioCheckpointed(t, project)
 	})
 
+	t.Run("a ranked result continues after its own section", func(t *testing.T) {
+		project, command := fixture(t)
+		var manual string
+		seed(t, project, func(st *store.ContentStore) {
+			index(t, st, sectionsDoc("unrelated", 4), "unrelated", store.KindDurable)
+		})
+		// Shift the trigram mirror so a section's rowids differ across tables.
+		db := raw(t, project)
+		for range 7 {
+			if _, err := db.ExecContext(t.Context(), "INSERT INTO chunks_trigram (title, content, source_id, content_type) VALUES ('pad', 'pad', 0, 'prose')"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		seed(t, project, func(st *store.ContentStore) {
+			manual = index(t, st, rankedManualDoc(), "manual", store.KindDurable)
+		})
+		porter, trigram := rowIDs(t, db, "chunks", manual), rowIDs(t, db, "chunks_trigram", manual)
+		if len(porter) != 90 || len(trigram) != 90 || porter[80] == trigram[80] {
+			t.Fatalf("fixture rowids: %d and %d sections, section 80 at %s and %s", len(porter), len(trigram), porter[80], trigram[80])
+		}
+		list := "capy search --sections-of " + manual
+		// result runs one query and returns its only result.
+		result := func(t *testing.T, query ...string) rankedResult {
+			t.Helper()
+			results := rankedResults(t, page(t, project, command, query...))
+			if len(results) != 1 || results[0].list != list {
+				t.Fatalf("%v: %+v", query, results)
+			}
+			return results[0]
+		}
+		follow := func(t *testing.T) []string {
+			t.Helper()
+			var printed []string
+			for _, tc := range []struct {
+				query    []string
+				position string
+				sections []int
+			}{
+				{[]string{"annotated"}, "p." + porter[80], []int{81, 82, 83}},
+				{[]string{"illfeath"}, "t." + trigram[80], []int{81, 82, 83}},
+				{[]string{"tamarind"}, "t." + trigram[80], []int{81, 82, 83}},
+				// Sections 79 and 80 match in different tables and share a
+				// heading: the one result continues after the section it shows.
+				{[]string{"harvested", "illfeath"}, "p." + porter[79], []int{80, 81, 82}},
+			} {
+				hit := result(t, tc.query...)
+				if hit.title != "Recurring" || hit.after != list+" --after-section "+tc.position {
+					t.Fatalf("%v: %+v, want position %s", tc.query, hit, tc.position)
+				}
+				out := page(t, project, command, strings.Fields(strings.TrimPrefix(hit.after, "capy search "))...)
+				if !slices.Equal(previewSections(out), tc.sections) || !strings.HasPrefix(out, "Source "+manual+` "manual" (durable): 90 stored sections`+"\n") {
+					t.Fatalf("%v continued at %v, want %v: %s", tc.query, previewSections(out), tc.sections, out)
+				}
+				printed = append(printed, hit.after)
+			}
+			// A result's source ID opens the source at its first section.
+			hit := result(t, "lastmarker")
+			out := page(t, project, command, strings.Fields(strings.TrimPrefix(hit.list, "capy search "))...)
+			if !slices.Equal(previewSections(out), []int{0, 1, 2}) {
+				t.Fatalf("list command: %s", out)
+			}
+			// A hit on the last section resumes into a valid empty page.
+			out = page(t, project, command, strings.Fields(strings.TrimPrefix(hit.after, "capy search "))...)
+			if hit.title != "manual 89" || hit.after != list+" --after-section p."+porter[89] ||
+				!strings.Contains(out, "No sections after this position.") || nextPageArgs(out) != nil || len(sectionTitles(out)) != 0 {
+				t.Fatalf("hit on the last section: %+v, %s", hit, out)
+			}
+			return append(printed, hit.after)
+		}
+		before := follow(t)
+
+		// Deleting earlier rows and optimizing the store moves no position.
+		seed(t, project, func(st *store.ContentStore) {
+			if _, err := st.EvictByLabel("unrelated", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Optimize(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if after := follow(t); !slices.Equal(after, before) {
+			t.Fatalf("positions changed after maintenance:\n%v\n%v", before, after)
+		}
+		stdioCheckpointed(t, project)
+	})
+
 	// Source IDs repeat across databases. A printed command must reach the
 	// database that printed it, even when pasted from inside another project.
 	t.Run("printed commands select the database that printed them", func(t *testing.T) {
@@ -337,6 +489,17 @@ func TestSearchSectionsCLI(t *testing.T) {
 			if !slices.Equal(sectionTitles(out), []string{"bravo 3"}) {
 				t.Fatalf("continuation opened another database: %s", out)
 			}
+			// A keyword result's commands select it too.
+			out, _ = printed(t, 0, "search", "bravo", "--limit", "1", "--project-dir", there)
+			hits := rankedResults(t, out)
+			if len(hits) != 1 || hits[0].list != "capy search --sections-of "+hereID+" --project-dir "+there ||
+				!strings.HasPrefix(hits[0].after, "capy search --sections-of "+hereID+" --after-section ") || !strings.HasSuffix(hits[0].after, " --project-dir "+there) {
+				t.Fatalf("result commands lost the project: %+v", hits)
+			}
+			out, _ = printed(t, 0, strings.Fields(strings.TrimPrefix(hits[0].list, "capy "))...)
+			if !slices.Equal(sectionTitles(out), []string{"bravo 0", "bravo 1", "bravo 2"}) {
+				t.Fatalf("result command opened another database: %s", out)
+			}
 			// The recovery command in a foreign-position error selects it too.
 			_, stderr := printed(t, 1, "search", "--sections-of", hereID, "--after-section", "t.999999", "--project-dir", there)
 			if !strings.Contains(stderr, "start again: capy search --sections-of "+hereID+" --project-dir "+there+"\n") {
@@ -362,6 +525,12 @@ func TestSearchSectionsCLI(t *testing.T) {
 					strings.Contains(out, "capy search --sections-of") || strings.Contains(out, "ghp_") ||
 					!strings.Contains(out, "\nNext page: run capy search with --sections-of "+hereID+" --after-section p.") {
 					t.Fatalf("continuation for an unprintable project path: %s", out)
+				}
+				out, _ = printed(t, 0, "search", "charlie", "--limit", "1", "--project-dir", dir)
+				hits := rankedResults(t, out)
+				if len(hits) != 1 || hits[0].list != fmt.Sprintf(manualHint, hereID) || strings.Contains(out, "capy search --sections-of") || strings.Contains(out, "ghp_") ||
+					!strings.HasPrefix(hits[0].after, "run capy search with --sections-of "+hereID+" --after-section ") || !strings.HasSuffix(hits[0].after, " and this command's --project-dir") {
+					t.Fatalf("result commands for an unprintable project path: %s", out)
 				}
 				_, stderr := printed(t, 1, "search", "--sections-of", hereID, "--after-section", "t.999999", "--project-dir", dir)
 				if strings.Contains(stderr, "capy search --sections-of") || strings.Contains(stderr, "ghp_") || !strings.Contains(stderr, fmt.Sprintf(manualHint, hereID)) {
@@ -395,7 +564,7 @@ func TestSearchSectionsCLI(t *testing.T) {
 		})
 		for _, id := range []string{replaced, evicted, "9223372036854775807"} {
 			out, stderr, code := run(t, project, command, "--sections-of", id, "--after-section", "p.1")
-			if code != 1 || out != "" || !strings.Contains(stderr, "source "+id+" is not stored in this knowledge database") {
+			if code != 1 || out != "" || !strings.Contains(stderr, "source "+id+" is not stored in this knowledge database") || !strings.Contains(stderr, "capy index receipt or search result") {
 				t.Fatalf("stale ID %s: %d, %s, %s", id, code, out, stderr)
 			}
 		}

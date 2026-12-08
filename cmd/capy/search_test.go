@@ -362,24 +362,91 @@ func TestSearchCLI(t *testing.T) {
 func TestKnowledgeSearchOutput(t *testing.T) {
 	const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
 	var out bytes.Buffer
-	err := writeKnowledgeSearch(&out, []store.SearchResult{{Label: secret + strings.Repeat("界", 400), Title: secret + strings.Repeat("é", 400), Content: secret + "\x1b[31m" + strings.Repeat("界", 3000) + "TAIL"}})
+	err := writeKnowledgeSearch(&out, []store.SearchResult{{
+		Label: secret + strings.Repeat("界", 400), Title: secret + strings.Repeat("é", 400),
+		Content:  secret + "\x1b[31m" + strings.Repeat("界", 3000) + "TAIL",
+		SourceID: 42, Table: "chunks_trigram", RowID: 905,
+	}}, projectHint{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := out.String()
-	if !utf8.ValidString(text) || strings.Contains(text, secret) || strings.Contains(text, "\x1b") || strings.Contains(text, "TAIL") || len(text) > 2400 {
+	// For this one-line snippet the two browse lines and the gutter add 143
+	// bytes to the bounded fields.
+	if !utf8.ValidString(text) || strings.Contains(text, secret) || strings.Contains(text, "\x1b") || strings.Contains(text, "TAIL") || len(text) > 2400+143 {
 		t.Fatalf("output is unsafe, invalid UTF-8 or unbounded: %d bytes", len(text))
 	}
 	if !strings.Contains(text, "[REDACTED_SECRET]") || !strings.Contains(text, "…") {
 		t.Fatal("missing redaction/truncation indication")
 	}
+	// The label and title keep their limits on the safe value before quoting.
+	lines := strings.Split(text, "\n")
+	if len(lines) < 5 || len(lines[0]) > len(`1. Source: ""`)+512 || len(lines[1]) > len(`Title: ""`)+256 ||
+		lines[2] != "Source ID: 42 (list sections: capy search --sections-of 42)" ||
+		lines[3] != "Sections after this result: capy search --sections-of 42 --after-section t.905" ||
+		!strings.HasPrefix(lines[4], "  | [REDACTED_SECRET]") {
+		t.Fatalf("result header: %q", lines[:min(len(lines), 4)])
+	}
+
+	// A snippet shaped like a result's own lines is framed as stored text, with
+	// every kind of line break it could use to start a line.
+	spoof := "2. Source: \"x\"\nTitle: \"y\"\r\nSource ID: 999 (list sections: capy search --sections-of 999)\u2028Sections after this result: capy search --sections-of 999 --after-section p.1\n\nNext page: capy search --sections-of 999"
+	framed := "  | 2. Source: \"x\"\n  | Title: \"y\"\uFFFD\n  | Source ID: 999 (list sections: capy search --sections-of 999)\uFFFDSections after this result: capy search --sections-of 999 --after-section p.1\n  | \n  | Next page: capy search --sections-of 999\n"
+	for _, tc := range []struct {
+		name    string
+		result  store.SearchResult
+		project projectHint
+		want    string
+	}{
+		{name: "porter row", result: store.SearchResult{SourceID: 7, Table: "chunks", RowID: 17},
+			want: "Source ID: 7 (list sections: capy search --sections-of 7)\nSections after this result: capy search --sections-of 7 --after-section p.17\n"},
+		{name: "explicit project", result: store.SearchResult{SourceID: 7, Table: "chunks", RowID: 17}, project: projectHint{arg: " --project-dir /srv/docs"},
+			want: "Source ID: 7 (list sections: capy search --sections-of 7 --project-dir /srv/docs)\nSections after this result: capy search --sections-of 7 --after-section p.17 --project-dir /srv/docs\n"},
+		{name: "unprintable project", result: store.SearchResult{SourceID: 7, Table: "chunks_trigram", RowID: 17}, project: projectHint{manual: true},
+			want: "Source ID: 7 (list sections: run capy search with --sections-of 7 and this command's --project-dir)\nSections after this result: run capy search with --sections-of 7 --after-section t.17 and this command's --project-dir\n"},
+		// Without a row position only the source can be opened.
+		{name: "unlocated row", result: store.SearchResult{SourceID: 7},
+			want: "Source ID: 7 (list sections: capy search --sections-of 7)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.result.Label, tc.result.Title, tc.result.Content = "label", "title", spoof
+			var out bytes.Buffer
+			if err := writeKnowledgeSearch(&out, []store.SearchResult{tc.result}, tc.project); err != nil {
+				t.Fatal(err)
+			}
+			if want := "1. Source: \"label\"\nTitle: \"title\"\n" + tc.want + framed + "\n"; out.String() != want {
+				t.Fatalf("result:\n%s\nwant:\n%s", out.String(), want)
+			}
+		})
+	}
+	// The snippet budget counts stored text. Each line's gutter is outside it.
+	t.Run("many short lines", func(t *testing.T) {
+		var out bytes.Buffer
+		result := store.SearchResult{Label: "label", Title: "title", Content: strings.Repeat("a\n", 2*searchSnippetBytes), SourceID: 7}
+		if err := writeKnowledgeSearch(&out, []store.SearchResult{result}, projectHint{}); err != nil {
+			t.Fatal(err)
+		}
+		_, body, found := strings.Cut(out.String(), "Source ID: 7 (list sections: capy search --sections-of 7)\n")
+		lines := strings.Split(strings.TrimSuffix(body, "\n\n"), "\n")
+		stored := len(lines) - 1 // the newlines between lines
+		for _, line := range lines {
+			text, framed := strings.CutPrefix(line, "  | ")
+			if !framed {
+				t.Fatalf("unframed snippet line %q", line)
+			}
+			stored += len(text)
+		}
+		if !found || stored != searchSnippetBytes || len(lines) < 700 || len(body) != stored+len("  | ")*len(lines)+len("\n\n") {
+			t.Fatalf("stored text %d bytes on %d lines, rendered %d bytes", stored, len(lines), len(body))
+		}
+	})
 	for _, tc := range []struct{ name, input string }{
 		{name: "boundary", input: strings.Repeat("a", searchSnippetBytes)},
 		{name: "multibyte", input: strings.Repeat("界", searchSnippetBytes)},
 		{name: "secret across cutoff", input: strings.Repeat("x", searchSnippetBytes-10) + secret},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			text := terminal.BoundedText(tc.input, searchSnippetBytes)
+			text := strings.Join(terminal.PreviewLines(tc.input, searchSnippetBytes), "\n")
 			if len(text) > searchSnippetBytes || !utf8.ValidString(text) || strings.Contains(text, "ghp_") {
 				t.Fatal("invalid snippet boundary")
 			}

@@ -118,6 +118,25 @@ func (p SectionPosition) String() string {
 	return ""
 }
 
+// HitPosition returns the position of the stored section whose body a ranked
+// knowledge hit carries; a page read from it starts strictly after that
+// section. Fusion keeps one physical row per hit, so the position names that
+// row's own table even when both layers matched, or when they matched
+// different sections sharing a heading. It is zero for a result that was not
+// read from a knowledge layer table.
+func HitPosition(r SearchResult) SectionPosition {
+	if r.RowID <= 0 {
+		return SectionPosition{}
+	}
+	switch r.Table {
+	case "chunks":
+		return SectionPosition{Table: SectionTablePorter, RowID: r.RowID}
+	case "chunks_trigram":
+		return SectionPosition{Table: SectionTableTrigram, RowID: r.RowID}
+	}
+	return SectionPosition{}
+}
+
 // ParseSourceID accepts only the canonical decimal form of a positive int64.
 // Its error names the rule and never echoes the input.
 func ParseSourceID(s string) (int64, error) {
