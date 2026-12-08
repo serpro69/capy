@@ -46,6 +46,19 @@ func TestReplyWriter_RegistersOnlyCommittedBlocks(t *testing.T) {
 	assert.Equal(t, "\n\n[1] "+big.block+"\n\n↑ same passage as [1]", w.String())
 }
 
+// storedText removes a knowledge block's generated browse line, which names
+// the row's own source and position, leaving the text taken from storage.
+func storedText(block string) string {
+	lines := strings.Split(block, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "Source ID: ") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
 func TestPassageIdentity_Knowledge(t *testing.T) {
 	base := store.SearchResult{
 		Label: "doc", Title: "Title", Content: "body with needle", SourceID: 7,
@@ -59,7 +72,7 @@ func TestPassageIdentity_Knowledge(t *testing.T) {
 		other := base
 		other.Table = "chunks_trigram"
 		got := renderKnowledgeHit(other, "needle")
-		assert.Equal(t, repeat.block, got.block, "the blocks look identical")
+		assert.Equal(t, storedText(repeat.block), storedText(got.block), "the stored text looks identical")
 		assert.NotEqual(t, repeat.key, got.key)
 	})
 
@@ -69,7 +82,7 @@ func TestPassageIdentity_Knowledge(t *testing.T) {
 		first.Label, second.Label = prefix+"-first", prefix+"-second"
 		second.SourceID, second.RowID = 8, 4
 		f, s := renderKnowledgeHit(first, "needle"), renderKnowledgeHit(second, "needle")
-		assert.Equal(t, f.block, s.block, "clipping hides the label difference")
+		assert.Equal(t, storedText(f.block), storedText(s.block), "clipping hides the label difference")
 		require.True(t, f.citable && s.citable, "a long label is still citable")
 		assert.NotEqual(t, f.key, s.key)
 		assert.Equal(t, f.key, renderKnowledgeHit(first, "needle").key, "the same long-labelled row is a repeat")
@@ -79,7 +92,7 @@ func TestPassageIdentity_Knowledge(t *testing.T) {
 		other.SourceID, other.RowID = 8, 4
 		o := renderKnowledgeHit(other, "needle")
 		require.True(t, o.citable)
-		assert.Equal(t, repeat.block, o.block)
+		assert.Equal(t, storedText(repeat.block), storedText(o.block))
 		assert.NotEqual(t, repeat.key, o.key)
 	})
 

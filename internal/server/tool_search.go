@@ -31,6 +31,14 @@ func (s *Server) handleSearch(ctx context.Context, req mcp.CallToolRequest) (*mc
 // place a budget boundary without depending on exact rendered sizes.
 func (s *Server) search(ctx context.Context, req mcp.CallToolRequest, replyMax int) (*mcp.CallToolResult, error) {
 	args := req.GetArguments()
+	// Mode is selected by presence: sections_of lists one source's stored
+	// sections and takes no keyword argument; a position alone selects nothing.
+	if _, present := args["sections_of"]; present {
+		return s.searchSections(ctx, args)
+	}
+	if _, present := args["after_section"]; present {
+		return errorResult(fmt.Sprintf("invalid parameter %q: requires sections_of", "after_section")), nil
+	}
 	for _, name := range []string{"query", "source", "project"} {
 		if raw, present := args[name]; present {
 			if _, ok := raw.(string); !ok {
@@ -412,6 +420,11 @@ func federateHits(kResults []store.SearchResult, vResults []vault.SearchResult, 
 // The hit is citable when retrieval located its row: the layer table and rowid
 // with the source ID locate it (its label and title are fixed for that
 // location), and the selected windows place the passage in it.
+//
+// A stored source also gets a line with its ID and, when the row is located,
+// the call that lists the sections after it. That position names the row whose
+// body the hit shows; it says where to resume and does not promise a later
+// section.
 func renderKnowledgeHit(r store.SearchResult, query string) renderedHit {
 	label := displayField(r.Label, knowledgeLabelMaxBytes)
 	header := fmt.Sprintf("--- [%s] ---", label)
@@ -419,6 +432,9 @@ func renderKnowledgeHit(r store.SearchResult, query string) renderedHit {
 		header = fmt.Sprintf("--- [%s] (knowledge) ---", label)
 	}
 	heading := fmt.Sprintf("### %s", displayField(r.Title, knowledgeTitleMaxBytes))
+	if r.SourceID > 0 {
+		heading += "\n" + knowledgeBrowseLine(r)
+	}
 	// Literal highlight-marker bytes are shown visibly rather than passed
 	// through as invisible control bytes; the content then no longer matches
 	// the highlight, so match positions come from the query terms, which are
@@ -439,6 +455,15 @@ func renderKnowledgeHit(r store.SearchResult, query string) renderedHit {
 		},
 		citable: true,
 	}
+}
+
+// knowledgeBrowseLine is the metadata line that leads from a knowledge hit
+// into its source's sections. It holds only numbers and a typed position.
+func knowledgeBrowseLine(r store.SearchResult) string {
+	if position := store.HitPosition(r); !position.IsZero() {
+		return fmt.Sprintf("Source ID: %d · Sections after this result: %s", r.SourceID, sectionsCall(r.SourceID, position, 0))
+	}
+	return fmt.Sprintf("Source ID: %d · List sections: %s", r.SourceID, sectionsCall(r.SourceID, store.SectionPosition{}, 0))
 }
 
 // knowledgeKindsWithoutSession returns the kinds the knowledge pass should

@@ -124,6 +124,18 @@ func (s *Server) handleFetchAndIndex(ctx context.Context, req mcp.CallToolReques
 	// don't collide — without it, the first URL's cached response would mask the
 	// second's. Used as both the GetSourceMeta lookup key and the storage label.
 	cacheKey := composeFetchCacheKey(label, rawURL)
+	// Every success path shows the friendly label as bounded display text. A
+	// source: hint is printed only for a label that text spells exactly; without
+	// one, an ephemeral page needs its kind named, because default search
+	// excludes it.
+	shownLabel, labelCopyable := receiptLabel(label)
+	sourceArg := ""
+	switch {
+	case labelCopyable:
+		sourceArg = ", source: " + shownLabel
+	case kind == store.KindEphemeral:
+		sourceArg = `, include_kinds: ["durable","ephemeral"]`
+	}
 
 	// TTL cache check — only successful remote validation establishes freshness.
 	if !force && ttl > 0 {
@@ -142,11 +154,15 @@ func (s *Server) handleFetchAndIndex(ctx context.Context, req mcp.CallToolReques
 			}
 			// Surface the friendly label (not the composite key): a search source
 			// filter is LIKE-based, so the short label still matches the stored key.
+			// The ID is the cached row's own, so two URLs under one label differ.
 			text := fmt.Sprintf(
-				"**Cache hit** — source %q was validated %s (%d chunks, %s).\n%s\nUse search(queries: [...], source: %q) for lookups.",
-				label, formatAge(now.Sub(time.UnixMilli(*meta.FetchValidatedAtMS))), meta.ChunkCount, kindInfo,
-				s.fetchFreshnessNote(ttl, force, kind), label,
+				"**Cache hit** — source %s was validated %s (%d chunks, %s).\n%s\n%s\nUse search(queries: [...]%s) for lookups.",
+				shownLabel, formatAge(now.Sub(time.UnixMilli(*meta.FetchValidatedAtMS))), meta.ChunkCount, kindInfo,
+				sourceIDLine(meta.ID), s.fetchFreshnessNote(ttl, force, kind), sourceArg,
 			)
+			if !labelCopyable {
+				text += " " + labelNotCopyable
+			}
 			return s.trackToolResponse("capy_fetch_and_index", textResult(text)), nil
 		}
 	}
@@ -179,22 +195,31 @@ func (s *Server) handleFetchAndIndex(ctx context.Context, req mcp.CallToolReques
 	totalKB := fmt.Sprintf("%.1f", float64(len(content))/1024)
 
 	kindNote := fmt.Sprintf("Indexed as **%s**", kind)
-	if kind == store.KindEphemeral {
+	switch {
+	case kind != store.KindEphemeral:
+	case labelCopyable:
 		kindNote += fmt.Sprintf(
-			" (excluded from default search — use `source: %q` or `include_kinds: [\"durable\",\"ephemeral\"]` for follow-up queries)",
-			label,
+			" (excluded from default search — use `source: %s` or `include_kinds: [\"durable\",\"ephemeral\"]` for follow-up queries)",
+			shownLabel,
 		)
+	default:
+		kindNote += " (excluded from default search — use `include_kinds: [\"durable\",\"ephemeral\"]` for follow-up queries)"
 	}
 
 	// Surface the friendly label rather than the composite cache key (label|url):
 	// the search source filter is LIKE-based, so the short label still matches.
+	// The ID and count are those of the transaction that stored or kept the page.
 	indexOutcome := "Fetched and indexed"
 	if indexed.AlreadyIndexed {
 		indexOutcome = "Revalidated, unchanged — retained"
 	}
+	lookups := fmt.Sprintf("Use search(queries: [...]%s) for specific lookups.", sourceArg)
+	if !labelCopyable {
+		lookups += " " + labelNotCopyable
+	}
 	text := fmt.Sprintf(
-		"%s **%d sections** (%sKB) from: %s\n%s\n%s\nUse search(queries: [...], source: %q) for specific lookups.\n\n---\n\n%s",
-		indexOutcome, indexed.TotalChunks, totalKB, label, kindNote, s.fetchFreshnessNote(ttl, force, kind), label, preview,
+		"%s **%d sections** (%sKB) from: %s\n%s\n%s\n%s\n%s\n\n---\n\n%s",
+		indexOutcome, indexed.RetainedChunks, totalKB, shownLabel, sourceIDLine(indexed.SourceID), kindNote, s.fetchFreshnessNote(ttl, force, kind), lookups, preview,
 	)
 
 	return s.trackToolResponse("capy_fetch_and_index", textResult(text)), nil
