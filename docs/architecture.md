@@ -903,8 +903,8 @@ overlap are reported, while effective trust and execution remain unverified.
 Credential/vault diagnostics stay separate from registration.
 
 Adapter/router tests, installed CLI/MCP tests and live host acceptance are
-separate evidence levels in [v2 verification](feat/wip/codex-hooks/verification-v2.md);
-the [v1 record](feat/wip/codex-hooks/verification.md) remains historical.
+separate evidence levels in [v2 verification](feat/done/codex-hooks/verification-v2.md);
+the [v1 record](feat/done/codex-hooks/verification.md) remains historical.
 Static checks cannot establish host event delivery. Retained toolbox hooks can
 duplicate startup guidance; capy does not mutate them or claim this integration
 captures/budgets ordinary command output. No storage schema or CI/release pipeline

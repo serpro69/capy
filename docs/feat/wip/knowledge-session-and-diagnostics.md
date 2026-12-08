@@ -9,7 +9,7 @@ These eight proposals address distinct operator and developer workflows. Each ha
 | Find the next section of a known manual | [Knowledge source browsing](../done/knowledge-source-browsing/design.md) | Open at the beginning from an index or single-URL fetch receipt, or continue immediately after a ranked knowledge hit. |
 | Ask several related questions | [Compact multi-query search replies](../done/compact-search-replies/design.md) | Repeated passages receive references. Omissions identify the first query to retry. |
 | Fetch an article or API reference | [Readable fetched pages](../done/readable-fetched-pages/design.md) | Relative references resolve after redirects. An empty application shell preserves the last good copy. |
-| Pick up an archived conversation | [Vault session brief](vault-session-brief/design.md) | Read the latest indexed request and assistant entry in a named archive, with citations to each message's start. |
+| Pick up an archived conversation | [Vault session brief](../done/vault-session-brief/design.md) | Read the latest indexed request and assistant entry in a named archive, with citations to each message's start. |
 | Explain context consumption | [Session byte accounting](session-byte-accounting/design.md) | Reconcile measured workload bytes, report overhead and cache estimates. |
 | Diagnose a missing interpreter | [Runtime availability diagnostics](runtime-availability-diagnostics/design.md) | See the candidate executable names checked for the missing language. |
 
