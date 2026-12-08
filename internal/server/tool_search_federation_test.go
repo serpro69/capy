@@ -134,7 +134,9 @@ func TestSearch_VaultAvailabilityFailure(t *testing.T) {
 
 func TestSearch_ProjectHelp(t *testing.T) {
 	tool := toolSearch()
-	require.Len(t, tool.InputSchema.Properties, 6, "no new MCP argument")
+	// queries, limit, source, include_kinds, project and all_projects, plus
+	// sections_of and after_section for section browsing.
+	require.Len(t, tool.InputSchema.Properties, 8, "no further MCP argument")
 	prop, ok := tool.InputSchema.Properties["project"].(map[string]any)
 	require.True(t, ok)
 	help, ok := prop["description"].(string)

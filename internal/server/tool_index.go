@@ -10,6 +10,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/serpro69/capy/internal/knowledge"
 	"github.com/serpro69/capy/internal/store"
+	"github.com/serpro69/capy/internal/terminal"
 )
 
 func (s *Server) handleIndex(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -64,11 +65,48 @@ func (s *Server) handleIndex(ctx context.Context, req mcp.CallToolRequest) (*mcp
 		return errorResult(fmt.Sprintf("Index error: %v", err)), nil
 	}
 
-	text := fmt.Sprintf(
-		"Indexed %d sections (%d with code) from: %s\nUse search(queries: [\"...\"]) to query this content. Use source: %q to scope results.",
-		result.TotalChunks, result.CodeChunks, result.Label, result.Label,
-	)
-	return s.trackToolResponse("capy_index", textResult(text)), nil
+	return s.trackToolResponse("capy_index", textResult(indexReceipt(result))), nil
+}
+
+// indexReceipt reports one committed inline or file index. The ID and count are
+// those of the transaction that decided the result, so the receipt describes
+// one source even if its label is replaced afterwards.
+func indexReceipt(result *store.IndexResult) string {
+	label, copyable := receiptLabel(result.Label)
+	var b strings.Builder
+	if result.AlreadyIndexed {
+		fmt.Fprintf(&b, "Unchanged: %d sections retained from: %s\n", result.RetainedChunks, label)
+	} else {
+		fmt.Fprintf(&b, "Indexed %d sections (%d with code) from: %s\n", result.RetainedChunks, result.CodeChunks, label)
+	}
+	b.WriteString(sourceIDLine(result.SourceID))
+	b.WriteString("\nUse search(queries: [\"...\"]) to query this content.")
+	if copyable {
+		fmt.Fprintf(&b, " Use source: %s to scope results.", label)
+	} else {
+		b.WriteString(" " + labelNotCopyable)
+	}
+	return b.String()
+}
+
+// labelNotCopyable replaces a receipt's source: hint when the shown label is
+// not the stored one: copied into a filter it would not match.
+const labelNotCopyable = "The label is shown shortened or altered, so it does not work as a source: filter."
+
+// receiptLabel returns a stored label as bounded, quoted display text, and
+// whether that text, read as the JSON string a tool call would carry, is
+// exactly the label. Clipping, redaction, replaced invalid UTF-8 and escapes
+// JSON does not have all leave it display text only.
+func receiptLabel(label string) (shown string, copyable bool) {
+	shown = terminal.QuotedField(label, store.SourceLabelDisplayBytes)
+	var decoded string
+	return shown, json.Unmarshal([]byte(shown), &decoded) == nil && decoded == label
+}
+
+// sourceIDLine is the receipt line that leads from a stored source to its
+// sections.
+func sourceIDLine(sourceID int64) string {
+	return fmt.Sprintf("Source ID: %d (list sections: %s)", sourceID, sectionsCall(sourceID, store.SectionPosition{}, 0))
 }
 
 func directoryArgs(args map[string]any) (knowledge.DirectoryOptions, error) {

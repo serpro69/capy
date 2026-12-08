@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -419,6 +420,26 @@ func TestKnowledgeSearchOutput(t *testing.T) {
 			}
 		})
 	}
+	// Keyword results bound the safe label and title before quoting them, so
+	// characters that double when quoted make the printed field longer than its
+	// limit. Section pages and receipts bound the finished field instead.
+	t.Run("limits apply before quoting", func(t *testing.T) {
+		var out bytes.Buffer
+		result := store.SearchResult{Label: strings.Repeat(`"\`, 400), Title: strings.Repeat(`\"`, 400), Content: "body", SourceID: 7}
+		if err := writeKnowledgeSearch(&out, []store.SearchResult{result}, projectHint{}); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(out.String(), "\n")
+		label, labelErr := strconv.Unquote(strings.TrimPrefix(lines[0], "1. Source: "))
+		title, titleErr := strconv.Unquote(strings.TrimPrefix(lines[1], "Title: "))
+		if labelErr != nil || titleErr != nil || len(label) != 512 || len(title) != 256 ||
+			!strings.HasSuffix(label, "…") || !strings.HasSuffix(title, "…") {
+			t.Fatalf("safe values: label %d bytes (%v), title %d bytes (%v)", len(label), labelErr, len(title), titleErr)
+		}
+		if len(lines[0]) < 1000 || len(lines[1]) < 500 {
+			t.Fatalf("quoted fields did not expand: %d and %d bytes", len(lines[0]), len(lines[1]))
+		}
+	})
 	// The snippet budget counts stored text. Each line's gutter is outside it.
 	t.Run("many short lines", func(t *testing.T) {
 		var out bytes.Buffer

@@ -69,10 +69,20 @@ func (t *searchThrottle) advance(limit int) searchBudget {
 }
 
 func (b searchBudget) notice() string {
+	return b.describe("Results", "query") + " Batch related questions in one capy_search queries array."
+}
+
+// sectionsNotice is the notice for a sections_of page, where the effective
+// limit counts sections per page.
+func (b searchBudget) sectionsNotice() string {
+	return b.describe("Sections", "page")
+}
+
+func (b searchBudget) describe(unit, per string) string {
 	// Round up so a still-blocked request never advertises a zero wait.
 	remainingMS := (b.remaining + time.Millisecond - 1) / time.Millisecond
-	return fmt.Sprintf("Shared MCP server search budget: search call #%d/%d in this window. Results limited to %d/query. Untapered calls left: %d; calls before block: %d; resets in %d ms (window %d ms; taper after %d; block after %d). Batch related questions in one capy_search queries array.",
-		b.count, b.policy.BlockAfter, b.limit, max(0, b.policy.TaperAfter-b.count), max(0, b.policy.BlockAfter-b.count), remainingMS, b.policy.WindowMS, b.policy.TaperAfter, b.policy.BlockAfter)
+	return fmt.Sprintf("Shared MCP server search budget: search call #%d/%d in this window. %s limited to %d/%s. Untapered calls left: %d; calls before block: %d; resets in %d ms (window %d ms; taper after %d; block after %d).",
+		b.count, b.policy.BlockAfter, unit, b.limit, per, max(0, b.policy.TaperAfter-b.count), max(0, b.policy.BlockAfter-b.count), remainingMS, b.policy.WindowMS, b.policy.TaperAfter, b.policy.BlockAfter)
 }
 
 // Server is the capy MCP server.

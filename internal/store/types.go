@@ -91,6 +91,7 @@ type StoreStats struct {
 
 // SourceMeta is lightweight metadata for a single source (used by TTL cache).
 type SourceMeta struct {
+	ID         int64
 	Label      string
 	ChunkCount int
 	IndexedAt  time.Time

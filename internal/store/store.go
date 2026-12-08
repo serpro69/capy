@@ -298,7 +298,7 @@ func (s *ContentStore) prepareStatements(db *sql.DB) error {
 	// --- Queries ---
 
 	s.stmtGetSourceMeta, err = db.Prepare(`
-		SELECT label, chunk_count, indexed_at, kind, fetch_validated_at_ms FROM sources WHERE label = ?`)
+		SELECT id, label, chunk_count, indexed_at, kind, fetch_validated_at_ms FROM sources WHERE label = ?`)
 	if err != nil {
 		return err
 	}

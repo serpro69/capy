@@ -175,7 +175,7 @@ func writeKnowledgeSearch(w io.Writer, results []store.SearchResult, project pro
 		// The gutter marks stored text as content, so a stored line cannot pose
 		// as a browse command or as another result.
 		for _, line := range terminal.PreviewLines(result.Content, searchSnippetBytes) {
-			snippet.WriteString("  | ")
+			snippet.WriteString(terminal.Gutter)
 			snippet.WriteString(line)
 			snippet.WriteByte('\n')
 		}
@@ -282,25 +282,7 @@ func runSections(cmd *cobra.Command, request sectionRequest) (runErr error) {
 // numeric ID, the store's position, the validated limit and the project hint.
 func writeSectionPage(w io.Writer, page *store.SectionPage, request sectionRequest) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Source %d %s (%s): %d stored sections\n", page.SourceID,
-		terminal.QuotedField(page.Label, store.SourceLabelDisplayBytes), sectionKindText(page.Kind), page.Total)
-	for _, section := range page.Sections {
-		fmt.Fprintf(&b, "\n- %s (%d bytes)\n", terminal.QuotedField(section.Title, store.SectionTitleDisplayBytes), len(section.Body))
-		// The gutter marks stored text as content, so a stored line cannot pose
-		// as the continuation below.
-		for _, line := range terminal.PreviewLines(section.Body, store.SectionPreviewBytes) {
-			b.WriteString("  | ")
-			b.WriteString(line)
-			b.WriteByte('\n')
-		}
-	}
-	switch {
-	case len(page.Sections) > 0:
-	case request.after.IsZero():
-		b.WriteString("\nThis source has no sections.\n")
-	default:
-		b.WriteString("\nNo sections after this position.\n")
-	}
+	b.WriteString(terminal.SectionPageText(page, request.after.IsZero()))
 	if !page.Continuation.IsZero() {
 		flags := fmt.Sprintf("--sections-of %d --after-section %s", page.SourceID, page.Continuation)
 		if request.explicitLimit {
@@ -312,16 +294,4 @@ func writeSectionPage(w io.Writer, page *store.SectionPage, request sectionReque
 		return fmt.Errorf("write sections: %w", err)
 	}
 	return nil
-}
-
-// sectionKindText names the stored kind. A session row here is a transcript
-// kept in knowledge from before the vault owned sessions, not a vault session.
-func sectionKindText(kind store.SourceKind) string {
-	switch kind {
-	case store.KindDurable, store.KindEphemeral:
-		return string(kind)
-	case store.KindSession:
-		return "legacy session knowledge"
-	}
-	return "unknown kind"
 }

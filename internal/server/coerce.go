@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/serpro69/capy/internal/store"
 )
 
 const maxFetchTTLMS = int64(math.MaxInt64) / int64(time.Millisecond)
@@ -172,6 +174,42 @@ func searchLimitArg(args map[string]any) (int, error) {
 		return 0, invalid
 	}
 	return int(min(n, 2)), nil
+}
+
+// sectionsLimitArg validates the raw sections_of page size, so a request for
+// nine sections is rejected before admission instead of being clamped like a
+// keyword limit. A JSON number or the same integer as a decimal string is
+// accepted.
+// explicit reports a supplied limit, which the continuation repeats.
+func sectionsLimitArg(args map[string]any) (limit int, explicit bool, err error) {
+	raw, present := args["limit"]
+	if !present {
+		return store.DefaultSectionPageLimit, false, nil
+	}
+	invalid := fmt.Errorf("invalid parameter %q: expected an integer from 1 to %d with sections_of", "limit", store.MaxSectionPageLimit)
+	var n float64
+	switch v := raw.(type) {
+	case int:
+		n = float64(v)
+	case int64:
+		n = float64(v)
+	case float64:
+		n = v
+	case string:
+		// Only the canonical decimal form: no sign, space, fraction or padding.
+		parsed, err := strconv.Atoi(v)
+		if err != nil || strconv.Itoa(parsed) != v {
+			return 0, false, invalid
+		}
+		n = float64(parsed)
+	default:
+		return 0, false, invalid
+	}
+	// Written as the accepted range so that NaN is rejected too.
+	if !(n >= 1 && n <= store.MaxSectionPageLimit) || math.Trunc(n) != n {
+		return 0, false, invalid
+	}
+	return int(n), true, nil
 }
 
 // fetchRequest is one entry in a capy_fetch_and_index batch.
