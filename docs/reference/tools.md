@@ -58,7 +58,7 @@ The complete result defaults to 8,192 serialized bytes, including structured
 content, fallback text, metadata and escaping. State and recovery IDs remain
 available when optional content is omitted. `capy_runs` status/read/search are
 successful queries even when the nested command failed. See the
-[public contract](../feat/wip/routine-command-capture/contracts.md) for selectors,
+[public contract](../feat/done/routine-command-capture/contracts.md) for selectors,
 error states and bounds.
 
 ## File and directory indexing
@@ -310,6 +310,7 @@ Positional words join with spaces. Defaults are durable knowledge only and three
 Each result prints five parts in this order:
 
 ```text
+$ capy search exponential backoff
 1. Source: "numbat-manual"
 Title: "Numbat client manual > Retries"
 Source ID: 1 (list sections: capy search --sections-of 1)
@@ -450,6 +451,8 @@ Source IDs and positions belong to one knowledge database. The same number in an
 - **Cost grows with the database.** The search index does not index the source ID. A page that starts a source stored late, or reaches the end of one stored early, reads past the sections in between. On a database of 50,000 sections of 300 bytes these pages took about 55 ms from the request to the finished text, and a continuation inside a source took under 1 ms (one measurement on one x86-64 Linux laptop, encrypted database already open, warm cache; `CAPY_SECTION_PAGE_WORKLOAD=1`, `internal/store/section_workload_test.go`).
 - **Very large sections.** The whole body is redacted before its preview is cut. In the same measurement, a page that shows a 1 MiB section took 0.25–0.28 s, of which 0.19–0.22 s was rendering. A separate measurement of redaction alone, on 1 MiB of similar prose, took about 0.18 s.
 - **Sessions and batches.** Vault hits keep their session ID and `capy_vault_brief`; they cannot be browsed by section. Knowledge results of a global `capy_batch_execute` query carry no source ID.
+
+The examples in this section are checked. `TestReferenceBrowseExamples` (`cmd/capy`) runs every `$ capy` command shown in this reference with the built binary, in order, and compares its output with the text below it. `TestReferenceMCPExamples` (`internal/server`) produces the inline index receipt, the first line of an unchanged receipt, and the blocked reply. The fetch receipt under [Fetched HTML pages](#fetched-html-pages) is illustrative and is not checked.
 
 See the [design](../feat/done/knowledge-source-browsing/design.md) for the reasoning behind positions and the rejected alternatives.
 
