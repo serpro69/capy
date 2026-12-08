@@ -8,7 +8,7 @@ MCP boolean arguments accept JSON booleans and trimmed, case-insensitive `"true"
 
 **String booleans take effect:** `dry_run: "false"` performs requested eviction. Older callers that relied on strings being ignored must use explicit booleans. Numeric and abbreviated `all_projects` values such as `1` or `"t"` are rejected.
 
-`capy_search` rejects malformed arrays, blank queries, non-string selectors, and nonpositive or fractional limits before consuming its shared server budget. Serialized JSON string arrays and positive integral numeric strings remain accepted. Valid empty, partial, and blocked responses count toward the budget and report its admission-time limits/reset. A requested smaller limit is honored. See [search admission and ranking](../architecture.md#tool-execution-capy_execute--capy_batch_execute).
+A keyword `capy_search` call rejects malformed arrays, blank queries, non-string selectors, and nonpositive or fractional limits before consuming the shared server budget. Serialized JSON string arrays and positive integral numeric strings remain accepted. Valid empty, partial, and blocked responses count toward the budget and report its admission-time limits/reset. A requested smaller limit is honored. See [search admission and ranking](../architecture.md#tool-execution-capy_execute--capy_batch_execute). A call that carries `sections_of` lists a source's sections and follows [its own argument rules](#arguments).
 
 `capy_vault_search` now applies the same array and member-type checks to a supplied `queries` value, before opening the vault or recording usage. A `null` value, a string that is not a JSON array, and any non-string member are rejected even when `query` is also supplied. Unlike `capy_search`, it still accepts a blank query, which reports a miss. A disabled vault reports that it is disabled before `after`/`before` dates are checked. Earlier versions dropped non-string members of a native array, which shifted every later query number; read a serialized `null` member as a blank query; and fell back to `query` when the string did not parse. Native and serialized string arrays still work, and an absent or empty array still falls back to `query`. Invalid `after`/`before` dates are quoted in the error after redaction, shortened to 128 bytes.
 
@@ -74,6 +74,24 @@ capy index docs --project-dir /path/to/project --follow-symlinks
 
 The equivalent MCP directory call uses `path: "docs", source: "project-docs", include: ["**/*.md"]`. Inputs resolve from the selected project. External inputs still use that project's database, credentials, and Read policy. CLI writes are available to an MCP server using the same database/key.
 
+Indexing one file, or inline `content`, returns a receipt for the source that the write stored or kept. Its second line is the source ID, with the request that [lists the source's sections](#browse-a-source-by-section):
+
+```text
+$ capy index numbat-manual.md --source numbat-manual
+Indexed "numbat-manual": 7 retained sections; 800 bytes read
+Source ID: 1 (list sections: capy search --sections-of 1)
+```
+
+```text
+Indexed 7 sections (0 with code) from: "numbat-manual"
+Source ID: 1 (list sections: capy_search({"sections_of":"1"}))
+Use search(queries: ["..."]) to query this content. Use source: "numbat-manual" to scope results.
+```
+
+Indexing unchanged content keeps the source and its ID. The terminal receipt then starts with `Unchanged`, and the MCP receipt with `Unchanged: 7 sections retained from: "numbat-manual"`. The count is the number of sections stored for that ID, which can differ from what the current chunker would produce for the same text. Earlier versions printed `Indexed 0 sections (0 with code)` for an unchanged MCP index and did not quote the label.
+
+The label on a receipt is display text: quoted, redacted, and shortened to 512 bytes including its quotes and any ellipsis. The MCP receipt suggests `source: "<label>"` only when the quoted text, read as a JSON string, is exactly the stored label. Otherwise it says `The label is shown shortened or altered, so it does not work as a source: filter.` The source ID line is always present and does not depend on the label. A directory scan prints its aggregate report without source IDs; a keyword hit on one of its files gives that file's ID.
+
 | MCP argument | CLI flag | Meaning/default |
 | --- | --- | --- |
 | `max_depth` | `--max-depth` | 0–20, default 5; root depth is 0. |
@@ -129,7 +147,7 @@ Each query that runs gets a group headed `## N. <query>`, where N is its positio
 
 Entries appear in rank order; `capy_search` places knowledge before the vault on a federated tie. The first time a reply shows a passage, its entry is numbered `[n]`. A later hit with the same corpus, location, selected window, passage text and attribution appears as `↑ same passage as [n]` and counts as shown. A different window into the same chunk gets its own entry. So does identical text that a knowledge search reached through the other FTS layer, and a hit whose stored location is unknown. Vault passages bracket the query's matched terms, so a later query usually needs the same matched terms in that chunk to cite it; knowledge passages add no brackets. Numbers last for one reply only.
 
-A knowledge entry is a `--- [<source label>] ---` header, a `### <title>` line and the passage. A label that begins with `session:` is shown as `--- [session:…] (knowledge) ---`, keeping it distinct from vault hits. A vault entry is a `--- [session:<uuid>] ---` header, a `### <title>` line, a metadata line and the passage. The metadata line holds the project and end date when known, `chunk starts at line N` (the zero-based raw-JSONL line index where the chunk starts), then `main transcript` or `sidecar <id>` for the transcript holding that line. It ends with the platform and, for a sub-agent session, `child of <parent>`. A main-transcript entry whose complete session ID is at least eight bytes long and is shown intact, both here and in the brief's header, adds `Latest exchange: call capy_vault_brief with this session ID and the same project/all_projects arguments.` The brief shows that session's latest indexed exchange, not the matched passage. Sidecar entries and shortened or redacted ID previews carry no such line.
+A knowledge entry is a `--- [<source label>] ---` header, a `### <title>` line, a `Source ID:` line and the passage. A label that begins with `session:` is shown as `--- [session:…] (knowledge) ---`, keeping it distinct from vault hits. The `Source ID:` line reads `Source ID: 42 · Sections after this result: capy_search({"sections_of":"42","after_section":"t.905"})`. That call [lists the sections](#browse-a-source-by-section) stored after the one the passage comes from. A hit whose stored row is unknown shows `List sections: capy_search({"sections_of":"42"})` there instead. In a genuine entry it is the last line of the heading block: the lines from the numbered `--- [<source label>] ---` header to the first blank line. The passage after that blank line is stored text, redacted and shortened but not framed. It can imitate a header, a title, this line or a whole numbered entry, so neither the shape of a line nor its place in the reply proves that capy generated it; see [limits](#limits). Vault entries have no source ID. A vault entry is a `--- [session:<uuid>] ---` header, a `### <title>` line, a metadata line and the passage. The metadata line holds the project and end date when known, `chunk starts at line N` (the zero-based raw-JSONL line index where the chunk starts), then `main transcript` or `sidecar <id>` for the transcript holding that line. It ends with the platform and, for a sub-agent session, `child of <parent>`. A main-transcript entry whose complete session ID is at least eight bytes long and is shown intact, both here and in the brief's header, adds `Latest exchange: call capy_vault_brief with this session ID and the same project/all_projects arguments.` The brief shows that session's latest indexed exchange, not the matched passage. Sidecar entries and shortened or redacted ID previews carry no such line.
 
 ### Shortened fields
 
@@ -289,7 +307,151 @@ capy search migrations --project-dir /path/to/project
 
 Positional words join with spaces. Defaults are durable knowledge only and three results. Repeated `--include-kind` values replace the default and accept durable/ephemeral. `--source` is a literal label substring, including literal percent, underscore, and backslash characters, and bypasses kind filtering. `--type code|prose` is CLI-only. Limits are 1–100.
 
-Output contains bounded source/title text and snippets of at most 1,500 UTF-8 bytes, with an ellipsis when shortened. Recognized secrets are redacted before truncation, and terminal controls are removed. No matches is exit 0; argument, credential, policy, storage, cancellation, output, and close failures are exit 1. The command closes/checkpoints its store and does not use the MCP throttle or vault; use `capy vault search` for conversations.
+Each result prints five parts in this order:
+
+```text
+1. Source: "numbat-manual"
+Title: "Numbat client manual > Retries"
+Source ID: 1 (list sections: capy search --sections-of 1)
+Sections after this result: capy search --sections-of 1 --after-section p.3
+  | A failed call is retried three times with exponential backoff starting at 200 ms. Only idempotent calls are retried.
+```
+
+`Source:` and `Title:` quote the label and title, shortened to 512 and 256 bytes before quoting. The two commands [list the source's sections](#browse-a-source-by-section) from the start and from the section after this result. The second says where to resume and does not promise a later section: after a hit on the last section it prints an empty page and exits 0. Both commands repeat an explicit `--project-dir`. When its path cannot be printed safely, the two lines give the arguments in a sentence and say to add the same `--project-dir`; see [the same database](#the-same-database).
+
+The snippet is stored text. Every line of it starts with `  | `, so a stored line cannot pose as a command or as another result. A snippet holds at most 1,500 UTF-8 bytes of stored text, with an ellipsis when shortened; the `  | ` prefixes are not counted. Recognized secrets are redacted before shortening. Invalid UTF-8, control characters other than newline and tab, bidirectional controls, and the line and paragraph separators U+2028 and U+2029 are shown as `�` (U+FFFD); they are replaced, not removed. Earlier versions printed the snippet without the prefix and without the two command lines.
+
+No matches is exit 0; argument, credential, policy, storage, cancellation, output, and close failures are exit 1. The command closes/checkpoints its store and does not use the MCP throttle or vault; use `capy vault search` for conversations.
+
+## Browse a source by section
+
+Keyword search needs a term that matches. Browsing does not: it lists the sections of one stored source in the order they were indexed. Use it to open a manual at its first section, or to read the section after a keyword hit without guessing its title. `capy search --sections-of <id>` and `capy_search` with `sections_of` read the same page.
+
+### Start from a source ID
+
+A source ID is a decimal number that names one stored source in one knowledge database. These replies print it:
+
+| Reply | Where the ID appears |
+| --- | --- |
+| `capy index <file>` | Second line: `Source ID: 1 (list sections: capy search --sections-of 1)` |
+| `capy_index` with `content` or one file | Second line: `Source ID: 1 (list sections: capy_search({"sections_of":"1"}))` |
+| `capy_fetch_and_index` with one URL | Second line, on a fresh fetch, an unchanged revalidation and a cache hit |
+| `capy search` result | `Source ID:` line and `Sections after this result:` line, above the snippet |
+| `capy_search` knowledge hit | `Source ID:` line at the end of the entry's heading block, before the first blank line |
+
+Directory indexing and multi-URL fetches report totals without IDs, and there is no command that lists every source. To get the ID of a source you know only by label, run a keyword search that hits it, for example with `--source` or `source` set to the label.
+
+```text
+$ capy search --sections-of 1
+Source 1 "numbat-manual" (durable): 7 stored sections
+
+- "Numbat client manual" (85 bytes)
+  | This manual describes the numbat client: how it connects, retries and reports errors.
+
+- "Numbat client manual > Connecting" (97 bytes)
+  | Create one client per process. The client keeps a pool of four connections and opens them lazily.
+
+- "Numbat client manual > Retries" (116 bytes)
+  | A failed call is retried three times with exponential backoff starting at 200 ms. Only idempotent calls are retried.
+
+Next page: capy search --sections-of 1 --after-section p.3
+```
+
+### Continue after a hit or a page
+
+A position such as `p.3` or `t.905` names one stored section. Pass it as `--after-section` or `after_section` to list the sections strictly after it. Copy it unchanged from a search result or a `Next page:` line, together with the source ID printed beside it. The letter names the search index the position was read from, and its number has no meaning in the other index or with another source ID.
+
+This manual has two sections titled "Retries". A search for `exponential backoff` returns the first of them with `--after-section p.3`, and that position continues after the section the search showed, whatever its title:
+
+```text
+$ capy search --sections-of 1 --after-section p.3
+Source 1 "numbat-manual" (durable): 7 stored sections
+
+- "Numbat client manual > Timeouts" (110 bytes)
+  | Each attempt has a five second timeout. The total deadline covers all attempts and defaults to thirty seconds.
+
+- "Numbat client manual > Errors" (105 bytes)
+  | Errors carry a stable code. Codes below 100 are transport failures; the rest are returned by the service.
+
+- "Numbat client manual > Retries" (101 bytes)
+  | Retries of streaming calls resume from the last acknowledged offset instead of restarting the stream.
+
+Next page: capy search --sections-of 1 --after-section p.6
+```
+
+A `Next page:` line appears only when the source held another section after the last one shown. A page without that line is the last. A position at the last section is valid and returns an empty page:
+
+```text
+$ capy search --sections-of 1 --after-section p.7
+Source 1 "numbat-manual" (durable): 7 stored sections
+
+No sections after this position.
+```
+
+### What a page shows
+
+The first line gives the source ID, its label, its kind and the number of sections stored for it. A fetched page is stored under its `source` label, a `|` and its URL, so its page reads `Source 42 "numbat-api|https://…"` where the receipt showed `"numbat-api"`. A transcript kept in the knowledge database from before the vault owned sessions is labelled `legacy session knowledge`; it is not a vault session. Each entry gives the section's title, the stored length of its body in bytes, and a preview of at most 500 UTF-8 bytes from the start of the body. Preview lines start with `  | `, which is not counted in the 500 bytes. The label is quoted within 512 bytes and a title within 160 bytes, counting quotes, escapes and any ellipsis. Secrets are redacted in the complete stored value before anything is shortened, and previews replace the same characters as terminal snippets do. A page shows previews only: there is no command that prints a complete section.
+
+A page is one snapshot of stored content. Reading it does not refresh a backing file, revalidate a fetched page, renew retention or count as an access.
+
+### Arguments
+
+| CLI | MCP | Accepted values |
+| --- | --- | --- |
+| `--sections-of` | `sections_of` | The source ID as decimal digits, from 1 to 9223372036854775807, without sign, spaces or leading zeros. MCP takes a string, `"42"`; a JSON number is rejected. |
+| `--after-section` | `after_section` | `p.<number>` or `t.<number>`, with the number in the same form. Requires the source ID. |
+| `--limit` | `limit` | Sections per page, 1–8; the default is 3. MCP also accepts the strings `"1"` to `"8"`. |
+
+Besides the terminal's global `--project-dir`, a browse request takes nothing else. A query word, `--source`, `--type`, `--include-kind`, or any other `capy_search` argument is rejected, even when empty or at its default, such as `queries: []` or `all_projects: false`. A position without a source ID is rejected in both modes. Invalid requests fail before the database is opened and before the MCP budget is charged.
+
+The terminal serves the page size you ask for. `capy_search` serves at most two sections per page, then one after its shared budget tapers, whatever `limit` asks for. A `Next page:` line repeats an explicit limit and leaves out the default.
+
+### Outcomes and recovery
+
+| Outcome | Terminal | MCP | What to do |
+| --- | --- | --- | --- |
+| A page, an empty source, or a position at the last section | Exit 0 | Success | Follow `Next page:` when it is present. |
+| The source ID is not stored | Exit 1 | `isError` | Get the current ID from a new receipt or a keyword hit. |
+| The position is not a section of that source | Exit 1 | `isError` | Start again from the source ID alone. |
+| The shared search budget is exhausted | Not applicable | `isError`, `BLOCKED` | Send the same arguments after the reset time in the reply. |
+| Invalid arguments | Exit 1 | `isError`, not charged | Correct the named argument. |
+| Storage failure or cancellation | Exit 1 | `isError` | Retry once the cause is resolved. |
+
+A source ID stops working when its source is replaced by changed content or removed by cleanup. Indexing the changed file again stores a new source with a new ID:
+
+```text
+$ capy index numbat-manual.md --source numbat-manual
+Indexed "numbat-manual": 8 retained sections; 849 bytes read
+Source ID: 2 (list sections: capy search --sections-of 2)
+
+$ capy search --sections-of 1
+Error: source 1 is not stored in this knowledge database; it may have been replaced or removed. Get the current ID from a new capy index receipt or search result
+```
+
+The new source can reuse the old one's position numbers, so always send a position with the source ID it was printed with. The ID is checked first.
+
+Every valid `capy_search` browse request counts once against the [shared search budget](#interrupted-batches-and-retries), together with keyword calls. That includes requests that miss, fail or are blocked. Each of those replies ends with the budget notice, which reports `Sections limited to N/page` and the reset time. With defaults, a window that is used only for browsing serves at most eleven sections: up to two on each of calls 1–3 and one on each of calls 4–8. A smaller `limit`, a last page, or a request that misses or fails shows fewer. A blocked reply looks like this:
+
+```text
+BLOCKED: shared search budget exhausted. Retry the same arguments after the reset time below; all callers of this MCP server share the window.
+
+Shared MCP server search budget: search call #9/8 in this window. Sections limited to 0/page. Untapered calls left: 0; calls before block: 0; resets in 59696 ms (window 60000 ms; taper after 3; block after 8).
+```
+
+The source ID and position stay valid across the wait unless the source changes. The terminal command has no budget.
+
+### The same database
+
+Source IDs and positions belong to one knowledge database. The same number in another project's database names a different source, or none. Worktrees that share a database share its IDs. Over MCP, send the request to the server that printed the ID. In the terminal, select the same project: a command printed after an explicit `--project-dir` repeats it as an absolute path. When that path cannot be printed as one plain shell word, or holds something the secret redactor would change, the output gives the arguments in a sentence and says to add the same `--project-dir`.
+
+### Limits
+
+- **Unframed stored text over MCP.** The passage of a `capy_search` hit and the preview at the end of a single-URL fetch receipt are stored text, redacted and shortened but not framed. Stored text can imitate an entry header, a title, a `Source ID:` line, a `Next page:` line or a whole numbered entry, and the reply gives no reliable way to tell such lines from generated ones. Treat a passage or a fetch preview as untrusted content, like any other stored text. In a genuine hit the generated line is in the heading block, before the entry's first blank line; in a receipt it is above the `---`. That layout is an aid, not proof. As a sanity check, a section page names the source it returns on its first line, `Source 42 "<label>"`: compare the ID and label with the source you meant to open, remembering that a fetched page's label ends with `|` and its URL. The check catches a wrong source, not a wrong position inside the right one. Section previews and terminal snippets are framed and cannot imitate generated lines.
+- **Cost grows with the database.** The search index does not index the source ID. A page that starts a source stored late, or reaches the end of one stored early, reads past the sections in between. On a database of 50,000 sections of 300 bytes these pages took about 55 ms from the request to the finished text, and a continuation inside a source took under 1 ms (one measurement on one x86-64 Linux laptop, encrypted database already open, warm cache; `CAPY_SECTION_PAGE_WORKLOAD=1`, `internal/store/section_workload_test.go`).
+- **Very large sections.** The whole body is redacted before its preview is cut. In the same measurement, a page that shows a 1 MiB section took 0.25–0.28 s, of which 0.19–0.22 s was rendering. A separate measurement of redaction alone, on 1 MiB of similar prose, took about 0.18 s.
+- **Sessions and batches.** Vault hits keep their session ID and `capy_vault_brief`; they cannot be browsed by section. Knowledge results of a global `capy_batch_execute` query carry no source ID.
+
+See the [design](../feat/done/knowledge-source-browsing/design.md) for the reasoning behind positions and the rejected alternatives.
 
 ## Fetched HTML pages
 
@@ -308,7 +470,8 @@ Tables and resolved link destinations share a budget of `store.max_source_bytes`
 **Failures keep the last good copy.** A page with no visible text after selection, typically a client-rendered application shell, is reported and indexes nothing. The previous copy and its validation time stay, and the attempt counts as a cache miss. A one-sentence page, or one whose only visible text is a placeholder such as “Loading…”, counts as content and replaces the source. Charset, `<private>`, parse and table or link budget failures behave the same way. In a batch, the failed URL gets a `✗` line and the other URLs still index.
 
 ```text
-Fetched and indexed **3 sections** (1.2KB) from: numbat-api
+Fetched and indexed **3 sections** (1.2KB) from: "numbat-api"
+Source ID: 42 (list sections: capy_search({"sections_of":"42"}))
 Indexed as **durable**
 Fetch freshness: 86400000 ms. Use force: true to re-fetch. General cleanup preserves this source while it is durable.
 Use search(queries: [...], source: "numbat-api") for specific lookups.
@@ -320,6 +483,8 @@ Use search(queries: [...], source: "numbat-api") for specific lookups.
 The client exposes two calls.
 …
 ```
+
+The second line of a single-URL receipt is the stored page's source ID. It appears on a fresh fetch, on an unchanged revalidation (`Revalidated, unchanged — retained **3 sections**`) and on a cache hit, and it [lists the page's sections](#browse-a-source-by-section). Two URLs fetched under one `source` label are separate sources with separate IDs. The label after `from:` is quoted display text, as on an [index receipt](#file-and-directory-indexing). When it cannot serve as a `source:` filter, the receipt for an ephemeral page names `include_kinds: ["durable","ephemeral"]` instead. The page text below `---` is stored text and is not framed; see [limits](#limits). A multi-URL fetch reports one line per URL without source IDs.
 
 ```text
 No readable content in https://app.example.com/docs: the page has no visible text after article selection (possibly a client-rendered shell); any previously indexed copy and its validation time are unchanged.

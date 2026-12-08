@@ -32,6 +32,11 @@ Directory labels are canonical absolute paths, or SOURCE:relative/path when
 --source is supplied. Repeating a label with unchanged content deduplicates;
 removed or excluded files remain indexed until explicit cleanup.
 
+Indexing one file prints its label, the number of sections stored for it and
+its source ID, with the capy search --sections-of command that lists those
+sections. An unchanged file keeps its ID. A directory prints totals without
+IDs; a capy search result for one of its files shows that file's ID.
+
 Directory scans skip credential/build paths and nested Git roots. They visit at
 most 20,000 entries and read at most 32 MiB. A limit returns exit 0 with an
 incomplete summary. Operational failures or cancellation return exit 1 with
