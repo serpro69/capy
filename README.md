@@ -113,6 +113,8 @@ capy search timeout --source 'project-docs:' --limit 10
 
 Indexing creates durable sources, one per file. Reusing a source label updates that source; it does not append another note. Give unrelated notes distinct labels. Directory scans respect Git ignores, skip common credential/build paths, and report incomplete scans. Removed or excluded files remain indexed until explicitly cleaned up.
 
+Search results and single-file index receipts print a source ID. `capy search --sections-of <id>` lists that source's sections in stored order, and a result's `--after-section` position continues with the section after the one it found. The agent's `capy_search` accepts the same request as `sections_of` and `after_section`; see [browsing a source by section](docs/reference/tools.md#browse-a-source-by-section).
+
 Terminal `capy search` searches knowledge only. Use `capy vault search` for conversations, or the agent's `capy_search` tool for both. File refresh is bounded, so results can still contain cached content; see the [indexing and search reference](docs/reference/tools.md#file-and-directory-indexing) for filters, limits, and partial scans.
 
 ## MCP Tools
@@ -126,7 +128,7 @@ Your agent receives the argument schemas when it connects. The twelve tools are:
 | `capy_batch_execute` | Capture several shell commands and optionally search their retained output. |
 | `capy_runs` | Recover run/batch status, list, read or search output, and cancel work owned by this server. |
 | `capy_index` | Save text, a file, or a directory as durable knowledge. |
-| `capy_search` | Search project knowledge and archived conversations together. |
+| `capy_search` | Search project knowledge and archived conversations together, or list one stored source's sections in order. |
 | `capy_vault_search` | Search archived conversations only, with project and date filters. |
 | `capy_vault_brief` | Show one archived conversation's opening request and latest indexed exchange. |
 | `capy_fetch_and_index` | Fetch a URL and index its content for extraction and follow-up searches. |
@@ -466,7 +468,7 @@ Use `capy <command> --help` for flags and examples.
 | `capy runs status/read/list/search` | Recover retained runs or batch children by ID. |
 | `capy runs reset --discard` | Explicitly discard selected-owner run logs after stopping owners and execution groups. |
 | `capy index <path>` | Index a file or directory as durable knowledge. |
-| `capy search <query...>` | Search knowledge from the terminal. |
+| `capy search <query...>` | Search knowledge from the terminal; `--sections-of <id>` lists one source's sections. |
 | `capy which` / `capy dbsize` | Show the knowledge database's path or disk usage. |
 | `capy cleanup` | Preview cleanup; `--force` applies eviction. |
 | `capy checkpoint` | Flush pending knowledge database writes before copying or committing. |

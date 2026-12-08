@@ -98,6 +98,9 @@ consume no budget; empty/error/partial results from valid requests do.
 All callers of one MCP server share the counter. Per-agent isolation remains
 [D1](feat/done/upstream-sync-v1.0.169/upstream-audit.md#d1-per-agent-search-budgets).
 Neither the terminal knowledge search nor vault-only MCP search uses this budget.
+A `capy_search` call that carries `sections_of` is a [section page](#section-browsing)
+request: it is validated on its own rules, charged to the same counter once, and
+served at the same effective limit as sections per page.
 
 Both MCP keyword search tools render through a request-local `replyWriter`
 (`internal/server/search_reply.go`). It reserves 2,048 bytes for request-wide
@@ -486,7 +489,10 @@ explicitly durable-only; repeatable durable/ephemeral flags and literal source
 selectors retain backend semantics, including explicit-source kind bypass.
 The command validates limits (1–100) and code/prose chunk types before storage
 access. It formats bounded sanitized UTF-8 prefix snippets and metadata, and
-does not construct an MCP server or access the vault. CLI type selection does
+does not construct an MCP server or access the vault. With `--sections-of` the
+command reads a [section page](#section-browsing) instead: it validates the
+request before selecting the project or its key, prepares no Read policy, and
+prints the page and its continuation command. CLI type selection does
 not add an MCP schema parameter (ADR-012). It enables `SearchOptions.FailOnError`:
 the corpus's optional concurrent error callback collects query/scan/iteration
 failures per search, and the store returns the first after all layer workers join.
@@ -531,6 +537,58 @@ duplicate a bounded check; the active-pass guard is per store, not cross-process
 Directory ingestion and terminal knowledge search use these same bounds. See
 [ADR-035](adr/035-fetch-validation-and-bounded-stale-checks.md) for the separate
 validation, retention and scheduling clocks and downgrade behavior.
+
+### Section browsing
+
+`ContentStore.GetSectionPage` (`internal/store/inventory.go`) lists the stored
+sections of one source in insertion order, for `capy search --sections-of` and for
+`capy_search` with `sections_of`. It is a separate read from keyword retrieval: no
+ranking, no vault pass, no stale-file refresh and no access tracking.
+
+A source is named by its `sources.id`. A section is named by a
+`SectionPosition`, written `p.<rowid>` for `chunks` and `t.<rowid>` for
+`chunks_trigram`. The two FTS tables hold a source's sections in the same order
+but allocate rowids independently, so a rowid identifies a section only inside its
+own table. A ranked hit carries the table and rowid of the row whose body it
+shows (`store.HitPosition`), and a page continues in that same table. This avoids
+a lookup by title, which cannot tell repeated headings apart, and needs no
+mapping between the tables. Replacing a source deletes its rows and inserts new
+ones under a new source ID; the new rows can reuse the old rowids, so a position
+is only meaningful with the source ID it was issued with.
+
+One read transaction reads the source row, checks that a supplied position is a
+row of that source in its own table, selects `limit + 1` rowids strictly after
+it, and reads title and body for the first `limit`. The extra rowid decides
+whether the page carries a continuation; its body is never read. Source and row
+IDs are bound as integers, because `source_id` is an unindexed FTS column in which
+an integer does not equal its decimal text. An absent source is reported as
+`ErrSourceUnavailable` before position membership (`ErrPositionNotInSource`), and
+neither sentinel is used for query or cancellation errors.
+`TestGetSectionPageSnapshotDuringReplacement` commits a replacement inside the
+read to pin the single-snapshot contract.
+
+`terminal.SectionPageText` renders the page for both interfaces. Each stored
+field is redacted whole, then escaped or framed, then shortened, so a cut cannot
+hide the end of a secret from the redactor. Preview lines carry the `"  | "`
+gutter (`terminal.Gutter`), as terminal keyword snippets do, because generated
+commands share the output with stored text. Each interface appends its own
+continuation, built only from the numeric ID, the typed position and a validated
+limit. MCP hit passages and the single-URL fetch preview are not framed; the
+[reference](reference/tools.md#limits) documents that limit.
+
+`source_id` is `UNINDEXED`, so the rowid selection scans from the position and
+tests every row. On a store of 50,016 sections of 300 bytes, the first page of a
+source stored near the end, and the last page of a source stored near the start,
+took 53–57 ms; a continuation inside a source took about 0.2 ms (one x86-64 Linux
+laptop, warm cache, store already open; `section_workload_test.go`, opt-in via
+`CAPY_SECTION_PAGE_WORKLOAD=1`). On that fixture the matching medians were within
+about 2 ms of each other across the two tables, and across a store holding a
+65 MB write-ahead log and a reopened, checkpointed one. Rendering an ordinary page
+took under 0.2 ms. Rendering a page with one 1 MiB legacy section took
+0.19–0.22 s. In a separate measurement, `sanitize.StripSecrets` alone took about
+0.18 s on 1 MiB of similar prose. A lookup index on the source ID would need a
+schema migration that every writer sharing the database supports.
+[Design](feat/done/knowledge-source-browsing/design.md)
 
 ### Schema
 
@@ -1820,7 +1878,7 @@ against the repository's **main worktree** so all worktrees share one committed 
 | `capy which` | Print knowledge base path |
 | `capy cleanup` | Remove stale entries; `--vacuum` reclaims freelist pages, `--optimize` rebuilds FTS indexes + VACUUM to reclaim FTS tombstone bloat (ADR-029) |
 | `capy index <path>` | Index a file or bounded directory into the selected project's durable knowledge store |
-| `capy search <query...>` | Search the selected project's knowledge with source/type/kind filters and bounded snippets |
+| `capy search <query...>` | Search the selected project's knowledge with source/type/kind filters and bounded snippets; `--sections-of <id>` lists one source's sections |
 | `capy checkpoint` | Flush WAL into main DB file |
 | `capy encrypt` | Encrypt DB or rotate key |
 | `capy dbsize` | Show DB disk usage |
