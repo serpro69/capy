@@ -3,12 +3,16 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/serpro69/capy/internal/config"
+	"github.com/serpro69/capy/internal/executor"
 	"github.com/serpro69/capy/internal/security"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -125,4 +129,51 @@ func TestExecuteHeadTailPreview(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(encoded), "HEAD_MARKER")
 	require.Contains(t, string(encoded), "TAIL_FAILURE")
+}
+
+// TestBashPolicyLoadErrorBlocksExecution pins that a server whose Bash rules
+// could not be loaded refuses every policy-checked execution before spawning,
+// instead of running against fewer rules.
+func TestBashPolicyLoadErrorBlocksExecution(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	projectDir := t.TempDir()
+	t.Setenv("CAPY_DB_KEY", "test-passphrase-at-least-32-characters-long!!")
+	t.Setenv("CAPY_VAULT_PATH", filepath.Join(t.TempDir(), "vault.db"))
+	cfg := config.DefaultConfig()
+	cfg.Store.Path = filepath.Join(projectDir, "test.db")
+	loadErr := errors.New(`invalid policy settings "/synthetic/.claude/settings.json": expected JSON object`)
+	srv := NewServer(cfg, nil, executor.NewExecutor(projectDir, 0), projectDir, WithBashPolicyError(loadErr))
+	t.Cleanup(func() { srv.shutdown() })
+	inputFile := filepath.Join(projectDir, "input.txt")
+	require.NoError(t, os.WriteFile(inputFile, []byte("x"), 0o600))
+	marker := filepath.Join(t.TempDir(), "spawned")
+	command := ": > " + marker
+
+	for _, mode := range []string{"shell", "javascript", "file", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			req := mcp.CallToolRequest{}
+			var result *mcp.CallToolResult
+			var err error
+			switch mode {
+			case "file":
+				req.Params.Arguments = map[string]any{"language": "shell", "code": command, "path": inputFile}
+				result, err = srv.handleExecuteFile(context.Background(), req)
+			case "batch":
+				req.Params.Arguments = map[string]any{"commands": []any{map[string]any{"label": "only", "command": command}}, "queries": []any{"x"}}
+				result, err = srv.handleBatchExecute(context.Background(), req)
+			case "javascript":
+				req.Params.Arguments = map[string]any{"language": "javascript", "code": `require("fs").writeFileSync(` + strconv.Quote(marker) + `, "")`}
+				result, err = srv.handleExecute(context.Background(), req)
+			default:
+				req.Params.Arguments = map[string]any{"language": "shell", "code": command}
+				result, err = srv.handleExecute(context.Background(), req)
+			}
+			require.NoError(t, err)
+			require.True(t, result.IsError, resultText(result))
+			assert.Contains(t, resultText(result), "Bash permission rules could not be loaded")
+			assert.Contains(t, resultText(result), "/synthetic/.claude/settings.json")
+			_, statErr := os.Stat(marker)
+			require.ErrorIs(t, statErr, os.ErrNotExist, "nothing may run")
+		})
+	}
 }

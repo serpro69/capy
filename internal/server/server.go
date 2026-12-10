@@ -92,6 +92,7 @@ type Server struct {
 	vault         *vault.VaultStore
 	executor      *executor.PolyglotExecutor
 	security      []security.SecurityPolicy
+	bashPolicyErr error                // blocks policy-checked execution if loading failed
 	readPolicy    *security.FilePolicy // immutable policy snapshot
 	readPolicyErr error                // blocks file admission if preparation failed
 	config        *config.Config
@@ -130,6 +131,15 @@ func WithKnowledgeCredentials(key string, source config.KeySource) Option {
 	return func(s *Server) {
 		s.knowledgeKey = key
 		s.knowledgeSource = source
+	}
+}
+
+// WithBashPolicyError records that the Bash permission rules could not be
+// loaded. Every policy-checked execution then refuses with err instead of
+// running against fewer rules. A nil err changes nothing.
+func WithBashPolicyError(err error) Option {
+	return func(s *Server) {
+		s.bashPolicyErr = err
 	}
 }
 

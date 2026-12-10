@@ -1009,6 +1009,22 @@ another host or in a container are not followed. The Claude Bash hook
 (`EvaluateCommand`) matches whole elements only; it relies on Claude Code's own
 permission checks for native Bash.
 
+`security.ReadBashPolicies` loads the Bash rules from local, shared, user
+(`DefaultUserSettingsPath`: `$CLAUDE_CONFIG_DIR/settings.json`, else
+`~/.claude/settings.json`) and file-based managed settings
+(`ManagedSettingsPaths`: `managed-settings.json`, then non-hidden
+`managed-settings.d/*.json` in lexical order, in `/etc/claude-code` or
+`/Library/Application Support/ClaudeCode`; no environment override, and MDM or
+server-managed policy is not read). It shares `readFilePermissions` with the Read
+loader, so a present file that is unreadable, not a JSON object or has malformed
+permissions fails the whole load. Callers keep the error: the server
+(`WithBashPolicyError`) refuses execute, execute-file and batch before spawning,
+`capy execute` refuses, the hook denies Bash and capy execute tools, and both
+doctors fail their security check. Claude Code skips a broken user or project
+file after its Settings Error dialog, so continuing with fewer rules would leave
+its denies unenforced. `LoadReadPolicy` reads the same sources; legacy `/` denies
+in managed files anchor at the project.
+
 Deny matches on any element win across settings. In the full hook evaluator, a
 policy's explicit ask wins over its allows, and an allow must cover every element;
 settings retain their order. An unmatched default ask still passes through the

@@ -43,7 +43,7 @@ See [run operations](runs.md) for capture, diagnostics, rotation and rollout.
 
 ## Permission rules
 
-Capy reads Claude-format `permissions` from local, project, then user settings, even when used with Codex. For example, merge this object into `.claude/settings.local.json`, `.claude/settings.json`, or `~/.claude/settings.json`:
+Capy reads Claude-format `permissions` from local, project, user and managed settings, even when used with Codex: `.claude/settings.local.json`, `.claude/settings.json`, the user file (`$CLAUDE_CONFIG_DIR/settings.json` when that variable is set, otherwise `~/.claude/settings.json`), then the file-based managed settings `managed-settings.json` and `managed-settings.d/*.json` in `/etc/claude-code` (Linux) or `/Library/Application Support/ClaudeCode` (macOS). MDM profiles and server-managed settings are not read. A deny in any file wins; `allowManagedPermissionRulesOnly` does not stop capy from applying user and project denies. For example, merge this object into one of those files:
 
 ```json
 {
@@ -54,13 +54,15 @@ Capy reads Claude-format `permissions` from local, project, then user settings, 
 }
 ```
 
+A settings file that exists but cannot be read, is not a JSON object, or has a malformed `permissions` object (for example a trailing comma, or `deny` given as a string) is an error, not an empty policy. Until it is fixed, `capy_execute`, `capy_execute_file`, `capy_batch_execute` and `capy execute` refuse before running anything, the Claude and Codex Bash hooks deny every Bash call, and both doctors report the file. Claude Code itself skips such a user or project file after its Settings Error dialog, which would otherwise leave its denies unenforced.
+
 Bash patterns use `*` for arbitrary text. Colon syntax, such as `git:*`, matches the command with or without arguments. Executable elements of chains, substitutions, and unquoted heredocs are checked individually; denies win. A rule also matches its command behind shell control flow and groups (`then`, `do`, `{`, `!`, case clauses, function bodies), behind commands that run their operands (`env`, `command`, `exec`, `time`, `timeout`, `nice`, `nohup`, `setsid`, `stdbuf`, `sudo`, `doas`, `busybox`, `xargs`, `find -exec`, literal `sh -c` and `eval`), and when the executable is quoted or given by path (`/bin/rm` matches `rm`). Case patterns are checked like commands, so a pattern spelled like a denied command is denied. MCP command checks enforce denies; hook ask behavior depends on the platform. In Codex, a matched ask blocks with its rule/source because the hook cannot request approval.
 
 | Read pattern | Anchor |
 | --- | --- |
 | `Read(//absolute/path/**)` | Filesystem root. |
 | `Read(~/private/**)` | Home directory. |
-| `Read(/private/**)` | Selected project for local/project settings; settings-file directory for user settings. |
+| `Read(/private/**)` | Selected project for local/project and managed settings; settings-file directory for user settings. |
 | `Read(./private/**)` or `Read(private/**)` | Selected project for MCP file operations; validated rule cwd for hooks. |
 | `Read(*.env)` | Any matching basename at any depth beneath that cwd. |
 | `Read` | Every file read through the checked paths. |

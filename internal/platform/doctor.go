@@ -303,6 +303,16 @@ func CheckSecurity(denyCount, policyFileCount int) CheckResult {
 	}
 }
 
+// CheckSecurityLoadError reports Bash permission rules that could not be
+// loaded. Policy-checked execution refuses until the named file is fixed.
+func CheckSecurityLoadError(err error) CheckResult {
+	return CheckResult{
+		Name:   "Security",
+		Status: Fail,
+		Detail: fmt.Sprintf("Bash permission rules could not be loaded, so capy refuses policy-checked commands: %v", err),
+	}
+}
+
 // CheckKnowledgeCredential reports selection separately from database access.
 // source is a safe source hint (never a key); err must not contain credential
 // values, source lines, or a database DSN. No secret-bearing object belongs here.

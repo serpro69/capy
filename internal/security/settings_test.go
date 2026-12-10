@@ -48,7 +48,8 @@ func TestReadBashPolicies_ThreeTierPrecedence(t *testing.T) {
 		}
 	}`)
 
-	policies := ReadBashPolicies(projectDir, globalPath)
+	policies, err := ReadBashPolicies(projectDir, globalPath)
+	require.NoError(t, err)
 	require.Len(t, policies, 3)
 
 	// Order: local → shared → global
@@ -60,14 +61,16 @@ func TestReadBashPolicies_ThreeTierPrecedence(t *testing.T) {
 }
 
 func TestReadBashPolicies_MissingFiles(t *testing.T) {
-	policies := ReadBashPolicies("/nonexistent/path", "/nonexistent/global.json")
+	policies, err := ReadBashPolicies("/nonexistent/path", "/nonexistent/global.json")
+	require.NoError(t, err)
 	assert.Empty(t, policies)
 }
 
 func TestReadBashPolicies_MalformedJSON(t *testing.T) {
 	tmp := t.TempDir()
 	writeSettingsFile(t, filepath.Join(tmp, ".claude", "settings.json"), `{not valid json}`)
-	policies := ReadBashPolicies(tmp, "/nonexistent/global.json")
+	policies, err := ReadBashPolicies(tmp, "/nonexistent/global.json")
+	require.ErrorContains(t, err, "invalid policy settings")
 	assert.Empty(t, policies)
 }
 
@@ -81,7 +84,8 @@ func TestReadBashPolicies_FiltersBashOnly(t *testing.T) {
 		}
 	}`)
 
-	policies := ReadBashPolicies(tmp, "/nonexistent/global.json")
+	policies, err := ReadBashPolicies(tmp, "/nonexistent/global.json")
+	require.NoError(t, err)
 	require.Len(t, policies, 1)
 	// Only Bash patterns survive
 	assert.Equal(t, []string{"Bash(sudo *)"}, policies[0].Deny)

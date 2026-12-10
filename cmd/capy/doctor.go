@@ -45,10 +45,14 @@ func newDoctorCmd() *cobra.Command {
 			}
 
 			// Security policies
-			policies := security.ReadBashPolicies(projectDir, "")
+			policies, policyErr := security.ReadBashPolicies(projectDir, "")
 			totalDeny := 0
 			for _, p := range policies {
 				totalDeny += len(p.Deny)
+			}
+			securityCheck := platform.CheckSecurity(totalDeny, len(policies))
+			if policyErr != nil {
+				securityCheck = platform.CheckSecurityLoadError(policyErr)
 			}
 
 			// Run checks
@@ -59,7 +63,7 @@ func newDoctorCmd() *cobra.Command {
 				configCheck,
 			}
 			results = append(results, platform.CheckPlatformRegistrations(projectDir)...)
-			results = append(results, platform.CheckSecurity(totalDeny, len(policies)))
+			results = append(results, securityCheck)
 			if configErr != nil {
 				results = append(results, platform.CheckKnowledgeBaseSkipped("configuration failed; credential selection was not run"))
 			} else {

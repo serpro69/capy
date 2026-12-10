@@ -54,7 +54,11 @@ func (s *Server) handleDoctor(ctx context.Context, _ mcp.CallToolRequest) (*mcp.
 	results = append(results, s.vaultChecks(ctx)...)
 
 	// Security
-	results = append(results, platform.CheckSecurity(totalDeny, len(s.security)))
+	if s.bashPolicyErr != nil {
+		results = append(results, platform.CheckSecurityLoadError(s.bashPolicyErr))
+	} else {
+		results = append(results, platform.CheckSecurity(totalDeny, len(s.security)))
+	}
 
 	// Project dir
 	results = append(results, platform.CheckResult{

@@ -68,7 +68,11 @@ func newExecuteCmd() *cobra.Command {
 		if cmd.Flags().Changed("cwd") && cwd == "" {
 			return reject(cmd, "cwd must name an existing directory")
 		}
-		if err := execution.CheckCLIProgram(executor.Language(language), code, security.ReadBashPolicies(target.projectDir, "")); err != nil {
+		policies, err := security.ReadBashPolicies(target.projectDir, "")
+		if err != nil {
+			return fail(&runstore.Error{Code: "permission_denied", Message: "Bash permission rules could not be loaded; fix the named settings file", Detail: execution.SafeMessage(err.Error(), 512)})
+		}
+		if err := execution.CheckCLIProgram(executor.Language(language), code, policies); err != nil {
 			return fail(err)
 		}
 		key, _, err := target.cfg.ResolveStoreKey(target.projectDir)
