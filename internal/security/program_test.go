@@ -150,3 +150,64 @@ func TestProgramPolicyBehindGrammarAndPrefixCommands(t *testing.T) {
 		})
 	}
 }
+
+// TestProgramPolicyInPartlyDynamicShellSource pins S10: one expansion in a
+// sh -c script or in eval's arguments used to make the whole source skipped,
+// so bash -c "blocked $dir" passed a Bash(blocked:*) deny.
+func TestProgramPolicyInPartlyDynamicShellSource(t *testing.T) {
+	policies := []SecurityPolicy{{Deny: []string{"Bash(blocked:*)"}, Ask: []string{"Bash(confirm:*)"}}}
+	evaluate := func(t *testing.T, code string) (string, string) {
+		decision, err := EvaluateProgram(code, "shell", policies, false)
+		require.NoError(t, err)
+		denyOnly, err := EvaluateProgram(code, "shell", policies, true)
+		require.NoError(t, err)
+		require.Equal(t, decision.Decision == "deny", denyOnly.Decision == "deny")
+		return decision.Decision, decision.MatchedPattern
+	}
+	for _, code := range []string{
+		`bash -c "blocked arg $x"`,
+		`bash -c "blocked ${dir:-/tmp}"`,
+		`bash -c "blocked $(pwd)/x"`,
+		"bash -c \"blocked `pwd`/x\"",
+		`bash -c "blocked $'\x41'"`,
+		`sh -c "cd $d && blocked arg"`,
+		`bash -c 'blocked '"$dir"`,
+		`bash -lc "blocked $x"`,
+		`bash -o pipefail -c "blocked $x"`,
+		`env A=1 bash -c "blocked $x"`,
+		`sudo sh -c "blocked $x"`,
+		`timeout 5 bash -c "blocked $x"`,
+		`bash -c "if true; then blocked $x; fi"`,
+		`bash -c "echo $x; blocked arg"`,
+		`find . -exec sh -c "blocked $x" sh {} \;`,
+		`eval "blocked $x"`,
+		`eval blocked "$x"`,
+		`eval "$prefix; blocked arg"`,
+		`bash -c "bash -c \"blocked \$y\""`,
+	} {
+		t.Run(code, func(t *testing.T) {
+			decision, pattern := evaluate(t, code)
+			require.Equal(t, "deny", decision)
+			require.Equal(t, "Bash(blocked:*)", pattern)
+			decision, pattern = evaluate(t, strings.ReplaceAll(code, "blocked", "confirm"))
+			require.Equal(t, "ask", decision)
+			require.Equal(t, "Bash(confirm:*)", pattern)
+		})
+	}
+	// A wholly dynamic script has no command to match, and words that are data
+	// in the nested source stay data.
+	for _, code := range []string{
+		`bash -c "$script"`,
+		`bash -c "$blocked"`,
+		`bash -c "echo blocked $x"`,
+		`bash -c "echo $blocked arg"`,
+		`bash -c 'echo ok' "blocked $x"`,
+		`eval "$blocked" arg`,
+	} {
+		t.Run(code, func(t *testing.T) {
+			decision, pattern := evaluate(t, code)
+			require.Equal(t, "ask", decision)
+			require.Empty(t, pattern)
+		})
+	}
+}

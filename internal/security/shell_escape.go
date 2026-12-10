@@ -252,17 +252,27 @@ func joinArgs(args []string) string {
 }
 
 func shellArgvScript(args []string) (string, bool) {
-	if len(args) < 3 {
+	n, ok := shellArgvScriptIndex(args)
+	if !ok {
 		return "", false
+	}
+	return args[n], true
+}
+
+// shellArgvScriptIndex returns the index of the -c script in a shell argv.
+func shellArgvScriptIndex(args []string) (int, bool) {
+	if len(args) < 3 {
+		return 0, false
 	}
 	name := args[0][strings.LastIndex(args[0], "/")+1:]
 	if name == "env" {
 		// Common direct env invocation: optional assignments before argv.
-		args = args[1:]
-		for len(args) > 0 && strings.Contains(args[0], "=") {
-			args = args[1:]
+		skip := 1
+		for skip < len(args) && strings.Contains(args[skip], "=") {
+			skip++
 		}
-		return shellArgvScript(args)
+		n, ok := shellArgvScriptIndex(args[skip:])
+		return skip + n, ok
 	}
 	switch name {
 	case "sh", "bash", "dash", "zsh", "ksh":
@@ -279,11 +289,11 @@ func shellArgvScript(args []string) (string, bool) {
 				continue
 			}
 			if strings.ContainsRune(arg, 'c') {
-				return args[n+1], true
+				return n + 1, true
 			}
 		}
 	}
-	return "", false
+	return 0, false
 }
 
 // ExtractShellCommands scans non-shell code for shell-escape calls and

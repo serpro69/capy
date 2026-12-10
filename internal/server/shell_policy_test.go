@@ -84,6 +84,8 @@ func TestShellPolicyNestedDenyBeforeSpawn(t *testing.T) {
 		{"group", "{ blocked arg; }"},
 		{"prefix command", "timeout 5 blocked arg"},
 		{"pathed executable", "/usr/bin/blocked arg"},
+		{"partly dynamic sh -c", `bash -c "blocked $HOME"`},
+		{"partly dynamic eval", `eval blocked "$HOME"`},
 		{"capture owner override", `capy --project-dir /other execute --code 'blocked arg'`},
 		{"nested capture", `capy execute --code "capy execute --code 'blocked arg'"`},
 	} {

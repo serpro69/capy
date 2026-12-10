@@ -7,8 +7,12 @@ import (
 
 // shellWord preserves whether quote removal produced a literal argument. It
 // never expands variables, globs, substitutions, ANSI-C strings or aliases.
+// source is the quote-removed text with every expansion kept verbatim
+// ("rm -rf ${dir}"); it equals value for a literal word. It is what a nested
+// shell receives as source, apart from the expansions' values.
 type shellWord struct {
 	value      string
+	source     string
 	literal    bool
 	assignment bool
 	start      int
@@ -54,7 +58,7 @@ func literalShellWords(element string) ([]shellWord, error) {
 			break
 		}
 		word := shellWord{start: i, literal: true}
-		var value strings.Builder
+		var value, source strings.Builder
 		var quote byte
 		for i < len(element) {
 			ch := element[i]
@@ -69,6 +73,7 @@ func literalShellWords(element string) ([]shellWord, error) {
 				if quote == 0 || strings.ContainsRune("$`\"\\\n", rune(next)) {
 					if next != '\n' {
 						value.WriteByte(next)
+						source.WriteByte(next)
 					}
 					i += 2
 					continue
@@ -95,6 +100,7 @@ func literalShellWords(element string) ([]shellWord, error) {
 						if err != nil {
 							return nil, err
 						}
+						source.WriteString(element[i:next])
 						word.literal, i = false, next
 						continue
 					}
@@ -104,6 +110,7 @@ func literalShellWords(element string) ([]shellWord, error) {
 					if err != nil {
 						return nil, err
 					}
+					source.WriteString(element[i:next])
 					word.literal, i = false, next
 					continue
 				}
@@ -111,6 +118,7 @@ func literalShellWords(element string) ([]shellWord, error) {
 					if err != nil {
 						return nil, err
 					}
+					source.WriteString(element[i:next])
 					word.literal, i = false, next
 					continue
 				}
@@ -119,12 +127,13 @@ func literalShellWords(element string) ([]shellWord, error) {
 				}
 			}
 			value.WriteByte(ch)
+			source.WriteByte(ch)
 			i++
 		}
 		if quote != 0 {
 			return nil, fmt.Errorf("unterminated shell quote")
 		}
-		word.value, word.end = value.String(), i
+		word.value, word.source, word.end = value.String(), source.String(), i
 		word.assignment = shellAssignment(element[word.start:i])
 		if !redirect {
 			if len(words) == MaxShellElements {
