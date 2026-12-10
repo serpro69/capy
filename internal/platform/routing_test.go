@@ -1,12 +1,15 @@
 package platform_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/serpro69/capy/internal/hook"
 	"github.com/serpro69/capy/internal/platform"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGenerateRoutingInstructions(t *testing.T) {
@@ -134,4 +137,19 @@ func TestPreToolUseMatcherPattern(t *testing.T) {
 		}
 	}
 	assert.True(t, hasCapyWildcard, "matcher should include capy MCP tool wildcard")
+}
+
+// TestRoutingStatesCaptureIsOutsideCodexSandbox pins the S9 correction: Codex
+// starts local stdio MCP servers outside its sandbox, so the instructions and
+// README must not claim that Codex's sandbox still applies to captured programs.
+func TestRoutingStatesCaptureIsOutsideCodexSandbox(t *testing.T) {
+	routing := platform.GenerateRoutingInstructions()
+	assert.Contains(t, routing, "outside Codex's sandbox: `sandbox_mode` does not confine them")
+	assert.Contains(t, routing, "approval for each capy execute call")
+	assert.NotContains(t, routing, "HTTP calls in sandbox")
+
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	require.NoError(t, err)
+	assert.Contains(t, string(readme), "Codex's sandbox does not cover capy execution")
+	assert.NotContains(t, string(readme), "Codex's own sandbox and permission rules continue to apply independently")
 }

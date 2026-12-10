@@ -14,7 +14,7 @@ Use capture for routine tests, builds and dependency installs. Codex enforces re
 ## When to use direct tools (Bash / Read)
 
 - **Git commands:** diffs, logs, status, branch — always Bash. Diffs are comprehension content; BM25 fragments destroy review quality.
-- **Small-output non-routine commands (<~50 lines):** ls, wc, file, git status — Bash directly. Sandbox overhead exceeds savings.
+- **Small-output non-routine commands (<~50 lines):** ls, wc, file, git status — Bash directly. Capture overhead exceeds savings.
 - **Files to comprehend or edit:** Read tool. Required before Edit.
 - **Existing sequential/ordered content:** read existing test and build logs directly. New routine runs use capture; recover ordered output with capy_runs read or capy runs read. Live native execution in Codex requires an explicit operator exception.
 - **Governing instructions, checklists, agent configs:** Read and internalize whole. BM25 returns ranked fragments, destroying structural relationships.
@@ -41,7 +41,7 @@ Security denies and matched asks always apply before routing. Claude main-agent 
 
 ### Routine capture — enforced in Codex
 
-Codex evaluates whole-request security, including captured CLI programs, before routine capture policy and HTTP-only routing. A mixed HTTP/routine request is denied before any side effect, evidence consumption or native-fallback advice. Each uncaptured routine element must be excepted independently; a captured sibling cannot exempt it. Claude has no routine enforcement gate.
+Captured programs run in capy's MCP server or CLI process, outside Codex's sandbox: `sandbox_mode` does not confine them. Codex's guard is its approval for each capy execute call, unless the server or tool is pre-approved. Codex evaluates whole-request security, including captured CLI programs, before routine capture policy and HTTP-only routing. A mixed HTTP/routine request is denied before any side effect, evidence consumption or native-fallback advice. Each uncaptured routine element must be excepted independently; a captured sibling cannot exempt it. Claude has no routine enforcement gate.
 
 A Codex routing denial may supply complete capy_execute arguments for an authorized local shell request. Check the displayed working directory and any other approval or denial before retrying.
 
@@ -57,12 +57,12 @@ Direct code-file capture uses checked owner-relative Read admission, including m
 Bash commands containing `curl` or `wget` follow the platform/caller rules above; silent file downloads are allowed. A Claude main-agent routing block redirects to capy. Codex main and child redirects require their own recent capy_execute success; without it, native tools receive advisory guidance and no permission grant.
 For suitable extraction use:
 - `capy_fetch_and_index(url, source)` to fetch and index web pages
-- `capy_execute(language: "javascript", code: "const r = await fetch(...)")` to run HTTP calls in sandbox
+- `capy_execute(language: "javascript", code: "const r = await fetch(...)")` to run HTTP calls in a captured subprocess
 
 ### Inline HTTP — HTTP routing
 Bash commands containing `fetch('http`, `requests.get(`, `requests.post(`, `http.get(`, or `http.request(` follow the same rules: Claude main redirects are enforced; Codex main and child redirects require recent suitable success. For HTTP-only requests in Codex main sessions and children, native fallback is available if the suggested tool fails or disappears. Actual security denials remain binding.
 For suitable extraction use:
-- `capy_execute(language, code)` to run HTTP calls in sandbox — only stdout enters context
+- `capy_execute(language, code)` to run HTTP calls in a captured subprocess — only stdout enters context
 
 ### WebFetch — Claude Code
 Claude main-agent WebFetch calls are allowed, with one advisory per session, except git platform issue/PR/MR URLs, which are denied in favor of the platform CLI. Children require their own recent capy_execute or capy_fetch_and_index success for one suitable redirect; otherwise they receive advisory guidance. For extraction or comprehension, use:

@@ -143,7 +143,7 @@ func routeBashOutput(command string, event *adapter.PreToolUseEvent, a adapter.H
 				return routeCodexMainHTTP(event, a, ctx)
 			}
 			return a.FormatBlock("capy: curl/wget blocked (stdout flood risk). " +
-				"Use capy_fetch_and_index(url, source) to fetch URLs, or capy_execute(language, code) to run HTTP calls in sandbox. " +
+				"Use capy_fetch_and_index(url, source) to fetch URLs, or capy_execute(language, code) to run HTTP calls in a captured subprocess. " +
 				"Silent file downloads with -o/--output (curl) or -O/--output-document (wget) are allowed.")
 		}
 		// All curl/wget segments write to file silently — allow through
@@ -162,7 +162,7 @@ func routeBashOutput(command string, event *adapter.PreToolUseEvent, a adapter.H
 			return routeCodexMainHTTP(event, a, ctx)
 		}
 		return a.FormatBlock("capy: Inline HTTP blocked. " +
-			"Use capy_execute(language, code) to run HTTP calls in sandbox, or capy_fetch_and_index(url, source) for web pages. " +
+			"Use capy_execute(language, code) to run HTTP calls in a captured subprocess, or capy_fetch_and_index(url, source) for web pages. " +
 			"Do NOT retry with Bash.")
 	}
 
