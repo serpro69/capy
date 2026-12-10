@@ -55,6 +55,7 @@ func TestRoutineCatalogue(t *testing.T) {
 		{"data after shell script", `sh -c 'echo ok' 'go test'`, 0},
 		{"unknown env option", "env -S 'go test'", 0},
 		{"dynamic shell source", `bash -c "$script"`, 0},
+		{"partly dynamic shell source", `bash -c "go test ./... $flags"; eval "make test $target"`, 2},
 		{"probe plus actual command", "go --help; make test", 1},
 		{"reserved words", "if go test ./...; then make build; else cargo check; fi", 3},
 		{"loops", "for p in a b; do go test ./$p; done; while pytest; do :; done", 2},

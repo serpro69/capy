@@ -380,19 +380,42 @@ func envCommand(words []shellWord) ([]shellWord, bool) {
 	return nil, changesDirectory
 }
 
+// literalShellScript returns the source a literal shell launcher runs: the
+// script of sh/bash/... -c, or the joined arguments of eval. The launcher and
+// its options up to -c must be literal. The script and eval's arguments may be
+// partly dynamic ("rm -rf $dir"): their source keeps the expansions verbatim,
+// so the commands around them are still inspected. A wholly dynamic script
+// ("$script") yields no command to match.
 func literalShellScript(words []shellWord) (string, bool) {
-	args := make([]string, 0, len(words))
-	for _, word := range words {
-		if !word.literal {
-			break
-		}
-		args = append(args, word.value)
+	if len(words) == 0 || !words[0].literal {
+		return "", false
 	}
 	// eval joins its arguments and runs the result as shell source.
-	if len(args) > 1 && len(args) == len(words) && args[0] == "eval" {
-		return strings.Join(args[1:], " "), true
+	if len(words) > 1 && words[0].value == "eval" {
+		sources := make([]string, 0, len(words)-1)
+		for _, word := range words[1:] {
+			sources = append(sources, word.source)
+		}
+		return strings.Join(sources, " "), true
 	}
-	return shellArgvScript(args)
+	args := make([]string, 0, len(words))
+	for _, word := range words {
+		if word.literal {
+			args = append(args, word.value)
+		} else {
+			args = append(args, word.source)
+		}
+	}
+	n, ok := shellArgvScriptIndex(args)
+	if !ok {
+		return "", false
+	}
+	for _, word := range words[:n] {
+		if !word.literal {
+			return "", false
+		}
+	}
+	return args[n], true
 }
 
 // prefixCommands run their operands as another command. Each entry lists the

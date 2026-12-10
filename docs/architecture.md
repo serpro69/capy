@@ -996,15 +996,20 @@ wherever the element runs it:
   `busybox`, `doas`, `exec`, `gtimeout`, `nice`, `nohup`, `setsid`, `stdbuf`,
   `sudo`, `time`, `timeout` and `xargs`, whose options are skipped using a table of
   the ones that take a value;
-- in each `find -exec`, `-execdir`, `-ok` and `-okdir` command, and in literal
-  `sh -c` and `eval` source, which is scanned as a nested program;
+- in each `find -exec`, `-execdir`, `-ok` and `-okdir` command, and in `sh -c`
+  and `eval` source, which is scanned as a nested program. The shell and its
+  options up to `-c` must be literal; the script and `eval`'s arguments may be
+  partly dynamic: each word's `source` keeps the quote-removed text with every
+  expansion verbatim (`bash -c "rm -rf $dir"` scans `rm -rf $dir`), and a
+  wholly dynamic script (`"$script"`) has no command to match;
 - under the bare name of a quoted, escaped or path-qualified executable, with its
   arguments both as written and decoded.
 
 The original element always remains a candidate, so these additions can only add
 deny and ask matches. Routine recognition uses the same command position. Known
 limits: a prefix command outside the table, a dynamic word in its option
-position, partly dynamic `sh -c`/`eval` source, aliases, and commands run on
+position or before a shell's `-c`, the values of expansions inside nested
+source, aliases, and commands run on
 another host or in a container are not followed. The Claude Bash hook
 (`EvaluateCommand`) matches whole elements only; it relies on Claude Code's own
 permission checks for native Bash.
