@@ -74,7 +74,10 @@ func handleEvent(event string, input []byte, a adapter.HookAdapter, explicitProj
 		if parseErr != nil {
 			return nil, nil // retain malformed-input passthrough
 		}
-		policies := security.ReadBashPolicies(ctx.projectDir, "")
+		policies, policyErr := security.ReadBashPolicies(ctx.projectDir, "")
+		if policyErr != nil && policyCheckedTool(parsed.ToolName) {
+			return a.FormatBlock(fmt.Sprintf("capy: Bash permission rules could not be loaded, so policy-checked commands are refused until the file is fixed: %v", policyErr))
+		}
 		return routePreToolUse(parsed, a, policies, ctx)
 	case "posttooluse":
 		return handlePostToolUse(input, parsed, ctx, a.Platform())

@@ -86,7 +86,9 @@ func TestCodexPolicyResponses(t *testing.T) {
 		})
 	}
 	t.Run("scanner failure after ask", func(t *testing.T) {
-		output, err := checkCommandsSecurity([]string{"confirm PRIVATE", strings.Repeat(":;", 4097)}, security.ReadBashPolicies(project, ""), &adapter.CodexAdapter{})
+		policies, err := security.ReadBashPolicies(project, "")
+		require.NoError(t, err)
+		output, err := checkCommandsSecurity([]string{"confirm PRIVATE", strings.Repeat(":;", 4097)}, policies, &adapter.CodexAdapter{})
 		require.NoError(t, err)
 		response := ccParse(t, output)
 		assert.Equal(t, "deny", response["permissionDecision"])

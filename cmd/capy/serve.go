@@ -51,9 +51,11 @@ func serveProject(ctx context.Context, owner string) error {
 	}
 
 	projectDir, cfg := target.projectDir, target.cfg
-	policies := security.ReadBashPolicies(projectDir, "")
+	// A load error does not stop the server: search and recovery keep working,
+	// and every policy-checked execution refuses with the error.
+	policies, policyErr := security.ReadBashPolicies(projectDir, "")
 	exec := executor.NewExecutor(projectDir, cfg.Executor.MaxOutputBytes)
 
-	srv := server.NewServer(cfg, policies, exec, projectDir, server.WithKnowledgeCredentials(key, source))
+	srv := server.NewServer(cfg, policies, exec, projectDir, server.WithKnowledgeCredentials(key, source), server.WithBashPolicyError(policyErr))
 	return srv.Serve(ctx)
 }

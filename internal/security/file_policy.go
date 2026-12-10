@@ -220,6 +220,9 @@ func normalizeFilePolicyContext(ctx FilePolicyContext) (FilePolicyContext, error
 	}
 	if ctx.GlobalSettingsPath == "" {
 		ctx.GlobalSettingsPath = filepath.Join(ctx.HomeDir, ".claude", "settings.json")
+		if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+			ctx.GlobalSettingsPath = filepath.Join(dir, "settings.json")
+		}
 	}
 	var err error
 	ctx.GlobalSettingsPath, err = filepath.Abs(ctx.GlobalSettingsPath)

@@ -19,7 +19,8 @@ func TestCommandDecisionProvenance(t *testing.T) {
 	for _, path := range sources {
 		writeSettingsFile(t, path, `{"permissions":{"ask":["Bash(confirm:*)"],"deny":["Bash(blocked:*)"],"allow":["Bash(printf:*)"]}}`)
 	}
-	policies := ReadBashPolicies(project, sources[2])
+	policies, err := ReadBashPolicies(project, sources[2])
+	require.NoError(t, err)
 	require.Len(t, policies, 3)
 	for i, path := range sources {
 		t.Run(path, func(t *testing.T) {

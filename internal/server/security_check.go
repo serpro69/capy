@@ -10,6 +10,9 @@ import (
 // checkDenyPolicy checks a shell command against deny policies.
 // Returns an error result if denied or scanning fails, nil if allowed.
 func (s *Server) checkDenyPolicy(command string) *mcp.CallToolResult {
+	if s.bashPolicyErr != nil {
+		return errorResult(fmt.Sprintf("Command blocked: Bash permission rules could not be loaded: %v", s.bashPolicyErr))
+	}
 	decision, err := security.EvaluateProgram(command, "shell", s.security, true)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Command blocked: %v", err))
@@ -26,6 +29,9 @@ func (s *Server) checkDenyPolicy(command string) *mcp.CallToolResult {
 // checkNonShellDenyPolicy extracts shell commands from non-shell code and
 // checks each against deny policies. Scanner failures block execution.
 func (s *Server) checkNonShellDenyPolicy(code, language string) *mcp.CallToolResult {
+	if s.bashPolicyErr != nil {
+		return errorResult(fmt.Sprintf("Command blocked: Bash permission rules could not be loaded: %v", s.bashPolicyErr))
+	}
 	decision, err := security.EvaluateProgram(code, language, s.security, true)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Embedded shell command blocked: %v", err))

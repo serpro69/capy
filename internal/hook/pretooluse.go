@@ -225,6 +225,15 @@ func routeAgent(toolInput map[string]any, a adapter.HookAdapter) ([]byte, error)
 	return a.FormatModify(updated)
 }
 
+// policyCheckedTool reports whether Bash permission rules govern toolName: Bash
+// itself and the capy tools that execute programs.
+func policyCheckedTool(toolName string) bool {
+	if isCapyTool(toolName) {
+		return strings.HasSuffix(toolName, "execute") || strings.HasSuffix(toolName, "execute_file")
+	}
+	return canonicalToolName(toolName) == "Bash"
+}
+
 // routeCapyTool runs security checks and routing guidance on capy MCP tools.
 func routeCapyTool(toolName string, toolInput map[string]any, policies []security.SecurityPolicy, ctx hookContext, a adapter.HookAdapter) ([]byte, error) {
 	if strings.HasSuffix(toolName, "execute_file") || strings.HasSuffix(toolName, "_index") {
