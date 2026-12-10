@@ -94,7 +94,7 @@ capy vault search "rate limiter" --json
 capy vault stats --json
 ```
 
-Plain `show` uses `$PAGER` when available. `--format json` emits the archived JSONL verbatim, not a metadata object; Markdown/text are rendered views. Archives and raw exports preserve secrets. Search snippets are secret-stripped; no redacted raw-export command is provided.
+Plain `show` uses `$PAGER` when available. `--format json` emits the archived JSONL verbatim, not a metadata object; Markdown/text are rendered views. Rendered views, tables and the TUI show control characters from a transcript as text (an escape sequence appears as `\x1b[…`), so colour codes in tool output are visible rather than applied. The JSON export is verbatim when piped or redirected, and escaped the same way when printed to a terminal. Archives and raw exports preserve secrets. Search snippets are secret-stripped; no redacted raw-export command is provided.
 
 List/search JSON contains the displayed `title` and effective `project`, while retaining the imported `project_path`, platform, and parent identity. Stats retains raw-path groups under `projects` and adds effective-label groups under `project_groups`; empty collections are arrays. Effective-project grouping uses exact strings, so `capy` and `Capy` remain separate groups despite case-insensitive filtering. Children count once like other sessions.
 

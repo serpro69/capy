@@ -51,7 +51,7 @@ func (i sessionItem) Title() string {
 // the same value the CLI's PLATFORM column prints and `--platform` accepts.
 func (i sessionItem) Description() string {
 	return fmt.Sprintf("%s · %s · %s · %dmsg · %s · %s",
-		shortID(i.sess.UUID), i.sess.Platform.OrClaude(), fmtDate(i.sess.EndTime), i.sess.MessageCount,
+		shortID(i.sess.UUID), oneLine(string(i.sess.Platform.OrClaude())), fmtDate(i.sess.EndTime), i.sess.MessageCount,
 		fmtSize(i.sess.SizeBytes), displaySessionProject(i.sess))
 }
 
