@@ -74,6 +74,12 @@ func TestShellPolicyNestedDenyBeforeSpawn(t *testing.T) {
 		{"substitution", `echo "$(blocked arg)"`},
 		{"heredoc", "cat <<EOF\n$(blocked arg)\nEOF"},
 		{"array expansion", `values=($(blocked arg))`},
+		{"reserved word", "if true; then blocked arg; fi"},
+		{"loop body", "for f in a; do blocked arg; done"},
+		{"case clause", "case x in x) blocked arg;; esac"},
+		{"group", "{ blocked arg; }"},
+		{"prefix command", "timeout 5 blocked arg"},
+		{"pathed executable", "/usr/bin/blocked arg"},
 		{"capture owner override", `capy --project-dir /other execute --code 'blocked arg'`},
 		{"nested capture", `capy execute --code "capy execute --code 'blocked arg'"`},
 	} {

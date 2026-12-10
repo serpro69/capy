@@ -73,6 +73,10 @@ func TestShellElementsPolicy(t *testing.T) {
 		{"parameter literal separators", `echo ${x:-; blocked arg}`, false},
 		{"parameter quotes inside double quotes", `echo "${x:-'$(blocked arg)'}"`, true},
 		{"parameter ansi escaped quote", `echo ${x:-$'\''} $(blocked arg) # '}`, true},
+		{"case clause", "case x in x) blocked arg;; esac", true},
+		{"case later clause", "case x in\n a) echo ok;;\n b|c)\n  blocked arg;;\nesac", true},
+		{"case inside substitution", "echo $(case x in x) blocked arg;; esac)", true},
+		{"case word is data", "case blocked in x) echo ok;; esac", false},
 		{"case sensitive", `BLOCKED arg`, false},
 	}
 	for _, tc := range cases {
@@ -171,7 +175,7 @@ func TestShellScannerUnsupportedHeredocQuotesFailClosed(t *testing.T) {
 }
 
 func FuzzSplitChainedCommands(f *testing.F) {
-	for _, seed := range []string{"echo $(date)", "cat <<E\n$(date)\nE", "echo `echo \\`date\\``", `echo $((1 + $(date)))`} {
+	for _, seed := range []string{"echo $(date)", "cat <<E\n$(date)\nE", "echo `echo \\`date\\``", `echo $((1 + $(date)))`, "echo $(case x in x) date;; esac)"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, command string) {

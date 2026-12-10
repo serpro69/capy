@@ -3,6 +3,7 @@ package security
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -124,6 +125,18 @@ func (i *routineInspector) command(element string, words []shellWord, captured b
 		if err := i.charge(1, depth); err != nil {
 			return err
 		}
+		// Reserved words and the group opener precede the command they guard, as
+		// in "then cmd" or "{ cmd". Only their unquoted spelling is reserved.
+		spelling := element[words[0].start:words[0].end]
+		if shellReservedPrefix(spelling) || spelling == "function" {
+			i.directoryUncertain = true
+			if spelling == "function" && len(words) > 1 {
+				words = words[1:] // The function's name; its body follows.
+			}
+			words = words[1:]
+			depth++
+			continue
+		}
 		if !words[0].literal {
 			if !captured {
 				i.result.NativeCommands = append(i.result.NativeCommands, element)
@@ -144,6 +157,27 @@ func (i *routineInspector) command(element string, words []shellWord, captured b
 			continue
 		}
 		name := filepath.Base(words[0].value)
+		// Rules name a program, not its spelling: also match the bare name of a
+		// quoted, escaped or path-qualified executable, with the arguments both
+		// as written (they may be dynamic) and decoded.
+		if name != spelling {
+			i.policy = append(i.policy, strings.TrimSpace(name+element[words[0].end:]))
+		}
+		decoded := []string{name}
+		for _, word := range words[1:] {
+			if !word.literal {
+				decoded = nil
+				break
+			}
+			decoded = append(decoded, word.value)
+		}
+		if decoded != nil {
+			i.policy = append(i.policy, strings.Join(decoded, " "))
+			if name != words[0].value {
+				decoded[0] = words[0].value
+				i.policy = append(i.policy, strings.Join(decoded, " "))
+			}
+		}
 		switch name {
 		case "env":
 			i.directoryUncertain = true // Includes -i/-u and HOME/CLAUDE_PROJECT_DIR changes.
@@ -189,16 +223,33 @@ func (i *routineInspector) command(element string, words []shellWord, captured b
 				}
 			}
 		}
-		var decoded []string
-		for _, word := range words {
-			if !word.literal {
-				decoded = nil
-				break
-			}
-			decoded = append(decoded, word.value)
+		if rest, ok := prefixCommandOperands(name, words[1:]); ok {
+			i.directoryUncertain = true // sudo and doas change the user; none is a standalone launch.
+			words = rest
+			depth++
+			continue
 		}
-		if decoded != nil {
-			i.policy = append(i.policy, strings.Join(decoded, " "))
+		if name == "find" {
+			// -exec and its variants run the words up to ';' or '+' as a command.
+			nativeStart := len(i.result.NativeCommands)
+			for n := 1; n < len(words); n++ {
+				if !literalValue(words[n], "-exec", "-execdir", "-ok", "-okdir") {
+					continue
+				}
+				first := n + 1
+				for n++; n < len(words) && !literalValue(words[n], ";", "+"); n++ {
+				}
+				end := len(element)
+				if n < len(words) {
+					end = words[n].start
+				}
+				i.directoryUncertain = true
+				if err := i.command(element[:end], words[first:n], captured, depth+1); err != nil {
+					return err
+				}
+			}
+			// The whole find element is recorded below; it contains these commands.
+			i.result.NativeCommands = i.result.NativeCommands[:nativeStart]
 		}
 		if script, ok := literalShellScript(words); ok {
 			i.directoryUncertain = true
@@ -337,7 +388,68 @@ func literalShellScript(words []shellWord) (string, bool) {
 		}
 		args = append(args, word.value)
 	}
+	// eval joins its arguments and runs the result as shell source.
+	if len(args) > 1 && len(args) == len(words) && args[0] == "eval" {
+		return strings.Join(args[1:], " "), true
+	}
 	return shellArgvScript(args)
+}
+
+// prefixCommands run their operands as another command. Each entry lists the
+// options that take a separate value; every other option is a flag. Commands
+// that run a program elsewhere (ssh, container tools) are not prefix commands.
+var prefixCommands = map[string]string{
+	"busybox":  "",
+	"doas":     "-a -C -u",
+	"exec":     "-a",
+	"gtimeout": "-k -s --kill-after --signal",
+	"nice":     "-n --adjustment",
+	"nohup":    "",
+	"setsid":   "",
+	"stdbuf":   "-e -i -o --error --input --output",
+	"sudo":     "-C -D -g -h -p -R -r -T -t -U -u --chdir --chroot --close-from --command-timeout --group --host --other-user --prompt --role --type --user",
+	"time":     "-f -o --format --output",
+	"timeout":  "-k -s --kill-after --signal",
+	"xargs":    "-a -d -E -I -J -L -n -P -R -S -s --arg-file --delimiter --max-args --max-chars --max-procs --process-slot-var",
+}
+
+// prefixCommandOperands returns the command that a prefix command runs. A
+// dynamic word in option position is taken for the command, which is then
+// dynamic too and stays uninspected like any other dynamic executable.
+func prefixCommandOperands(name string, words []shellWord) ([]shellWord, bool) {
+	options, ok := prefixCommands[name]
+	if !ok {
+		return nil, false
+	}
+	takesValue := func(option string) bool { return slices.Contains(strings.Fields(options), option) }
+	for len(words) > 0 {
+		arg := words[0].value
+		if len(arg) < 2 || arg[0] != '-' {
+			break
+		}
+		words = words[1:]
+		if arg == "--" {
+			break
+		}
+		value := takesValue(arg)
+		if !strings.HasPrefix(arg, "--") {
+			// In a cluster such as -Eu, the first option that takes a value
+			// uses the rest of the word, or the next word when it comes last.
+			for n := 1; n < len(arg) && !value; n++ {
+				if takesValue("-" + arg[n:n+1]) {
+					value = n == len(arg)-1
+					break
+				}
+			}
+		}
+		if value && len(words) > 0 {
+			words = words[1:]
+		}
+	}
+	if (name == "timeout" || name == "gtimeout") && len(words) > 0 {
+		words = words[1:] // The duration.
+	}
+	return words, true
 }
 
 func routineCatalogue(name string, args []shellWord) bool {

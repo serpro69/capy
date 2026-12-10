@@ -66,13 +66,13 @@ Codex evaluates whole-request security, including captured CLI programs, before 
 
 A Codex routing denial may supply complete capy_execute arguments for an authorized local shell request. Check the displayed working directory and any other approval or denial before retrying.
 
-The literal catalogue covers go test/build; cargo test/build/check; pytest and python -m pytest; pip install and python -m pip install; npm/pnpm/yarn install/ci/add/test/build/run; make/gmake targets; gradle/gradlew, mvn/mvnw, sbt and mise run. Assignment, env, command, literal shell -c and mise exec wrappers are inspected. Help/version probes are excluded; dynamic executables, aliases and script bodies are outside this targeted recognizer and receive guidance.
+The literal catalogue covers go test/build; cargo test/build/check; pytest and python -m pytest; pip install and python -m pip install; npm/pnpm/yarn install/ci/add/test/build/run; make/gmake targets; gradle/gradlew, mvn/mvnw, sbt and mise run. It also applies behind shell control flow and groups, and behind assignment, env, command, literal shell -c or eval, mise exec and prefix commands such as time, timeout, nohup, sudo, xargs and find -exec. Help/version probes are excluded; dynamic executables, aliases and script bodies are outside this targeted recognizer and receive guidance.
 
 Use ` + "`capy_execute`" + ` or ` + "`capy_batch_execute`" + `; ` + "`capy execute`" + ` is a CLI capture alternative, not an availability guarantee. Do not add tail/grep filters to avoid capture. If capture cannot start, stop and repair it. Unknown outcomes require ` + "`capy_runs`" + ` / ` + "`capy runs`" + ` recovery before retrying. Missing tools or exhausted capacity do not authorize native routine execution.
 
 Operator configuration ` + "`[routing.routine] enabled = false`" + ` disables this Codex output gate; ` + "`native_allow = [\"Bash(make debug:*)\"]`" + ` excepts matching routine elements using existing Bash-pattern semantics. Neither bypasses security. Reload MCP servers and verify execute/runs support before enabling new hooks. Disable the routine gate before downgrading. Setup does not change trust or prove activation.
 
-Direct code-file capture uses checked owner-relative Read admission, including matched asks. Ambiguous launch contexts (compound requests, assignment/env/shell/mise wrappers or nested captures) require a direct standalone code-file invocation or literal inline code.
+Direct code-file capture uses checked owner-relative Read admission, including matched asks. Ambiguous launch contexts (compound requests, control flow, assignment/env/shell/mise wrappers, prefix commands or nested captures) require a direct standalone code-file invocation or literal inline code.
 
 ### curl / wget — HTTP routing
 Bash commands containing ` + "`curl`" + ` or ` + "`wget`" + ` follow the platform/caller rules above; silent file downloads are allowed. A Claude main-agent routing block redirects to capy. Codex main and child redirects require their own recent capy_execute success; without it, native tools receive advisory guidance and no permission grant.
