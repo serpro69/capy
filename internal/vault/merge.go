@@ -226,6 +226,19 @@ func mergeSnapshot(ctx context.Context, dest mergeDestination, srcDB mergeReader
 		}
 		src.platform = string(platform)
 
+		// The ID and location hint become file paths on restore, and the ID an
+		// argument on resume. Import derives both from real file names; a source
+		// vault can hold anything, so a row that fails the same shape is refused.
+		err = ValidateSessionID(uuid)
+		if err == nil {
+			err = ValidateSessionLocation(platform, uuid, src.claudeProjectDir)
+		}
+		if err != nil {
+			slog.Warn("vault merge: refusing a session with an unsafe id or location", "uuid", uuid, "error", err)
+			res.record(ImportedSession{UUID: uuid, Platform: platform, SizeBytes: src.sizeBytes, Status: StatusError, Err: err})
+			continue
+		}
+
 		var srcName *SessionName
 		if srcHasNames {
 			srcName, err = readSourceName(ctx, srcDB, uuid)

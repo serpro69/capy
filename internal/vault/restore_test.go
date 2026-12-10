@@ -280,3 +280,83 @@ func TestRestoreSession_DanglingLeafSymlinkNotFollowed(t *testing.T) {
 	_, statErr := os.Stat(outside)
 	assert.True(t, os.IsNotExist(statErr), "must not write through a dangling symlink to outside the root")
 }
+
+// A session ID names one file and one directory under the restore root and is
+// handed to the agent CLI on resume. A merged vault supplies it verbatim.
+func TestValidateSessionID(t *testing.T) {
+	for _, id := range []string{
+		"abcd1234-aaaa-bbbb-cccc-1234567890ab", "legacy-session", "agent-a1b2c3", ".hidden", "name with spaces", "über",
+	} {
+		assert.NoError(t, ValidateSessionID(id), "%q", id)
+	}
+	for _, id := range []string{
+		"", ".", "..", ".ssh/./.", "../escape", "a/b", `a\b`, "/abs", "--dangerously-skip-permissions", "-r", "id\x1b[2J", "id\nnext", "id\x00",
+	} {
+		assert.Error(t, ValidateSessionID(id), "%q", id)
+	}
+}
+
+func TestValidateSessionLocation(t *testing.T) {
+	const uuid = "019fcc39-ffbb-7212-ba7b-4291df4b05f6"
+	rollout := "rollout-2026-08-04T12-03-00-" + uuid + ".jsonl"
+	for _, tc := range []struct {
+		platform Platform
+		location string
+		ok       bool
+	}{
+		{PlatformClaudeCode, "-home-user-proj", true},
+		{"", "-home-user-proj", true}, // a legacy row is Claude
+		{PlatformClaudeCode, "", false},
+		{PlatformClaudeCode, "..", false},
+		{PlatformClaudeCode, "../..", false},
+		{PlatformClaudeCode, "/etc", false},
+		{PlatformClaudeCode, "a/b", false},
+		{PlatformClaudeCode, `a\b`, false},
+		{PlatformCodex, "sessions/2026/08/04/" + rollout, true},
+		{PlatformCodex, "archived_sessions/" + rollout, true},
+		{PlatformCodex, "", false},
+		{PlatformCodex, rollout, false},      // not beneath a rollout root
+		{PlatformCodex, "hooks.json", false}, // Codex's own configuration
+		{PlatformCodex, "config.toml", false},
+		{PlatformCodex, "sessions/hooks.json", false},          // not a rollout name
+		{PlatformCodex, "skills/2026/08/04/" + rollout, false}, // another directory of the Codex home
+		{PlatformCodex, "sessions/../" + rollout, false},
+		{PlatformCodex, "sessions/./" + rollout, false},
+		{PlatformCodex, "sessions//" + rollout, false},
+		{PlatformCodex, "/sessions/" + rollout, false},
+		{PlatformCodex, "sessions/2026/08/04/" + rollout + ".zst", false},
+		{PlatformCodex, "sessions/2026/08/04/rollout-2026-08-04T12-03-00-019fcc39-ffbb-7212-ba7b-000000000000.jsonl", false}, // another session's file
+	} {
+		err := ValidateSessionLocation(tc.platform, uuid, tc.location)
+		if tc.ok {
+			assert.NoError(t, err, "%s %q", tc.platform, tc.location)
+		} else {
+			assert.Error(t, err, "%s %q", tc.platform, tc.location)
+		}
+	}
+}
+
+// The sidecar directory is named after the ID, so an ID with path syntax would
+// move every sidecar out of the session's own directory.
+func TestRestoreSessionAt_RejectsUnsafeSessionID(t *testing.T) {
+	for _, uuid := range []string{".ssh/./.", "..", "a/../../b", "--dangerously-skip-permissions"} {
+		t.Run(uuid, func(t *testing.T) {
+			base := t.TempDir()
+			root := filepath.Join(base, "home", ".claude", "projects", "-p")
+			files := []File{{RelativePath: "authorized_keys", RawContent: []byte("key")}}
+			for _, restore := range []func() (*RestoreResult, error){
+				func() (*RestoreResult, error) { return RestoreSession(uuid, []byte("main"), files, root, nil) },
+				func() (*RestoreResult, error) {
+					return RestoreSessionAt(uuid, "sessions/x.jsonl", []byte("main"), files, root, nil)
+				},
+			} {
+				res, err := restore()
+				require.ErrorContains(t, err, "session id")
+				assert.Nil(t, res)
+			}
+			entries, err := os.ReadDir(base)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "nothing may be written anywhere")
+		})
+	}
+}

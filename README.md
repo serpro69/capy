@@ -239,7 +239,7 @@ capy vault restore 3f8a1c2b --output /path/to/export
 capy vault resume 3f8a1c2b
 ```
 
-Restore writes the transcript and preserved sidecars to the platform's session directory, or to `--output`. Existing files require overwrite confirmation. `resume` restores and launches Claude Code; `--dir` overrides its working directory.
+Restore writes the transcript and preserved sidecars to the platform's session directory, or to `--output`. Existing files require overwrite confirmation. `resume` restores and launches Claude Code; `--dir` overrides its working directory. A session whose stored ID or location would write outside its own place is refused; this can only come from a merged vault file.
 
 For **Codex**, run `capy vault restore <id>`, then `codex resume <full-uuid>` yourself. Automatic resume is not supported. Codex child sessions are archived separately. Use `--include-children` to browse all sessions or `--children-only` to browse just children (`s` and `S` in the TUI). Deleting a parent keeps its children by default. Add `--with-descendants` to include them in the deletion preview. Codex revert variants are skipped with a warning.
 

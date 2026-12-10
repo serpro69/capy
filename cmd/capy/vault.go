@@ -247,12 +247,13 @@ func printImportResult(res vault.ImportResult, report *vault.DiscoveryReport, dr
 	fmt.Printf("%-12s  %-8s  %-28s  %8s  %-50s  %s\n", "UUID", "STATUS", "PROJECT", "SIZE", "TITLE", "REASON")
 	for _, s := range res.Sessions {
 		if s.Status == vault.StatusError && s.Err != nil {
-			fmt.Fprintf(os.Stderr, "  error %s: %v\n", shortUUID(s.UUID, s.Platform), s.Err)
+			fmt.Fprintf(os.Stderr, "  error %s: %v\n", terminal.EscapeField(shortUUID(s.UUID, s.Platform)), s.Err)
 		}
 		id := shortUUID(s.UUID, s.Platform)
 		if s.Reason == "deleted" || s.Reason == "session disappeared" {
 			id = s.UUID
 		}
+		id = terminal.EscapeField(id) // a merge source chooses its own IDs
 		project := displayPath(s.ProjectPath)
 		if s.Project != "" {
 			project = s.Project
@@ -1246,11 +1247,28 @@ func restoreVaultSession(cmd *cobra.Command, st *vault.VaultStore, sessionID, ou
 // platform column verbatim, and defaulting a corrupted Codex row to Claude would
 // write its rollout under the Claude projects tree — precisely the pollution
 // ADR-031's reader-version rule exists to prevent. An undetectable value is an
-// error here, before anything is written.
+// error here, before anything is written. So is an ID or location hint that
+// does not have the shape of the platform's own files: a merge copies both from
+// another vault (vault.ValidateSessionID, vault.ValidateSessionLocation).
 func restoreTarget(sess *vault.Session, output string) (root, mainRel string, err error) {
 	p, err := vault.ResolveSessionPlatform("vault restore", sess)
 	if err != nil {
 		return "", "", fmt.Errorf("session %s: %w (fix the stored platform before restoring)", sess.UUID, err)
+	}
+	// A merged vault supplies the ID and location hint verbatim. Check them
+	// wherever they are about to become a path: the ID always, the hint as the
+	// Claude default root or the Codex main file.
+	if err := vault.ValidateSessionID(sess.UUID); err != nil {
+		return "", "", fmt.Errorf("refusing to restore: %w", err)
+	}
+	if output == "" || p == vault.PlatformCodex {
+		if err := vault.ValidateSessionLocation(p, sess.UUID, sess.ClaudeProjectDir); err != nil {
+			hint := ""
+			if p != vault.PlatformCodex {
+				hint = " (pass --output to restore it under a directory you choose)"
+			}
+			return "", "", fmt.Errorf("refusing to restore session %s: %w%s", sess.UUID, err, hint)
+		}
 	}
 	root = output
 	if root == "" {
@@ -1363,7 +1381,16 @@ func resumeVaultSession(cmd *cobra.Command, st *vault.VaultStore, sessionID, dir
 		return err
 	}
 
-	launchDir, err := resolveResumeDir(dir, sess.ProjectPath)
+	// Restore writes a session's sidecars beneath the projects directory under
+	// names the vault row chose. Starting claude in there would load them as
+	// that directory's project configuration, so a recorded project path that
+	// points inside is never used on its own authority.
+	projectPath := sess.ProjectPath
+	if dir == "" && underClaudeProjects(projectPath) {
+		fmt.Fprintf(os.Stderr, "capy vault resume: not launching in the recorded project path %s: it is inside Claude Code's projects directory; pass --dir to launch there\n", terminal.EscapeField(projectPath))
+		projectPath = ""
+	}
+	launchDir, err := resolveResumeDir(dir, projectPath)
 	if err != nil {
 		return err
 	}
@@ -1877,6 +1904,24 @@ func defaultRestoreRoot(sess *vault.Session, p vault.Platform) (string, error) {
 		return "", fmt.Errorf("resolving claude projects dir: %w", err)
 	}
 	return filepath.Join(projects, sess.ClaudeProjectDir), nil
+}
+
+// underClaudeProjects reports whether path resolves to Claude Code's projects
+// directory or anything beneath it. A path that does not exist is never a
+// launch directory and reads as outside.
+func underClaudeProjects(path string) bool {
+	projects, err := config.ClaudeProjectsDir()
+	if err != nil {
+		return false
+	}
+	if projects, err = filepath.EvalSymlinks(projects); err != nil {
+		return false
+	}
+	if path, err = filepath.EvalSymlinks(path); err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(projects, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func isExistingDir(path string) bool {

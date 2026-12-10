@@ -1364,3 +1364,61 @@ func TestMergeFrom_RenameMergeRaceDeterministicWinner(t *testing.T) {
 		require.NoError(t, dest.Close())
 	}
 }
+
+// A source vault is another machine's file: its session IDs and location hints
+// are whatever that file holds. Rows whose values would leave the session's own
+// place on restore, or read as an option on resume, are refused one by one, and
+// the rest of the vault still merges.
+func TestMergeFrom_RefusesUnsafeIDsAndLocations(t *testing.T) {
+	dir := t.TempDir()
+	srcPath, destPath := filepath.Join(dir, "src.db"), filepath.Join(dir, "dest.db")
+	const codexGood, codexHooks, codexOther = "019a0000-0000-7000-8000-000000000001", "019a0000-0000-7000-8000-000000000002", "019a0000-0000-7000-8000-000000000003"
+
+	unsafe := map[string]*SessionRecord{}
+	add := func(rec *SessionRecord, location string) {
+		rec.Session.ClaudeProjectDir = location
+		unsafe[rec.Session.UUID] = rec
+	}
+	add(mergeRecord(t, ".ssh/./.", "tokpath", 2, 100, "h1", "m", "/p"), "../..")
+	add(mergeRecord(t, "traversal-location", "tokloc", 2, 100, "h2", "m", "/p"), "../..")
+	add(mergeRecord(t, "absolute-location", "tokabs", 2, 100, "h3", "m", "/p"), "/etc")
+	add(mergeRecord(t, "nested-location", "toknest", 2, 100, "h4", "m", "/p"), "a/b")
+	add(mergeRecord(t, "--dangerously-skip-permissions", "tokflag", 2, 100, "h5", "m", "/p"), "-src-proj")
+	add(mergeCodexRecord(t, codexHooks, "tokhooks", ""), "hooks.json")
+	add(mergeCodexRecord(t, codexOther, "tokother", ""), codexActiveRel(codexGood))
+
+	recs := []*SessionRecord{
+		mergeRecord(t, "good-claude-session", "tokgood", 2, 100, "h6", "m", "/p"),
+		mergeCodexRecord(t, codexGood, "tokcodex", ""),
+	}
+	for _, rec := range unsafe {
+		recs = append(recs, rec)
+	}
+	buildVault(t, srcPath, "src-key", recs...)
+
+	for _, dryRun := range []bool{true, false} {
+		dest := openDest(t, destPath, "dest-key")
+		res, err := MergeFrom(context.Background(), dest, srcPath, "src-key", "test", MergeOptions{DryRun: dryRun})
+		require.NoError(t, err)
+		assert.Equal(t, 2, res.Imported, "dry run %v", dryRun)
+		assert.Equal(t, len(unsafe), res.Errors, "dry run %v", dryRun)
+		for _, s := range res.Sessions {
+			if _, bad := unsafe[s.UUID]; bad {
+				assert.Equal(t, StatusError, s.Status, s.UUID)
+				require.Error(t, s.Err, s.UUID)
+			} else {
+				assert.Equal(t, StatusNew, s.Status, s.UUID)
+			}
+		}
+		for uuid := range unsafe {
+			var n int
+			require.NoError(t, dest.db.QueryRow("SELECT COUNT(*) FROM vault_sessions WHERE uuid = ?", uuid).Scan(&n))
+			assert.Zero(t, n, "%q must not reach the destination", uuid)
+		}
+		require.NoError(t, dest.Close())
+	}
+	dest := openDest(t, destPath, "dest-key")
+	assertSearchCount(t, dest, "tokgood", 1)
+	assertSearchCount(t, dest, "tokcodex", 1)
+	assertSearchCount(t, dest, "tokpath", 0)
+}

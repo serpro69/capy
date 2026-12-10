@@ -1741,6 +1741,23 @@ Codex row **before** any lookup or restore (`checkResumable`) with a message nam
 `capy vault restore` and `codex resume <uuid>`; launching Codex is a recorded
 follow-up.
 
+**Stored identity is untrusted after a merge.** Import derives a session's ID and
+location hint (`claude_project_dir`) from real file names, but `MergeFrom` copies
+both from a vault file written elsewhere. Both become paths on restore, and the ID
+is an argument of `claude --resume`. `ValidateSessionID` accepts exactly one path
+component without control characters or a leading `-` (`--resume` takes an optional
+value, so such an ID would be parsed as another option). `ValidateSessionLocation`
+accepts one path component for Claude, and for Codex only this session's own
+rollout file beneath `sessions/` or `archived_sessions/`, since the Codex root is
+the whole Codex home, configuration and hooks included. Merge refuses a failing row
+as a per-session error. Restore checks again (`restoreTarget`, and the ID inside
+`RestoreSessionAt`) for rows merged before the checks existed; a Claude row with an
+unusable hint can still be restored with `--output`, which does not use it. Sidecar
+names are free within the session's own directory, so `resume` does not start
+`claude` in a recorded project path that resolves inside the Claude projects
+directory unless `--dir` names it. Any new consumer that turns one of these columns
+into a path or an argument must apply the same validators.
+
 **Display.** `Platform.ShortID` shows 12 characters for Codex ids (UUIDv7 prefixes
 collide at 8) and 8 for Claude wherever the CLI or MCP prints a short id; the TUI
 already truncates at 12. Assistant headings use `Platform.DisplayName()`
