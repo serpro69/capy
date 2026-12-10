@@ -38,7 +38,7 @@ func TestCodexDirectDispatch(t *testing.T) {
 				}
 			}
 			storage := filepath.Join(t.TempDir(), "knowledge.db")
-			require.NoError(t, os.WriteFile(filepath.Join(owner, ".capy.toml"), []byte("[store]\npath='"+storage+"'\n"), 0o600))
+			writeGlobalStorePath(t, env, storage)
 			require.NoError(t, os.MkdirAll(filepath.Join(owner, ".claude"), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(owner, ".claude/settings.json"), []byte(`{"permissions":{"deny":["Bash(echo direct-denied)"]}}`), 0o600))
 			for _, cwd := range []string{owner, filepath.Join(owner, "subdir")} {

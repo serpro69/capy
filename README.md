@@ -332,6 +332,8 @@ The knowledge database defaults to `~/.local/share/capy/<project-hash>/knowledge
 
 A relative `store.path`, such as `.capy/knowledge.db`, lets linked Git worktrees share the main checkout's database and credentials. Absolute paths and the XDG default do not use that sharing rule.
 
+Project files are shared with everyone who clones the repository, so in `.capy/config.toml` and `.capy.toml` both `store.path` and `store.key_file` must be relative paths that stay inside the project, also after resolving symlinked directories. The final component may be a symlink, as in the database-repository layout below. Set an absolute path or a location outside the project in the global `~/.config/capy/config.toml`; a project file that does otherwise is invalid configuration.
+
 Before copying or committing a knowledge database, stop processes using it and run `capy checkpoint`. This flushes SQLite's pending writes into the main file; failure means the file is not ready to copy. Never pull or replace a database while a session is using it.
 
 For Git-based sync, keep databases in a separate private repository to avoid growing your source repository with binary history. A symlink from the project's relative `store.path` keeps worktree sharing and portable configuration. Run `capy setup --db-repo` in the database repository to install a commit guard and ignore SQLite sidecars. The guard rejects unencrypted databases and databases with pending writes or open connections; it does not repair them or protect pulls. Checkpoint from the owning project, or use `capy checkpoint --project-dir <project>`. See the [setup and sync recipe](docs/reference/operations.md#knowledge-databases-in-a-separate-git-repository).
@@ -351,7 +353,7 @@ key_file = ".capy/db.key"
 
 For an existing database, use its **existing passphrase**. The file contains only the literal passphrase, without assignment syntax or surrounding quotes. Spaces are preserved; one trailing LF or CRLF is removed. The file must be nonempty, at most 4,096 bytes including the newline, and contain no embedded line endings or NUL bytes. Regular files and symlinks to regular files are supported.
 
-Permissions must be `0400` or `0600`. Project `capy setup` repairs broader permissions on an existing configured file's target without changing its contents; normal access rejects unsafe permissions. Setup ignores `.capy/**`; add your own ignore rule if you keep the key elsewhere.
+Permissions must be `0400` or `0600`. Project `capy setup` repairs broader permissions on an existing configured file's target without changing its contents; normal access rejects unsafe permissions. When the key file is set in a project file, setup repairs it only if its target resolves inside the project; for a target elsewhere setup fails and you chmod the file yourself. Setup ignores `.capy/**`; add your own ignore rule if you keep the key elsewhere.
 
 Credential selection is:
 

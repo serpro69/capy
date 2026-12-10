@@ -66,6 +66,17 @@ func (c *Config) EnsureStoreKeyFilePermissions(projectDir string) error {
 	if checkKeyFileMode(info.Mode()) == nil {
 		return nil
 	}
+	// A project file can still name a committed symlink to any file the user
+	// owns; only a global setting may have setup change a file elsewhere.
+	if c.Store.keyFileFromProject {
+		resolved, err := filepath.EvalSymlinks(source.Path)
+		if err != nil {
+			return fmt.Errorf("%s: resolving key file: %w", source, err)
+		}
+		if !resolvedInside(c.DBProjectDir(projectDir), resolved) {
+			return fmt.Errorf("%s: unsafe key file permissions %04o; the file resolves to %s, outside the project, so setup does not change it; chmod 600 it yourself if it is your key file", source, info.Mode().Perm(), resolved)
+		}
+	}
 	if err := os.Chmod(source.Path, 0o600); err != nil {
 		return fmt.Errorf("%s: setting key file permissions to 0600: %w", source, err)
 	}

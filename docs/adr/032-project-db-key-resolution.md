@@ -3,6 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-09-30
 **Amended:** 2026-10-01 — key-file permission enforcement and setup repair ([#124](https://github.com/serpro69/capy/issues/124))
+**Amended:** 2026-12-10 — project files cannot select database or key-file locations outside the project; setup repairs a project-set key file only inside the owner
 **Partially supersedes:** [ADR-019](019-encrypted-knowledge-db.md) — environment-only knowledge credential selection
 **Preserves:** [ADR-016](016-wal-mode-and-checkpoint-strategy.md), [ADR-020](020-wal-mode-incompatible-with-pragma-rekey.md), [ADR-026](026-worktree-shared-knowledge-db.md)
 
@@ -45,6 +46,18 @@ These are file admission limits, not environment passphrase-length limits. Expli
 The #124 amendment replaces the original prohibition on chmod during setup: project setup strictly loads the selected configuration and repairs an existing configured key file to `0600` before generating platform artifacts. It preserves safe `0400`/`0600` files, uses the same database-owner path resolution, and follows symlinks to their regular-file targets, including external targets. Missing targets are skipped; access, nonregular-target, and chmod failures stop setup. Setup does not read, create, or rewrite credential contents. The separate `--db-repo` mode retains its artifact-only contract. The documented `.capy/db.key` location is covered by setup's `.capy/**` ignore rule; users must provision it privately and manage ignores elsewhere.
 
 **Breaking change: whole-file dotenv validation.** When an exact `CAPY_DB_KEY` declaration candidate exists, every line must be blank, a comment, or a supported single-line assignment. Optional `export` and whitespace around `=` are accepted. Duplicate or empty targets, multiline strings, executable statements, and unsupported syntax before or after the target fail even with a correct inherited key. Unquoted target values forbid whitespace, quotes, backslashes, shell operators, and expansion markers; comments require separating whitespace. Single quotes preserve bytes. Double quotes allow escaped backslash/double quote only and reject `$` and backticks. Other values are structurally checked and discarded. No commands, expansions, or environment mutations occur. Files without a recognized candidate contribute no key, subject to admission limits. See the [README](../../README.md#project-credentials) for usage.
+
+### Amendment (2026-12-10): project files stay inside the project
+
+Project configuration files and dotenv are repository content that anyone who clones the project receives. A security review showed that a cloned project with `.capy.toml` `path = "../../.ssh/config"` and a dotenv key made the first store use rename `~/.ssh/config` aside as a corrupt database and create an encrypted database in its place, and that `key_file = "../../bin/tool"` made project setup chmod an executable to `0600`.
+
+- A `store.path` or `store.key_file` set in `.capy/config.toml` or `.capy.toml` must be a relative path without a `..` escape. It is checked per file, even when a higher layer overrides it, and the error names the file.
+- After merging, the deepest existing directory above an effective project-set path must resolve inside the resolved database owner, so a committed directory symlink cannot redirect it. The final component may be a symlink, which keeps the documented database-repository layout.
+- Absolute and outside locations remain available from the global configuration, which only the user writes.
+- The #124 setup repair follows symlinks to external targets only for a globally configured key file. For a project-set key file whose target resolves outside the owner, setup fails without changing the file.
+- The credential order above is unchanged. With locations confined, a project key only protects that project's own database, and doctor already reports the selected source; a warning would fire in this ADR's own motivating case of an inherited key for another project.
+
+Rollback: project configurations that relied on absolute or `..` paths must move those settings to the global file. Downgrading restores the old acceptance without data changes.
 
 ### Capture one key for every store connection
 

@@ -237,13 +237,20 @@ func TestResolveStoreKeyOwnership(t *testing.T) {
 	for _, mode := range []string{"relative", "parent_relative", "absolute", "xdg"} {
 		t.Run(mode, func(t *testing.T) {
 			mainDir, linked := makeLinkedWorktree(t, true)
-			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			xdg := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", xdg)
 			t.Setenv("XDG_DATA_HOME", t.TempDir())
 			t.Setenv("CAPY_DB_KEY", "synthetic-env-key")
 			storePath := map[string]string{"relative": ".capy/db", "parent_relative": "../shared/db", "absolute": filepath.Join(t.TempDir(), "db"), "xdg": ""}[mode]
 			// Only selected-project config is loaded, even when the DB owner is main.
 			writeKeyFixture(t, filepath.Join(mainDir, ".capy.toml"), "invalid main config must never be read")
-			writeKeyFixture(t, filepath.Join(linked, ".capy.toml"), fmt.Sprintf("[store]\npath = %q\nkey_file = '.capy/db.key'", storePath))
+			projectConfig := fmt.Sprintf("[store]\npath = %q\nkey_file = '.capy/db.key'", storePath)
+			if mode == "parent_relative" || mode == "absolute" {
+				// Locations outside the project come only from the global file.
+				writeKeyFixture(t, filepath.Join(xdg, "capy", "config.toml"), fmt.Sprintf("[store]\npath = %q", storePath))
+				projectConfig = "[store]\nkey_file = '.capy/db.key'"
+			}
+			writeKeyFixture(t, filepath.Join(linked, ".capy.toml"), projectConfig)
 			writeKeyFixture(t, filepath.Join(mainDir, ".capy", "db.key"), "synthetic-main-key")
 			writeKeyFixture(t, filepath.Join(linked, ".capy", "db.key"), "synthetic-linked-key")
 			owner, want := linked, "synthetic-linked-key"

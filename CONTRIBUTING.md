@@ -364,6 +364,8 @@ capy uses TOML configuration with three-level precedence (lowest to highest):
 2. `.capy/config.toml` (project)
 3. `.capy.toml` (project root)
 
+In the two project files, `store.path` and `store.key_file` must be relative paths inside the project (directory symlinks resolved); absolute or outside locations are accepted only from the global file (ADR-032 amendment).
+
 ```toml
 [store]
 # path = ".capy/knowledge.db"       # optional override; default: ~/.local/share/capy/<project-hash>/knowledge.db

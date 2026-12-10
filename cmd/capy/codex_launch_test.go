@@ -149,7 +149,7 @@ func TestCodexMCPLaunchLocations(t *testing.T) {
 		t.Run(location, func(t *testing.T) {
 			owner, cwd, args, env := prepareLaunchLocation(t, bin, location)
 			storage := filepath.Join(t.TempDir(), "knowledge.db")
-			require.NoError(t, os.WriteFile(filepath.Join(owner, ".capy.toml"), []byte("[store]\npath = '"+storage+"'\n"), 0o600))
+			writeGlobalStorePath(t, env, storage)
 			for i := range env {
 				if strings.HasPrefix(env[i], "CAPY_DB_KEY=") {
 					env[i] = "CAPY_DB_KEY=synthetic-codex-launch-key"
@@ -330,4 +330,18 @@ func TestCodexOverlappingLaunches(t *testing.T) {
 			}
 		})
 	}
+}
+
+// writeGlobalStorePath puts a store.path outside the project into the global
+// config of a child environment; project files may not select it.
+func writeGlobalStorePath(t *testing.T, env []string, storage string) {
+	t.Helper()
+	for _, entry := range env {
+		if dir, ok := strings.CutPrefix(entry, "XDG_CONFIG_HOME="); ok {
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "capy"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "capy", "config.toml"), []byte("[store]\npath = '"+storage+"'\n"), 0o600))
+			return
+		}
+	}
+	t.Fatal("child environment has no XDG_CONFIG_HOME")
 }

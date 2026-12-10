@@ -17,6 +17,11 @@ import (
 //  3. Project .capy.toml
 //
 // Missing files are silently skipped. Malformed TOML returns an error.
+//
+// Project files are shared with the repository, so a store.path or
+// store.key_file they set must be a relative path that stays inside the
+// database owner, also after resolving the symlinks of its parent directories.
+// Locations outside the project belong in the global file.
 func Load(projectDir string) (*Config, error) {
 	cfg := DefaultConfig()
 
@@ -27,13 +32,16 @@ func Load(projectDir string) (*Config, error) {
 		filepath.Join(projectDir, ".capy.toml"),
 	}
 
-	for _, p := range paths {
-		if err := loadAndMerge(cfg, p); err != nil {
+	for i, p := range paths {
+		if err := loadAndMerge(cfg, p, i > 0); err != nil {
 			return nil, fmt.Errorf("loading %s: %w", p, err)
 		}
 	}
 
 	if err := validate(cfg); err != nil {
+		return nil, err
+	}
+	if err := cfg.checkProjectStoreLocations(projectDir); err != nil {
 		return nil, err
 	}
 
@@ -70,8 +78,9 @@ func validate(cfg *Config) error {
 }
 
 // loadAndMerge reads a TOML file and merges non-zero values into cfg.
-// Missing files are silently skipped.
-func loadAndMerge(cfg *Config, path string) error {
+// Missing files are silently skipped. project marks a file from the project
+// tree rather than the global configuration.
+func loadAndMerge(cfg *Config, path string, project bool) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -110,6 +119,16 @@ func loadAndMerge(cfg *Config, path string) error {
 		}
 		cfg.Routing.Routine.NativeAllow = *detect.Routing.Routine.NativeAllow
 	}
+	if project {
+		if err := checkProjectStorePath("path", overlay.Store.Path); err != nil {
+			return err
+		}
+		if detect.Store.KeyFile != nil {
+			if err := checkProjectStorePath("key_file", *detect.Store.KeyFile); err != nil {
+				return err
+			}
+		}
+	}
 	if detect.Store.Cleanup.EphemeralTTLHours != nil && *detect.Store.Cleanup.EphemeralTTLHours < 1 {
 		return fmt.Errorf("[store.cleanup] ephemeral_ttl_hours must be >= 1 (use capy_cleanup purge_ephemeral=true for one-shot aggressive purging)")
 	}
@@ -138,9 +157,13 @@ func loadAndMerge(cfg *Config, path string) error {
 	}
 
 	mergeConfig(cfg, &overlay)
+	if overlay.Store.Path != "" {
+		cfg.Store.pathFromProject = project
+	}
 	// An explicit empty path clears a lower-priority credential file.
 	if detect.Store.KeyFile != nil {
 		cfg.Store.KeyFile = *detect.Store.KeyFile
+		cfg.Store.keyFileFromProject = project && cfg.Store.KeyFile != ""
 	}
 	if detect.Vault.RememberDeletions != nil {
 		cfg.Vault.RememberDeletions = *detect.Vault.RememberDeletions
