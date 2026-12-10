@@ -410,7 +410,7 @@ Capy reads additional Bash and Read rules from `.claude/settings.local.json`, `.
 
 Capy supports a subset of host permission syntax. Read denies protect explicit file indexing, `capy_execute_file`, and stale-file refresh. An external `execute_file` input needs an explicit Read allow covering both its requested and resolved paths, such as `Read(~/reports/**)` or `Read(//absolute/path/**)`; denies still win. Restart MCP after changing rules. Blocking a file read does not remove previously indexed content. See [permission examples and path syntax](docs/reference/operations.md#permission-rules).
 
-Execution has timeouts, output limits, process-group cleanup, environment sanitization, and shell-command checks. Fetching blocks private-network and metadata endpoints. Knowledge indexing redacts recognized secret patterns. These checks are **not an OS sandbox for arbitrary code**: file-input checks do not govern every read inside submitted code, and pattern-based redaction cannot catch every secret.
+Execution has timeouts, output limits, process-group cleanup, environment sanitization, and shell-command checks. Executed programs do not receive `CAPY_DB_KEY`, `CAPY_VAULT_KEY`, or `CAPY_VAULT_MERGE_KEY`; other inherited environment variables, including credentials that commands need, pass through. Fetching blocks private-network and metadata endpoints. Knowledge indexing redacts recognized secret patterns. These checks are **not an OS sandbox for arbitrary code**: file-input checks do not govern every read inside submitted code, and pattern-based redaction cannot catch every secret.
 
 ## Troubleshooting
 

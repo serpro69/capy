@@ -55,6 +55,18 @@ var streamPrefixes = []prefixRule{
 	{"authcredential", "key", true}, {"auth_credential", "key", true}, {"auth-credential", "key", true},
 }
 
+// capy's own passphrase variables are recognized together with their
+// separator, as assignments and JSON/YAML members, so that a mere mention of
+// the name stays readable. Unlike the whole-string pattern, the value is
+// redacted as a token: it ends at the first space or punctuation byte.
+func init() {
+	for _, name := range []string{"CAPY_DB_KEY", "CAPY_VAULT_KEY", "CAPY_VAULT_MERGE_KEY"} {
+		for _, separator := range []string{"=", ":", `":`} {
+			streamPrefixes = append(streamPrefixes, prefixRule{name + separator, "value", false})
+		}
+	}
+}
+
 func (s *Stream) valid() bool {
 	if s.Version != StreamVersion || s.Position < 0 || s.Covered < 0 || s.Covered > s.Position || len(s.Pending) > 32 || s.Position-s.Covered != int64(len(s.Pending)) || len(s.Closing) > 10 {
 		return false

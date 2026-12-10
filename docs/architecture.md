@@ -945,6 +945,7 @@ directory/project-identity split and its module-discovery compatibility cost.
   new session per phase and completes a bounded process-group observation policy.
   Escaped or racing Darwin descendants can survive successful observations.
 - **Environment sanitization** — ~50 dangerous env vars stripped (LD_PRELOAD, NODE_OPTIONS, etc.)
+- **capy's own keys withheld** — `BuildSafeEnv` also drops `CAPY_DB_KEY`, `CAPY_VAULT_KEY`, `CAPY_VAULT_MERGE_KEY` and names that extend them with `_`. The supervisor receives the run-store key on a pipe, so no executed program needs them. Other inherited credentials (cloud, git, registry tokens) pass through, because commands depend on them. A capy CLI started inside an executed program therefore resolves the knowledge key from `store.key_file` or a project `.env` only, and has no vault key.
 - **Captured output** — bounded queues and per-run/store quotas; exhaustion marks capture incomplete and continues draining without killing execution
 - **Timeout enforcement** — captured calls consume configured seconds (default 300) unless explicit per-call milliseconds override them
 - **Shell-escape detection** — non-shell languages scanned for embedded shell commands
@@ -1075,7 +1076,15 @@ All indexed content passes through `sanitize.StripSecrets()` which redacts:
 - Provider API keys (Anthropic, GitHub, Slack, AWS, Google, npm, GitLab, DigitalOcean)
 - JWTs
 - Generic key=value secrets
+- Assignments and JSON/YAML members of capy's own key variables (`CAPY_DB_KEY=…`, `"CAPY_VAULT_KEY": "…"`), with a quoted value taken whole
 - `<private>` tag blocks
+
+The run projection's streaming redactor (`sanitize.Stream`) recognizes the same
+capy key variables together with their `=`, `:` or `":` separator, so a mention
+of a name stays readable. It redacts the value as a token: a passphrase with
+spaces or punctuation is hidden only up to the first such byte. The stream's
+modes and `StreamVersion` are part of the run store's policy and cursors, so a
+whole-line mode would need a redaction-version migration.
 
 ## Session Indexing
 

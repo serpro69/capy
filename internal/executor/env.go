@@ -55,6 +55,21 @@ var deniedEnvVars = map[string]bool{
 	"DOTNET_DiagnosticPorts": true, "DOTNET_BUNDLE_EXTRACT_BASE_DIR": true,
 }
 
+// capyKeyVars name the passphrases of capy's own databases. Executed programs
+// never receive them: the supervisor gets its run-store key on a pipe, and an
+// inherited copy would reach every build script, test and environment dump.
+var capyKeyVars = []string{"CAPY_DB_KEY", "CAPY_VAULT_KEY", "CAPY_VAULT_MERGE_KEY"}
+
+// capyKeyVar also covers suffixed variants such as CAPY_DB_KEY_OLD.
+func capyKeyVar(name string) bool {
+	for _, key := range capyKeyVars {
+		if name == key || strings.HasPrefix(name, key+"_") {
+			return true
+		}
+	}
+	return false
+}
+
 // sslCertPaths lists common CA bundle locations for SSL cert detection.
 var sslCertPaths = []string{
 	"/etc/ssl/cert.pem",
@@ -63,14 +78,15 @@ var sslCertPaths = []string{
 }
 
 // BuildSafeEnv returns an environment for sandboxed execution.
-// It strips dangerous vars, applies sandbox overrides, and detects SSL certs.
+// It strips dangerous vars and capy's own keys, applies sandbox overrides, and
+// detects SSL certs. Other credentials are inherited: commands need them.
 func BuildSafeEnv(tmpDir string) []string {
 	realHome := os.Getenv("HOME")
 
 	env := make(map[string]string)
 	for _, entry := range os.Environ() {
 		key, val, _ := strings.Cut(entry, "=")
-		if deniedEnvVars[key] || strings.HasPrefix(key, "BASH_FUNC_") || strings.HasPrefix(key, "COMPlus_") {
+		if deniedEnvVars[key] || capyKeyVar(key) || strings.HasPrefix(key, "BASH_FUNC_") || strings.HasPrefix(key, "COMPlus_") {
 			continue
 		}
 		env[key] = val

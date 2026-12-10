@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -172,4 +174,36 @@ func TestExecute_StatsTracking(t *testing.T) {
 	assert.Equal(t, 1, snap.Calls["capy_execute"])
 	assert.Greater(t, snap.BytesReturned["capy_execute"], int64(0))
 	assert.Greater(t, snap.BytesSandboxed, int64(0))
+}
+
+// Executed programs do not inherit capy's own database keys, and a key that a
+// program prints from elsewhere, such as a dotenv file, is redacted in the
+// default projection.
+func TestExecute_WithholdsAndRedactsCapyKeys(t *testing.T) {
+	const vaultKey, mergeKey = "synthetic-vault-key-withheld-from-children", "synthetic-merge-key-withheld-from-children"
+	t.Setenv("CAPY_VAULT_KEY", vaultKey)
+	t.Setenv("CAPY_VAULT_MERGE_KEY", mergeKey)
+	t.Setenv("CAPY_TEST_BENIGN", "inherited")
+	srv := newTestServer(t, nil)
+	dotenvKey := "synthetic-dotenv-key-" + strings.Repeat("d", 20)
+	require.NoError(t, os.WriteFile(filepath.Join(srv.projectDir, "fixture.env"), []byte("CAPY_DB_KEY="+dotenvKey+"\n"), 0o600))
+
+	code := `printf 'db=%s vault=%s merge=%s benign=%s\n' "${CAPY_DB_KEY-unset}" "${CAPY_VAULT_KEY-unset}" "${CAPY_VAULT_MERGE_KEY-unset}" "${CAPY_TEST_BENIGN-unset}"; cat fixture.env`
+	result := callTool(t, srv, map[string]any{"language": "shell", "code": code})
+	require.False(t, result.IsError, resultText(result))
+
+	raw := capturedOutput(t, srv, result, "stdout")
+	require.Contains(t, raw, "db=unset vault=unset merge=unset benign=inherited\n")
+	require.Contains(t, raw, dotenvKey, "raw output is the program's own")
+
+	encoded, err := json.Marshal(result)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), dotenvKey)
+	run := capturedResult(t, result)
+	page := callRuns(t, srv, map[string]any{"action": "read", "run_id": *run.RunID, "stream": "stdout", "max_bytes": 65536})
+	require.False(t, page.IsError, resultText(page))
+	encoded, err = json.Marshal(page)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), dotenvKey)
+	require.Contains(t, string(encoded), "benign=inherited")
 }
