@@ -48,7 +48,8 @@ func RestoreSession(uuid string, rawJSONL []byte, files []File, root string, ove
 // (design § CLI — restore). Codex rollouts have no sidecars, so files is empty
 // for them and the root/<uuid>/ convention is Claude-only in practice.
 //
-// Path safety: root is created then resolved with filepath.EvalSymlinks so a
+// Path safety: uuid must pass ValidateSessionID, since it names the sidecar
+// directory. root is created then resolved with filepath.EvalSymlinks so a
 // symlinked root component cannot redirect writes outside it; mainRel and every
 // sidecar path are validated to reject absolute paths and ".." components and
 // to stay within the resolved root (containment via filepath.Rel). An unsafe
@@ -64,6 +65,10 @@ func RestoreSession(uuid string, rawJSONL []byte, files []File, root string, ove
 func RestoreSessionAt(uuid, mainRel string, rawJSONL []byte, files []File, root string, overwrite OverwriteFunc) (*RestoreResult, error) {
 	if overwrite == nil {
 		overwrite = func(string) bool { return false }
+	}
+	// The id names the sidecar directory, and the main file for Claude.
+	if err := ValidateSessionID(uuid); err != nil {
+		return nil, err
 	}
 	// Validate the raw relative path BEFORE it is joined under root: the join
 	// cleans, so an interior ".." would otherwise be collapsed and masked.
@@ -128,6 +133,69 @@ func RestoreSessionAt(uuid, mainRel string, rawJSONL []byte, files []File, root 
 		}
 	}
 	return res, nil
+}
+
+// ValidateSessionID rejects a stored session ID that restore and resume cannot
+// use safely. Restore names one file and one directory after it, and resume
+// passes it to the agent CLI as an option value. Import takes the ID from a
+// transcript's file name, but a merged vault supplies it verbatim.
+func ValidateSessionID(id string) error {
+	if err := validatePathComponent(id); err != nil {
+		return fmt.Errorf("session id %q: %w", id, err)
+	}
+	if strings.HasPrefix(id, "-") {
+		return fmt.Errorf("session id %q: starts with '-', which an agent CLI would read as an option", id)
+	}
+	return nil
+}
+
+// ValidateSessionLocation checks a stored location hint
+// (Session.ClaudeProjectDir) against the layout the resolved platform p gives
+// its own files. Restore joins the hint beneath the Claude projects directory,
+// or beneath the Codex home, where anything but a rollout path could name
+// Codex's own configuration.
+//
+//   - Claude: the name of one project directory.
+//   - Codex: this session's rollout file beneath sessions/ or archived_sessions/.
+func ValidateSessionLocation(p Platform, id, location string) error {
+	if p != PlatformCodex {
+		if err := validatePathComponent(location); err != nil {
+			return fmt.Errorf("stored project directory %q: %w", location, err)
+		}
+		return nil
+	}
+	parts := strings.Split(location, "/")
+	for _, part := range parts {
+		if err := validatePathComponent(part); err != nil {
+			return fmt.Errorf("stored rollout path %q: %w", location, err)
+		}
+	}
+	if len(parts) < 2 || !slices.Contains(codexRolloutRoots[:], parts[0]) {
+		return fmt.Errorf("stored rollout path %q: not beneath %s", location, strings.Join(codexRolloutRoots[:], "/ or ")+"/")
+	}
+	if name, ok := parseRolloutFilename(parts[len(parts)-1]); !ok || name.Compressed || name.UUID != id {
+		return fmt.Errorf("stored rollout path %q: does not name the rollout file of session %q", location, id)
+	}
+	return nil
+}
+
+// validatePathComponent accepts a name that is exactly one path component on
+// every platform capy runs on.
+func validatePathComponent(name string) error {
+	switch {
+	case name == "":
+		return fmt.Errorf("empty name")
+	case name == "." || name == "..":
+		return fmt.Errorf("not a file name")
+	case strings.ContainsAny(name, `/\`):
+		return fmt.Errorf("contains a path separator")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("contains a control character")
+		}
+	}
+	return nil
 }
 
 // fileExistsNoFollow reports whether something (file, dir or symlink — dangling
