@@ -165,3 +165,44 @@ func TestFetchRetryHintExcludesParentCancellation(t *testing.T) {
 		}
 	}
 }
+
+// TestFetchProxyNote pins the explanation added when a fetch fails on a network
+// path while the environment names a proxy the transport deliberately ignores.
+func TestFetchProxyNote(t *testing.T) {
+	blocked := classifyIP("169.254.169.254")
+	require.Error(t, blocked)
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: &os.SyscallError{Syscall: "connect", Err: syscall.ECONNREFUSED}}
+	for _, tc := range []struct {
+		name     string
+		proxy    string
+		err      error
+		wantNote bool
+	}{
+		{name: "network failure with proxy", proxy: "HTTPS_PROXY", err: refused, wantNote: true},
+		{name: "lowercase proxy", proxy: "http_proxy", err: refused, wantNote: true},
+		{name: "network failure without proxy", err: refused},
+		{name: "ssrf block with proxy", proxy: "HTTPS_PROXY", err: &fetchPolicyError{cause: blocked}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+				t.Setenv(name, "")
+			}
+			if tc.proxy != "" {
+				t.Setenv(tc.proxy, "http://proxy.example.invalid:3128")
+			}
+			original := newFetchTransport
+			newFetchTransport = func() http.RoundTripper {
+				return fetchRoundTripFunc(func(*http.Request) (*http.Response, error) { return nil, tc.err })
+			}
+			t.Cleanup(func() { newFetchTransport = original })
+			srv := newTestServer(t, nil)
+			text := resultText(callFetchAndIndex(t, srv, fetchArgs("https://example.invalid/reference", false, true)))
+			assert.Contains(t, text, tc.err.Error())
+			if tc.wantNote {
+				assert.Contains(t, text, fetchProxyNote)
+			} else {
+				assert.NotContains(t, text, fetchProxyNote)
+			}
+		})
+	}
+}

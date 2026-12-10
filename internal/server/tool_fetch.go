@@ -350,6 +350,9 @@ func (s *Server) fetchRemoteContent(ctx context.Context, rawURL string) (page fe
 		if retryable {
 			message += fetchRetryHint
 		}
+		if outcome == fetchCacheMiss && ctx.Err() == nil && fetchProxyConfigured() {
+			message += fetchProxyNote
+		}
 		return fetchedPage{}, outcome, message
 	}
 	defer resp.Body.Close()
@@ -381,6 +384,21 @@ func (s *Server) fetchRemoteContent(ctx context.Context, rawURL string) (page fe
 }
 
 const fetchRetryHint = "\nThis may be a transient network failure. You may retry the same capy_fetch_and_index call once."
+
+// fetchProxyNote explains a network failure on a host that may only reach the
+// web through a proxy: the SSRF-safe transport never uses one (see ssrf.go).
+const fetchProxyNote = "\ncapy_fetch_and_index connects directly and does not use HTTP_PROXY or HTTPS_PROXY."
+
+// fetchProxyConfigured reports whether the environment names a proxy that
+// net/http's ProxyFromEnvironment would otherwise have used.
+func fetchProxyConfigured() bool {
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if os.Getenv(name) != "" {
+			return true
+		}
+	}
+	return false
+}
 
 // Only transport failures reach this classifier. HTTP status, body validation,
 // conversion and indexing failures must never gain a network retry hint.

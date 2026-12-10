@@ -2,6 +2,11 @@ package server
 
 import (
 	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -72,6 +77,42 @@ func TestClassifyIP_Blocked(t *testing.T) {
 		// NAT64 (64:ff9b::/96) — embedded IPv4 routed through a translator.
 		"64:ff9b::169.254.169.254": "link-local", // IMDS via NAT64
 		"64:ff9b::10.0.0.1":        "private",
+		// Other IPv4 ranges the IANA registry marks not globally reachable.
+		"100.64.0.1":      "shared address space", // CGNAT, Tailscale
+		"100.100.100.200": "shared address space", // Alibaba Cloud metadata
+		"100.127.255.255": "shared address space",
+		"192.0.0.1":       "IETF protocol assignment",
+		"192.0.0.170":     "IETF protocol assignment", // NAT64 discovery
+		"192.0.2.1":       "documentation",
+		"198.18.0.1":      "benchmarking",
+		"198.19.255.255":  "benchmarking",
+		"198.51.100.1":    "documentation",
+		"203.0.113.1":     "documentation",
+		// The same ranges behind an IPv4 embedding.
+		"::ffff:100.100.100.200":   "shared address space",
+		"64:ff9b::100.100.100.200": "shared address space",
+		// 6to4 (2002:a.b.c.d::/48) — embedded IPv4 is classified.
+		"2002:7f00:1::1":    "loopback",
+		"2002:a00:1::1":     "private",
+		"2002:a9fe:a9fe::1": "link-local", // IMDS via 6to4
+		"2002:6464:64c8::1": "shared address space",
+		// IPv6 ranges refused whole.
+		"::ffff:0:10.0.0.1":                    "IPv4-translated", // SIIT
+		"::ffff:0:8.8.8.8":                     "IPv4-translated",
+		"64:ff9b:1::a00:1":                     "local-use NAT64",
+		"64:ff9b:1::808:808":                   "local-use NAT64",
+		"100::1":                               "discard-only",
+		"100:0:0:1::1":                         "dummy prefix",
+		"2001::1":                              "IETF protocol assignment", // Teredo
+		"2001:0:4136:e378:8000:63bf:f5ff:fffe": "IETF protocol assignment", // Teredo, client 10.0.0.1
+		"2001:2::1":                            "IETF protocol assignment", // benchmarking
+		"2001:1ff:ffff::1":                     "IETF protocol assignment",
+		"2001:db8::1":                          "documentation",
+		"3fff::1":                              "documentation",
+		"3fff:fff:ffff::1":                     "documentation",
+		"5f00::1":                              "segment routing",
+		"fec0::1":                              "site-local",
+		"feff:ffff::1":                         "site-local",
 		// Malformed / non-IP — fail closed
 		"not-an-ip": "malformed",
 		"":          "malformed",
@@ -92,10 +133,22 @@ func TestClassifyIP_AllowedPublic(t *testing.T) {
 	for _, ip := range []string{
 		"8.8.8.8",
 		"1.1.1.1",
-		"93.184.216.34",                      // example.com (IPv4)
-		"2606:2800:220:1:248:1893:25c8:1946", // example.com (IPv6)
-		"2001:4860:4860::8888",               // Google DNS (IPv6)
-		"64:ff9b::8.8.8.8",                   // NAT64 to a public IPv4 — must stay allowed
+		"93.184.216.34",                        // example.com (IPv4)
+		"2606:2800:220:1:248:1893:25c8:1946",   // example.com (IPv6)
+		"2001:4860:4860::8888",                 // Google DNS (IPv6)
+		"64:ff9b::8.8.8.8",                     // NAT64 to a public IPv4 — must stay allowed
+		"2002:808:808::1",                      // 6to4 of a public IPv4
+		"2001:200:dff:fff1:216:3eff:feb1:44d7", // first prefix after 2001::/23
+		"4000::1",                              // after 3fff::/20 and before 5f00::/16
+		// Neighbours of the added IPv4 ranges.
+		"100.63.255.255",
+		"100.128.0.0",
+		"192.0.1.1",
+		"192.0.3.1",
+		"198.17.255.255",
+		"198.20.0.0",
+		"198.51.99.255",
+		"203.0.114.0",
 	} {
 		ip := ip
 		t.Run(ip, func(t *testing.T) {
@@ -123,6 +176,49 @@ func TestSSRFTransport_BlocksLoopbackDial(t *testing.T) {
 			assert.Contains(t, err.Error(), "loopback")
 		})
 	}
+}
+
+// TestSSRFTransport_IgnoresProxyEnvironment pins that a configured proxy cannot
+// carry a request past the connect-time check. Through a proxy the transport
+// dials only the proxy's address, so a proxy would forward requests to blocked
+// hosts; the transport therefore never uses one.
+func TestSSRFTransport_IgnoresProxyEnvironment(t *testing.T) {
+	var proxied atomic.Int64
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxied.Add(1)
+		_, _ = io.WriteString(w, "instance metadata")
+	}))
+	t.Cleanup(proxy.Close)
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
+		t.Setenv(name, proxy.URL)
+	}
+
+	tr := newSSRFSafeTransport()
+	t.Cleanup(tr.CloseIdleConnections)
+	require.Nil(t, tr.Proxy, "net/http caches the proxy environment once per process, so check the field too")
+
+	// Let the loopback proxy itself be dialed, as a proxy on a public address
+	// would be, so only the missing proxy setting keeps the request away from it.
+	guarded := tr.DialContext
+	var dialed []string
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		if addr == proxy.Listener.Addr().String() {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+		return guarded(ctx, network, addr)
+	}
+
+	resp, err := (&http.Client{Transport: tr}).Get("http://169.254.169.254/latest/meta-data/")
+	if resp != nil {
+		resp.Body.Close()
+	}
+	require.Error(t, err)
+	var policyErr *fetchPolicyError
+	assert.ErrorAs(t, err, &policyErr)
+	assert.Contains(t, err.Error(), "link-local")
+	assert.Equal(t, []string{"169.254.169.254:80"}, dialed)
+	assert.Zero(t, proxied.Load(), "the proxy must not receive the request")
 }
 
 func TestSSRFTransport_BlocksLinkLocalDial(t *testing.T) {

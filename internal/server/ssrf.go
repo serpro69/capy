@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -25,7 +26,11 @@ import (
 //
 // capy blocks both upstream's "hard-block" categories (unspecified, link-local,
 // multicast, reserved) and "private" categories (loopback, RFC1918, ULA) — it is
-// stricter than upstream by default, with no opt-out toggle.
+// stricter than upstream by default, with no opt-out toggle. Every other range the
+// IANA special-purpose registries mark as not globally reachable is blocked too.
+//
+// The transport never uses a proxy: classification happens where the transport
+// dials, and with a proxy that is the proxy's address, never the request host.
 
 // validateFetchScheme rejects any URL whose scheme is not http or https.
 func validateFetchScheme(rawURL string) error {
@@ -100,19 +105,72 @@ func classifyParsedIP(ip net.IP) error {
 	}
 
 	// Then catch IPv6 forms that embed an IPv4 address but are NOT unwrapped by
-	// To4: NAT64 (64:ff9b::/96, routed through a translator) and deprecated
-	// IPv4-compatible (::a.b.c.d). Without this, e.g. 64:ff9b::169.254.169.254
-	// (IMDS) or ::127.0.0.1 (loopback) would slip past every net.IP.Is* check.
-	// :: and ::1 are already handled above, so only real embedded addresses
-	// reach here; NAT64-to-public (64:ff9b::8.8.8.8) stays allowed.
+	// To4: NAT64 (64:ff9b::/96, routed through a translator), 6to4
+	// (2002:a.b.c.d::/48) and deprecated IPv4-compatible (::a.b.c.d). Without
+	// this, e.g. 64:ff9b::169.254.169.254 (IMDS) or ::127.0.0.1 (loopback) would
+	// slip past every net.IP.Is* check. :: and ::1 are already handled above, so
+	// only real embedded addresses reach here; NAT64-to-public (64:ff9b::8.8.8.8)
+	// stays allowed.
 	if v4 := embeddedIPv4(ip); v4 != nil {
 		return classifyIPv4(v4)
 	}
 	return nil
 }
 
+// specialPrefix is a range the net.IP.Is* checks do not cover: an entry of the
+// IANA special-purpose address registries (iana-ipv4-special-registry,
+// iana-ipv6-special-registry) whose "Globally Reachable" value is false, or
+// deprecated site-local IPv6.
+type specialPrefix struct {
+	prefix netip.Prefix
+	label  string
+}
+
+// specialIPv4 entries are checked after the net.IP.Is* categories. 192.0.0.0/24
+// holds two globally reachable anycast addresses (192.0.0.9, 192.0.0.10); no
+// web content is served there, so the whole block is refused.
+var specialIPv4 = []specialPrefix{
+	{netip.MustParsePrefix("100.64.0.0/10"), "shared address space (CGNAT)"}, // incl. Alibaba metadata 100.100.100.200
+	{netip.MustParsePrefix("192.0.0.0/24"), "IETF protocol assignment"},
+	{netip.MustParsePrefix("192.0.2.0/24"), "documentation"},
+	{netip.MustParsePrefix("198.18.0.0/15"), "benchmarking"},
+	{netip.MustParsePrefix("198.51.100.0/24"), "documentation"},
+	{netip.MustParsePrefix("203.0.113.0/24"), "documentation"},
+}
+
+// specialIPv6 entries are checked after the net.IP.Is* categories and before
+// embedded-IPv4 unwrapping. Ranges that embed IPv4 but are not global are
+// refused whole rather than unwrapped: local-use NAT64, SIIT IPv4-translated
+// addresses and 2001::/23, which includes Teredo (2001::/32), benchmarking and
+// ORCHID. Like 192.0.0.0/24, 2001::/23 holds a few globally reachable service
+// addresses that serve no web content.
+var specialIPv6 = []specialPrefix{
+	{netip.MustParsePrefix("::ffff:0:0:0/96"), "IPv4-translated"},
+	{netip.MustParsePrefix("64:ff9b:1::/48"), "local-use NAT64"},
+	{netip.MustParsePrefix("100::/64"), "discard-only"},
+	{netip.MustParsePrefix("100:0:0:1::/64"), "dummy prefix"},
+	{netip.MustParsePrefix("2001::/23"), "IETF protocol assignment"},
+	{netip.MustParsePrefix("2001:db8::/32"), "documentation"},
+	{netip.MustParsePrefix("3fff::/20"), "documentation"},
+	{netip.MustParsePrefix("5f00::/16"), "segment routing"},
+	{netip.MustParsePrefix("fec0::/10"), "site-local"}, // deprecated, may still route internally
+}
+
+func classifySpecial(ip net.IP, table []specialPrefix) error {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return fmt.Errorf("malformed IP address %q is forbidden", ip)
+	}
+	for _, p := range table {
+		if p.prefix.Contains(addr) {
+			return fmt.Errorf("%s address %s is forbidden", p.label, ip)
+		}
+	}
+	return nil
+}
+
 // classifyIPv4 blocks current-network, loopback, link-local (incl. IMDS),
-// RFC1918 private, multicast, and reserved IPv4 ranges.
+// RFC1918 private, multicast, reserved, and the other non-global IPv4 ranges.
 func classifyIPv4(ip net.IP) error {
 	switch {
 	case ip[0] == 0: // 0.0.0.0/8 "this network"
@@ -128,11 +186,11 @@ func classifyIPv4(ip net.IP) error {
 	case ip[0] >= 240: // 240.0.0.0/4 reserved, incl. 255.255.255.255 broadcast
 		return fmt.Errorf("reserved address %s is forbidden", ip)
 	}
-	return nil
+	return classifySpecial(ip, specialIPv4)
 }
 
-// classifyIPv6 blocks unspecified, loopback, link-local, multicast, and ULA
-// (private) IPv6 ranges.
+// classifyIPv6 blocks unspecified, loopback, link-local, multicast, ULA
+// (private), and the other non-global IPv6 ranges.
 func classifyIPv6(ip net.IP) error {
 	switch {
 	case ip.IsUnspecified(): // ::
@@ -146,7 +204,7 @@ func classifyIPv6(ip net.IP) error {
 	case ip.IsPrivate(): // fc00::/7 ULA
 		return fmt.Errorf("private network address %s is forbidden", ip)
 	}
-	return nil
+	return classifySpecial(ip, specialIPv6)
 }
 
 // nat64Prefix is the 96-bit "Well-Known Prefix" 64:ff9b::/96 (RFC 6052).
@@ -161,10 +219,11 @@ var (
 	ipv4CompatPrefix = make([]byte, 12)
 )
 
-// embeddedIPv4 returns the 4-byte IPv4 address embedded in the two IPv6 forms
-// net.IP.To4 does not unwrap — NAT64 (64:ff9b::/96) and IPv4-compatible
-// (::a.b.c.d) — or nil for any other address. Callers must handle :: and ::1
-// before invoking this (both share the all-zero prefix).
+// embeddedIPv4 returns the 4-byte IPv4 address embedded in the IPv6 forms
+// net.IP.To4 does not unwrap — NAT64 (64:ff9b::/96), IPv4-compatible
+// (::a.b.c.d) and 6to4 (2002:a.b.c.d::/48, RFC 3056) — or nil for any other
+// address. Callers must handle :: and ::1 before invoking this (both share the
+// all-zero prefix).
 func embeddedIPv4(ip net.IP) net.IP {
 	ip = ip.To16()
 	if ip == nil {
@@ -173,16 +232,21 @@ func embeddedIPv4(ip net.IP) net.IP {
 	if bytes.Equal(ip[:12], nat64Prefix) || bytes.Equal(ip[:12], ipv4CompatPrefix) {
 		return net.IP{ip[12], ip[13], ip[14], ip[15]}
 	}
+	if ip[0] == 0x20 && ip[1] == 0x02 {
+		return net.IP{ip[2], ip[3], ip[4], ip[5]}
+	}
 	return nil
 }
 
 // newSSRFSafeTransport returns an http.Transport whose DialContext resolves DNS,
 // classifies every returned IP via classifyParsedIP, and dials the first IP that
 // passes — connecting to the exact validated IP rather than re-resolving the
-// hostname. Cloning http.DefaultTransport preserves proxy, HTTP/2, and timeout
-// defaults; only DialContext is replaced. For HTTPS, the transport still derives
-// SNI and certificate verification from the request hostname, not the dial
-// address, so dialing by IP is safe.
+// hostname. Cloning http.DefaultTransport preserves HTTP/2 and timeout defaults.
+// DialContext is replaced and Proxy is cleared: through a proxy the dialer would
+// see only the proxy's address, so a public proxy would forward requests to
+// blocked hosts. For HTTPS, the transport still derives SNI and certificate
+// verification from the request hostname, not the dial address, so dialing by IP
+// is safe.
 func newSSRFSafeTransport() *http.Transport {
 	var transport *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
@@ -190,6 +254,7 @@ func newSSRFSafeTransport() *http.Transport {
 	} else {
 		transport = &http.Transport{}
 	}
+	transport.Proxy = nil
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
