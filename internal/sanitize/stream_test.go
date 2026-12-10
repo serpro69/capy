@@ -14,6 +14,8 @@ func TestStreamEverySecretPartition(t *testing.T) {
 		"eyJabcdefghijk.abcdefghijk.abcdefghijk", "pk-" + strings.Repeat("B", 30), "rk-" + strings.Repeat("C", 30), "ak-" + strings.Repeat("D", 30),
 		"api_key = " + strings.Repeat("z", 30), "auth_credential: '" + strings.Repeat("q", 30) + "'",
 		"<pRiVaTe>private contents\n<private>nested</PrIvAtE>",
+		"CAPY_DB_KEY=" + strings.Repeat("k", 30), "CAPY_VAULT_KEY='" + strings.Repeat("v", 30) + "'",
+		"CAPY_VAULT_MERGE_KEY=\"short\"", "CAPY_DB_KEY: " + strings.Repeat("y", 30), "CAPY_VAULT_KEY\": \"" + strings.Repeat("j", 30) + "\"",
 	}
 	for _, secret := range secrets {
 		for split := 0; split <= len(secret); split++ {
@@ -145,5 +147,24 @@ func BenchmarkStream(b *testing.B) {
 			}
 			b.ReportMetric(float64(len(checkpoint)), "checkpoint_B")
 		})
+	}
+}
+
+// The separator is part of the recognized prefix, so naming one of capy's key
+// variables in a diagnostic does not redact it or the text around it.
+func TestStreamCapyKeyMentionsStayReadable(t *testing.T) {
+	for _, input := range []string{
+		"CAPY_DB_KEY environment variable is required\n",
+		"check CAPY_VAULT_KEY, then CAPY_VAULT_MERGE_KEY.\n",
+		`env_vars = ["CAPY_DB_KEY", "CAPY_VAULT_KEY"]` + "\n",
+	} {
+		spans, err := NewStream().Feed([]byte(input), true)
+		require.NoError(t, err)
+		var out strings.Builder
+		for _, span := range spans {
+			require.False(t, span.Redacted, "%q", input)
+			out.WriteString(span.Text)
+		}
+		require.Equal(t, input, out.String())
 	}
 }

@@ -297,3 +297,44 @@ func TestSecretRanges(t *testing.T) {
 		t.Errorf("SecretRanges without a match = %v, want nil", r)
 	}
 }
+
+func TestStripCapyKeys(t *testing.T) {
+	const passphrase = "correct-horse-battery-staple"
+	for _, input := range []string{
+		"CAPY_DB_KEY=" + passphrase,
+		"CAPY_VAULT_KEY=" + passphrase,
+		"CAPY_VAULT_MERGE_KEY=" + passphrase,
+		"CAPY_DB_KEY_OLD=" + passphrase,
+		"export CAPY_DB_KEY='" + passphrase + "'",
+		"declare -x CAPY_VAULT_KEY=\"" + passphrase + "\"",
+		`{"env": {"CAPY_VAULT_KEY": "` + passphrase + `"}}`,
+		"CAPY_DB_KEY: " + passphrase,
+		// A passphrase has no fixed alphabet or minimum length.
+		"CAPY_DB_KEY=short",
+		`CAPY_DB_KEY="correct horse battery staple"`,
+		"CAPY_DB_KEY='p@ss w0rd! correct horse'",
+		"CAPY_DB_KEY=p@ss!w0rd#correct$horse",
+		`CAPY_DB_KEY="short and unterminated`,
+	} {
+		got := StripSecrets(input)
+		if !strings.Contains(got, RedactedSecret) {
+			t.Errorf("StripSecrets(%q) = %q, want a redaction", input, got)
+		}
+		for _, leaked := range []string{"horse", "short", "w0rd"} {
+			if strings.Contains(got, leaked) {
+				t.Errorf("StripSecrets(%q) = %q leaks %q", input, got, leaked)
+			}
+		}
+	}
+	// Mentions of the variable names are not secrets.
+	for _, input := range []string{
+		"CAPY_DB_KEY environment variable is required",
+		"wrong passphrase or corrupted database (check CAPY_DB_KEY): file is not a database",
+		`env_vars = ["CAPY_DB_KEY", "CAPY_VAULT_KEY"]`,
+		"disabled (CAPY_VAULT_KEY not set)",
+	} {
+		if got := StripSecrets(input); got != input {
+			t.Errorf("StripSecrets(%q) = %q, want it unchanged", input, got)
+		}
+	}
+}

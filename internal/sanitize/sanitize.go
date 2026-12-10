@@ -42,6 +42,10 @@ var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`),
 	// Generic prefixed tokens: sk-, pk-, rk-, ak-
 	regexp.MustCompile(`(?:sk|pk|rk|ak)-[A-Za-z0-9]{20,}`),
+	// capy's own passphrase variables, as assignments and JSON/YAML members.
+	// A passphrase has no fixed alphabet or length: take a quoted value whole,
+	// and an unquoted one up to the next space.
+	regexp.MustCompile(`CAPY_(?:DB|VAULT|VAULT_MERGE)_KEY\w*["']?\s*[=:]\s*(?:"[^"\n]*"|'[^'\n]*'|\S+)`),
 	// NOTE: This pattern consumes the key name and operator (e.g. "api_key=" becomes
 	// "[REDACTED_SECRET]"). Acceptable for FTS5 content; revisit with capture groups
 	// if structured-format preservation becomes necessary.

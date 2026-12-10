@@ -9,7 +9,8 @@ projection. New run output does not become knowledge or vault content.
 The captured execution supervisor supports Linux and macOS 26–27 on Apple
 Silicon with CGO. Other macOS majors, Intel Macs and other platforms fail before spawn.
 Commands inherit the caller's OS confinement; capy does not grant filesystem or
-network permissions.
+network permissions. They inherit its environment without capy's own key
+variables; see [operations](operations.md#doctor-and-integration-diagnostics).
 
 For a `cleanup_unverified` refusal, follow [Recover a blocked store](#recover-a-blocked-store).
 That offline procedure preserves retained history and records an operator action;

@@ -59,3 +59,26 @@ func TestBuildSafeEnvStripsCOMPlusPrefix(t *testing.T) {
 			"COMPlus_ prefixed var should be stripped: %s", entry)
 	}
 }
+
+// Executed programs must not inherit the passphrases of capy's own databases,
+// while variables that merely share the CAPY_ prefix stay available.
+func TestBuildSafeEnvWithholdsCapyKeys(t *testing.T) {
+	keys := []string{"CAPY_DB_KEY", "CAPY_VAULT_KEY", "CAPY_VAULT_MERGE_KEY", "CAPY_DB_KEY_OLD", "CAPY_VAULT_KEY_2"}
+	for _, key := range keys {
+		t.Setenv(key, "synthetic-passphrase-for-"+key)
+	}
+	kept := map[string]string{"CAPY_VAULT_PATH": "/tmp/vault.db", "CAPY_BENCH_RESULTS": "out", "CAPY_DB_KEYRING": "keep", "AWS_SECRET_ACCESS_KEY": "command-credential"}
+	for key, value := range kept {
+		t.Setenv(key, value)
+	}
+
+	env := envToMap(BuildSafeEnv(t.TempDir()))
+
+	for _, key := range keys {
+		_, present := env[key]
+		assert.Falsef(t, present, "%s must not reach executed programs", key)
+	}
+	for key, value := range kept {
+		assert.Equalf(t, value, env[key], "%s should survive", key)
+	}
+}
