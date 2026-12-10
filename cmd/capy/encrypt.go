@@ -15,7 +15,7 @@ import (
 )
 
 func newEncryptCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "encrypt",
 		Short: "Encrypt the knowledge database or rotate its encryption key",
 		Long: `Encrypt an unencrypted knowledge database, or rotate the key of an
@@ -44,9 +44,16 @@ After success, update any project credential (store.key_file or CAPY_DB_KEY in
 .env) to the new passphrase before restarting servers or other database users.
 Credential files are not rewritten automatically.
 
-The original database is preserved as <path>.bak before any changes.`,
+The original database is preserved as <path>.bak before any changes. It stays
+after success: unencrypted after an initial encryption, decryptable by the old
+passphrase after a rotation. Delete it once the new database is verified, or
+pass --remove-backup. Never commit it; capy setup --db-repo ignores and refuses
+*.bak in a database repository.`,
 		RunE: runEncrypt,
 	}
+	cmd.Flags().Bool("remove-backup", false,
+		"delete <path>.bak after the new database verifies open (deletion, not guaranteed erasure on SSD/CoW)")
+	return cmd
 }
 
 func runEncrypt(cmd *cobra.Command, args []string) error {
@@ -93,10 +100,21 @@ func runEncryptWithPrompts(cmd *cobra.Command, readPassphrase, confirmPassphrase
 			"length", len(newKey))
 	}
 
-	if oldKey == "" {
-		return encryptPlain(dbPath, newKey)
+	removeBackup, err := cmd.Flags().GetBool("remove-backup")
+	if err != nil {
+		return err
 	}
-	return rekeyEncrypted(dbPath, oldKey, newKey)
+	plaintext := oldKey == ""
+	var bakPath string
+	if plaintext {
+		bakPath, err = encryptPlain(dbPath, newKey)
+	} else {
+		bakPath, err = rekeyEncrypted(dbPath, oldKey, newKey)
+	}
+	if err != nil {
+		return err
+	}
+	return printRekeyDone(cmd.ErrOrStderr(), dbPath, bakPath, plaintext, removeBackup)
 }
 
 const runRotationWarning = "capy encrypt: knowledge only; run logs are not rekeyed. Stop all affected run owners and old execution groups. After updating the selected credential, explicitly run capy runs reset --discard for each affected owner (permanently deletes its run logs). V1 has no run-log-preserving rekey."
@@ -118,77 +136,90 @@ func resolveDBSymlink(dbPath string) string {
 	return resolved
 }
 
-// encryptPlain encrypts an unencrypted database via file copy + PRAGMA rekey.
-func encryptPlain(dbPath, newKey string) error {
+// encryptPlain encrypts an unencrypted database via file copy + PRAGMA rekey and
+// returns the path of the unencrypted original it leaves behind.
+func encryptPlain(dbPath, newKey string) (string, error) {
 	srcDB, err := openUnencrypted(dbPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if err := sqliteutil.Checkpoint(srcDB); err != nil {
 		srcDB.Close()
-		return err
+		return "", err
 	}
 	if err := srcDB.Close(); err != nil {
-		return fmt.Errorf("closing source database: %w", err)
+		return "", fmt.Errorf("closing source database: %w", err)
 	}
 
 	tmpPath := dbPath + ".enc.tmp"
 	if err := copyFile(dbPath, tmpPath); err != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("copying database: %w", err)
+		return "", fmt.Errorf("copying database: %w", err)
 	}
 
 	tmpDB, err := openWithCipherCodec(tmpPath, "")
 	if err != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("opening copy for rekey: %w", err)
+		return "", fmt.Errorf("opening copy for rekey: %w", err)
 	}
 
 	// sqlite3mc does not support PRAGMA rekey in WAL journal mode
 	if _, err := tmpDB.Exec("PRAGMA journal_mode = DELETE"); err != nil {
 		tmpDB.Close()
 		os.Remove(tmpPath)
-		return fmt.Errorf("switching journal mode for rekey: %w", err)
+		return "", fmt.Errorf("switching journal mode for rekey: %w", err)
 	}
 
 	// security: PRAGMA values cannot use ? placeholders; EscapeSQLString doubles single-quotes
 	if _, err := tmpDB.Exec("PRAGMA rekey = '" + store.EscapeSQLString(newKey) + "'"); err != nil {
 		tmpDB.Close()
 		os.Remove(tmpPath)
-		return fmt.Errorf("PRAGMA rekey: %w", err)
+		return "", fmt.Errorf("PRAGMA rekey: %w", err)
 	}
 	tmpDB.Close()
 
-	bakPath, err := sqliteutil.SwapAndVerify(dbPath, tmpPath, newKey)
-	if err != nil {
-		return err
-	}
-	printRekeyDone(dbPath, bakPath)
-	return nil
+	return sqliteutil.SwapAndVerify(dbPath, tmpPath, newKey)
 }
 
 // rekeyEncrypted re-encrypts an already-encrypted database by rotating its key
-// via sqliteutil.Rekey (the SQLite backup-API path), then prints the
-// capy-encrypt-prefixed result. The low-level rotation lives in sqliteutil so
-// `capy vault rekey` can reuse it; this layer owns the user-facing output.
-func rekeyEncrypted(dbPath, oldKey, newKey string) error {
+// via sqliteutil.Rekey (the SQLite backup-API path) and returns the path of the
+// old-key backup. The low-level rotation lives in sqliteutil so `capy vault
+// rekey` can reuse it; runEncryptWithPrompts owns the user-facing output.
+func rekeyEncrypted(dbPath, oldKey, newKey string) (string, error) {
 	res, err := sqliteutil.Rekey(dbPath, oldKey, newKey)
 	if err != nil {
-		return err
+		return "", err
 	}
-	printRekeyDone(dbPath, res.BackupPath)
-	return nil
+	return res.BackupPath, nil
 }
 
-// printRekeyDone reports success and the credential update needed before new
-// stores are opened with the rotated key.
-func printRekeyDone(dbPath, bakPath string) {
+// printRekeyDone reports success, removes or warns about the backup, and names
+// the credential update needed before new stores are opened with the new key.
+// The backup is the unencrypted original after an initial encryption and an
+// old-key copy after a rotation; for a database linked from a DB repository it
+// lies inside that repository.
+func printRekeyDone(stderr io.Writer, dbPath, bakPath string, plaintext, removeBackup bool) error {
 	fmt.Printf("capy encrypt: done. Encrypted: %s\n", dbPath)
-	fmt.Printf("capy encrypt: backup at %s\n", bakPath)
+	if removeBackup {
+		if err := os.Remove(bakPath); err != nil {
+			return fmt.Errorf("database encrypted, but removing the backup %s failed: %w", bakPath, err)
+		}
+		fmt.Printf("capy encrypt: removed backup %s\n", bakPath)
+		fmt.Fprintln(stderr, "capy encrypt: note: deletion is not guaranteed erasure — on SSD/CoW filesystems recoverable copies may remain")
+	} else {
+		fmt.Printf("capy encrypt: backup at %s\n", bakPath)
+		if plaintext {
+			fmt.Fprintf(stderr, "capy encrypt: warning: %s is the UNENCRYPTED original database.\n", bakPath)
+		} else {
+			fmt.Fprintf(stderr, "capy encrypt: warning: %s is still decryptable by the OLD passphrase.\n", bakPath)
+		}
+		fmt.Fprintln(stderr, "  Delete it once the new database is verified (or pass --remove-backup), and never commit it.")
+	}
 	fmt.Println("capy encrypt: update any project credential (store.key_file or CAPY_DB_KEY in .env) " +
 		"to the new passphrase before restarting servers or other database users.")
 	fmt.Println(runRotationWarning)
+	return nil
 }
 
 func openUnencrypted(dbPath string) (*sql.DB, error) {

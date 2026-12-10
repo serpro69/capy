@@ -336,7 +336,7 @@ Project files are shared with everyone who clones the repository, so in `.capy/c
 
 Before copying or committing a knowledge database, stop processes using it and run `capy checkpoint`. This flushes SQLite's pending writes into the main file; failure means the file is not ready to copy. Never pull or replace a database while a session is using it.
 
-For Git-based sync, keep databases in a separate private repository to avoid growing your source repository with binary history. A symlink from the project's relative `store.path` keeps worktree sharing and portable configuration. Run `capy setup --db-repo` in the database repository to install a commit guard and ignore SQLite sidecars. The guard rejects unencrypted databases and databases with pending writes or open connections; it does not repair them or protect pulls. Checkpoint from the owning project, or use `capy checkpoint --project-dir <project>`. See the [setup and sync recipe](docs/reference/operations.md#knowledge-databases-in-a-separate-git-repository).
+For Git-based sync, keep databases in a separate private repository to avoid growing your source repository with binary history. A symlink from the project's relative `store.path` keeps worktree sharing and portable configuration. Run `capy setup --db-repo` in the database repository to install a commit guard and ignore SQLite sidecars and `capy encrypt` backups (`*.bak`). The guard rejects a staged unencrypted database under any file name, a staged `*.bak`, and databases with pending writes or open connections; it does not repair them or protect pulls. Re-run `capy setup --db-repo` to update the guard in an existing database repository. Checkpoint from the owning project, or use `capy checkpoint --project-dir <project>`. See the [setup and sync recipe](docs/reference/operations.md#knowledge-databases-in-a-separate-git-repository).
 
 ## Encryption
 
@@ -391,7 +391,7 @@ export CAPY_DB_KEY='new-passphrase'
 capy encrypt
 ```
 
-Enter the old passphrase when prompted, or press Enter for an unencrypted database. The new key comes from `CAPY_DB_KEY`, or a confirmed prompt when unset. Project credential files supply neither input and are not rewritten: update them and persist the new key before restarting. The original database remains as `<path>.bak`: plaintext for initial encryption, or readable with the old key after rotation. This command does not rotate the vault key.
+Enter the old passphrase when prompted, or press Enter for an unencrypted database. The new key comes from `CAPY_DB_KEY`, or a confirmed prompt when unset. Project credential files supply neither input and are not rewritten: update them and persist the new key before restarting. The original database remains as `<path>.bak`: plaintext for initial encryption, or readable with the old key after rotation. For a database linked from a separate repository, that file is inside the repository. Delete it once the new database works, or pass `--remove-backup` to delete it after verification; never commit it. This command does not rotate the vault key.
 
 Run logs are not rekeyed. Stop all affected run owners and old execution groups
 before rotation; after updating the selected credential, explicitly run

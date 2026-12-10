@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -267,4 +269,62 @@ func captureEncryptOutput(t *testing.T, run func() error) (string, error) {
 	data, err := os.ReadFile(output.Name())
 	require.NoError(t, err)
 	return string(data), runErr
+}
+
+// TestRunEncrypt_BackupWarningAndRemoval pins what capy encrypt says about the
+// <db>.bak it leaves: the unencrypted original after an initial encryption, an
+// old-key copy after a rotation. For a database linked from a DB repository the
+// file lies inside that repository, so the user must know to delete it.
+func TestRunEncrypt_BackupWarningAndRemoval(t *testing.T) {
+	const newKey = "synthetic-rotated-knowledge-key-at-least-32-characters"
+	for _, initial := range []bool{true, false} {
+		for _, remove := range []bool{false, true} {
+			t.Run(fmt.Sprintf("initial=%t/remove=%t", initial, remove), func(t *testing.T) {
+				project, dbPath := newCLIProject(t)
+				oldKey := ""
+				if initial {
+					db, err := sql.Open("sqlite3", dbPath)
+					require.NoError(t, err)
+					_, err = db.Exec("CREATE TABLE t(x); INSERT INTO t VALUES ('plaintext-marker')")
+					require.NoError(t, err)
+					require.NoError(t, db.Close())
+				} else {
+					require.NoError(t, seedKeyResolutionDB(t, dbPath, project).Close())
+					oldKey = projectFileTestKey
+					writeCLIKeyFixture(t, filepath.Join(project, ".env"), "CAPY_DB_KEY="+projectFileTestKey+"\n")
+				}
+				t.Setenv("CAPY_DB_KEY", newKey)
+				cmd := newEncryptCmd()
+				cmd.Flags().String("project-dir", project, "")
+				if remove {
+					require.NoError(t, cmd.Flags().Set("remove-backup", "true"))
+				}
+				var stderr bytes.Buffer
+				cmd.SetErr(&stderr)
+				stdout, err := captureEncryptOutput(t, func() error {
+					return runEncryptWithPrompts(cmd, func(string) (string, error) { return oldKey, nil }, func(string) (string, error) {
+						t.Fatal("the new key comes from CAPY_DB_KEY")
+						return "", nil
+					})
+				})
+				require.NoError(t, err)
+				assert.Contains(t, stdout, "capy encrypt: done.")
+				if remove {
+					assert.NoFileExists(t, dbPath+".bak")
+					assert.Contains(t, stdout, "removed backup "+dbPath+".bak")
+					assert.Contains(t, stderr.String(), "not guaranteed erasure")
+					assert.NotContains(t, stderr.String(), "warning: "+dbPath+".bak")
+					return
+				}
+				assert.FileExists(t, dbPath+".bak")
+				assert.Contains(t, stdout, "backup at "+dbPath+".bak")
+				if initial {
+					assert.Contains(t, stderr.String(), dbPath+".bak is the UNENCRYPTED original database")
+				} else {
+					assert.Contains(t, stderr.String(), dbPath+".bak is still decryptable by the OLD passphrase")
+				}
+				assert.Contains(t, stderr.String(), "never commit it")
+			})
+		}
+	}
 }

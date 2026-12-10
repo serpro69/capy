@@ -27,6 +27,7 @@ func TestSetupDBRepo_WritesOnlyGitignoreAndHook(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(gitignore), "*.db-wal")
 	assert.Contains(t, string(gitignore), "*.db-shm")
+	assert.Contains(t, string(gitignore), "*.bak")
 
 	// Guard hook installed with the DB-repo block.
 	hook, err := os.ReadFile(filepath.Join(dir, ".git", "hooks", "pre-commit"))
@@ -196,6 +197,102 @@ func TestDBRepoHook_Shell(t *testing.T) {
 		out, err := tryCommit(t, dir, "plaintext")
 		assert.Error(t, err, "commit should be blocked for an unencrypted DB: %s", out)
 		assert.Contains(t, out, "capy encrypt", "message should name capy encrypt")
+	})
+}
+
+// plaintextDBBytes is a buffer with the unencrypted SQLite header.
+func plaintextDBBytes() []byte {
+	b := make([]byte, 4096)
+	copy(b, append([]byte("SQLite format 3"), 0x00))
+	return b
+}
+
+// TestDBRepoHook_ChecksStagedContent pins that the guard judges what the commit
+// records. It used to read the working file, accept only added/modified *.db
+// names and ignore capy encrypt's <db>.bak, so each case below committed a
+// plaintext database.
+func TestDBRepoHook_ChecksStagedContent(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Run("plaintext staged, working file encrypted afterwards", func(t *testing.T) {
+		dir, dbPath, _ := initTestDBRepo(t, plaintextDBBytes())
+		require.NoError(t, os.WriteFile(dbPath, encryptedDBBytes(), 0o644)) // encrypted, not re-staged
+		out, err := tryCommit(t, dir, "stale index")
+		assert.Error(t, err, "the staged plaintext must be refused: %s", out)
+		assert.Contains(t, out, "the staged copy is plaintext SQLite")
+		assert.Contains(t, out, "re-stage")
+	})
+
+	t.Run("encrypted staged, working file plaintext", func(t *testing.T) {
+		dir, dbPath, _ := initTestDBRepo(t, encryptedDBBytes())
+		require.NoError(t, os.WriteFile(dbPath, plaintextDBBytes(), 0o644))
+		out, err := tryCommit(t, dir, "staged copy is encrypted")
+		assert.NoError(t, err, "only the staged copy is committed: %s", out)
+	})
+
+	t.Run("plaintext renamed into place", func(t *testing.T) {
+		dir, _, runGit := initTestDBRepo(t, encryptedDBBytes())
+		runGit("commit", "-m", "encrypted")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "old.bin"), plaintextDBBytes(), 0o644))
+		runGit("add", "old.bin")
+		runGit("commit", "--no-verify", "-m", "legacy plaintext committed without the hook")
+		runGit("mv", "old.bin", dbRepoSubdir+"/other.db")
+		out, err := tryCommit(t, dir, "rename")
+		assert.Error(t, err, "a rename must not carry plaintext past the guard: %s", out)
+		assert.Contains(t, out, "unencrypted "+dbRepoSubdir+"/other.db")
+	})
+
+	t.Run("plaintext under another name", func(t *testing.T) {
+		dir, _, runGit := initTestDBRepo(t, encryptedDBBytes())
+		require.NoError(t, os.WriteFile(filepath.Join(dir, dbRepoSubdir, "knowledge.sqlite"), plaintextDBBytes(), 0o644))
+		runGit("add", dbRepoSubdir+"/knowledge.sqlite")
+		out, err := tryCommit(t, dir, "other extension")
+		assert.Error(t, err, "%s", out)
+		assert.Contains(t, out, "unencrypted "+dbRepoSubdir+"/knowledge.sqlite")
+	})
+
+	t.Run("encrypt backup", func(t *testing.T) {
+		dir, dbPath, runGit := initTestDBRepo(t, encryptedDBBytes())
+		require.NoError(t, os.WriteFile(dbPath+".bak", encryptedDBBytes(), 0o644)) // old-key copy after rotation
+		check := exec.Command("git", "check-ignore", "-q", dbRepoSubdir+"/knowledge.db.bak")
+		check.Dir = dir
+		assert.NoError(t, check.Run(), "setup must ignore <db>.bak")
+		runGit("add", "-f", dbRepoSubdir+"/knowledge.db.bak")
+		out, err := tryCommit(t, dir, "backup")
+		assert.Error(t, err, "%s", out)
+		assert.Contains(t, out, "capy encrypt leaves the replaced database")
+	})
+
+	t.Run("path git quotes", func(t *testing.T) {
+		dir, _, runGit := initTestDBRepo(t, encryptedDBBytes())
+		require.NoError(t, os.WriteFile(filepath.Join(dir, dbRepoSubdir, `odd"name.db`), plaintextDBBytes(), 0o644))
+		runGit("add", dbRepoSubdir+`/odd"name.db`)
+		out, err := tryCommit(t, dir, "quoted")
+		assert.Error(t, err, "%s", out)
+		assert.Contains(t, out, "git quotes this path")
+	})
+
+	t.Run("commit -a and commit <path> use a temporary index", func(t *testing.T) {
+		for _, args := range [][]string{{"commit", "-a", "-m", "all"}, {"commit", "-m", "path", dbRepoSubdir + "/knowledge.db"}} {
+			dir, dbPath, runGit := initTestDBRepo(t, encryptedDBBytes())
+			runGit("commit", "-m", "encrypted")
+			require.NoError(t, os.WriteFile(dbPath, plaintextDBBytes(), 0o644))
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			assert.Error(t, err, "git %v must be refused: %s", args, out)
+			assert.Contains(t, string(out), "the staged copy is plaintext SQLite")
+		}
+	})
+
+	t.Run("deleting a database commits", func(t *testing.T) {
+		dir, _, runGit := initTestDBRepo(t, encryptedDBBytes())
+		runGit("commit", "-m", "encrypted")
+		runGit("rm", "-q", dbRepoSubdir+"/knowledge.db")
+		out, err := tryCommit(t, dir, "delete")
+		assert.NoError(t, err, "%s", out)
 	})
 }
 
