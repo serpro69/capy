@@ -914,7 +914,7 @@ changes are required; existing FTS5 build, test and distribution conventions app
 
 ## Executor
 
-The `PolyglotExecutor` runs code in sandboxed subprocesses supporting 11 languages: JavaScript, TypeScript, Python, Shell, Ruby, Go, Rust, PHP, Perl, R, Elixir.
+The `PolyglotExecutor` runs code in supervised subprocesses (not an OS sandbox) supporting 11 languages: JavaScript, TypeScript, Python, Shell, Ruby, Go, Rust, PHP, Perl, R, Elixir.
 
 Every runtime defaults to the executor's selected project as its process cwd.
 `ExecRequest.Cwd` supplies a request-local override. `executor.ResolveCwd` anchors
@@ -941,7 +941,18 @@ mutate the parent process cwd or environment.
 [ADR-033](adr/033-execution-cwd-and-project-identity.md) records the execution
 directory/project-identity split and its module-discovery compatibility cost.
 
-### Sandbox Protections
+### Execution Protections
+
+Captured execution is not an OS sandbox, and a host agent's sandbox does not
+apply to it. Codex starts local stdio MCP servers outside its sandbox (its
+`LocalStdioServerLauncher` spawns them directly), so programs run through
+`capy_execute`, `capy_execute_file` and `capy_batch_execute` are not confined by
+`sandbox_mode`; Codex's guard is its per-call approval, which the execute
+tools' destructive/open-world annotations request unless the operator
+pre-approves them. The Codex routine gate redirects recognized routines to this
+path. Codex offers an opt-in alternative, the experimental `codex/sandbox-state`
+capability with `codex sandbox --sandbox-state-json`; capy does not implement it
+yet ([follow-up](feat/wip/codex-sandbox-state/design.md)).
 
 - **Process supervision** — Linux owns and retires descendants; Darwin owns a
   new session per phase and completes a bounded process-group observation policy.

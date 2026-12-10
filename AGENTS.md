@@ -4,7 +4,7 @@ This file provides guidance to AI agents like claude-code, codex, and others, wh
 
 ## Project
 
-`capy` is an MCP server and Claude Code plugin written in Go. It solves context window flooding by keeping raw tool outputs in sandboxed subprocesses and indexing them into SQLite FTS5 with BM25 ranking. It also provides persistent, queryable knowledge across sessions via an encrypted SQLite database.
+`capy` is an MCP server and Claude Code plugin written in Go. It solves context window flooding by keeping raw tool outputs in captured subprocesses (not an OS sandbox) and indexing them into SQLite FTS5 with BM25 ranking. It also provides persistent, queryable knowledge across sessions via an encrypted SQLite database.
 
 Originally a Go port of [context-mode](https://github.com/mksglu/context-mode) (TypeScript), capy has evolved independently with its own feature set: mandatory encryption at rest, three source kinds with distinct lifecycle policies, session transcript indexing, multi-platform hook routing, and a tiered retention system.
 
