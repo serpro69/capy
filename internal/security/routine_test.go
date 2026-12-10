@@ -56,6 +56,18 @@ func TestRoutineCatalogue(t *testing.T) {
 		{"unknown env option", "env -S 'go test'", 0},
 		{"dynamic shell source", `bash -c "$script"`, 0},
 		{"probe plus actual command", "go --help; make test", 1},
+		{"reserved words", "if go test ./...; then make build; else cargo check; fi", 3},
+		{"loops", "for p in a b; do go test ./$p; done; while pytest; do :; done", 2},
+		{"group and negation", "{ ! go test ./...; }", 1},
+		{"function body", "check() { make test; }; check", 1},
+		{"case clause", "case $1 in unit) go test ./...;; all) make test;; esac", 2},
+		{"prefix commands", "time go test ./... && nohup make test && timeout 60 cargo test && sudo -u ci npm ci", 4},
+		{"xargs and find", `ls | xargs -n 1 go test; find . -name go.mod -execdir go build ./... \;`, 2},
+		{"eval", "eval 'go test ./...'", 1},
+		{"pathed executable", "/usr/local/go/bin/go test ./...", 1},
+		{"prefix command arguments", "timeout make; sudo -u make true; nice -n go test; echo then go test", 0},
+		{"quoted reserved word", "'then' go test; \\if go test", 0},
+		{"loop and case words", "for make in a; do :; done; case make in go) :;; esac", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -90,6 +102,14 @@ func TestRoutineExceptionsAndSecurity(t *testing.T) {
 		{"python embedded", `capy execute --language python --code 'import os; os.system("blocked arg")'`, nil, 0, "deny", "Bash(blocked:*)"},
 		{"python nested capture argv", `capy execute --language python --code 'subprocess.run(["capy", "execute", "--code", "blocked arg"])'`, nil, 0, "deny", "Bash(blocked:*)"},
 		{"python argv data", `capy execute --language python --code 'subprocess.run(["echo", "hello; blocked arg"])'`, nil, 0, "ask", ""},
+		{"deny behind reserved word", "if true; then blocked that; fi", nil, 0, "deny", "Bash(blocked:*)"},
+		{"deny behind prefix command", "timeout 5 sudo blocked that", nil, 0, "deny", "Bash(blocked:*)"},
+		{"ask behind reserved word", "for f in a; do confirm this; done", nil, 0, "ask", "Bash(confirm:*)"},
+		{"ask behind prefix command", "nohup confirm this", nil, 0, "ask", "Bash(confirm:*)"},
+		{"capture behind reserved word", `if true; then capy execute --code 'blocked that'; fi`, nil, 0, "deny", "Bash(blocked:*)"},
+		{"capture behind prefix command", `time capy execute --code 'confirm this'`, nil, 0, "ask", "Bash(confirm:*)"},
+		{"exception behind reserved word", "if make test; then cargo test; fi", []string{"Bash(make:*)"}, 1, "ask", ""},
+		{"exception behind prefix command", "timeout 60 make test; nohup cargo test", []string{"Bash(make:*)"}, 1, "ask", ""},
 		{"capture outer expansion", `capy execute --code 'echo ok' --intent "$(go test ./...)"`, nil, 0, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,6 +207,10 @@ func TestCaptureCodeFileInspection(t *testing.T) {
 		`bash -lc 'capy execute --code-file program.sh'`,
 		`cd /other; capy execute --code-file program.sh`,
 		`capy execute --cwd /other --code 'capy execute --code-file program.sh'`,
+		`! capy execute --code-file program.sh`,
+		`time capy execute --code-file program.sh`,
+		`sudo -u other capy execute --code-file program.sh`,
+		`find . -execdir capy execute --code-file program.sh \;`,
 	} {
 		t.Run(command, func(t *testing.T) {
 			got, err := InspectRoutineCommand(command, RoutineOptions{ReadCodeFile: func(CaptureInvocation) (string, error) {
@@ -206,6 +230,8 @@ func TestRoutineScannerLimits(t *testing.T) {
 		{"words", "echo " + strings.Repeat("x ", MaxShellElements)},
 		{"frames", strings.Repeat("( ", MaxShellFrames+1) + ":" + strings.Repeat(")", MaxShellFrames+1)},
 		{"wrapper frames", strings.Repeat("command ", MaxShellFrames+1) + "go test"},
+		{"reserved word frames", strings.Repeat("! ", MaxShellFrames+1) + "go test"},
+		{"prefix command frames", strings.Repeat("nohup ", MaxShellFrames+1) + "go test"},
 		{"unterminated quote", "echo '"},
 		{"scanner visits", strings.Repeat("echo $(", 16) + strings.Repeat("x", 4096) + strings.Repeat(")", 16)},
 	} {
@@ -224,7 +250,7 @@ func TestRoutineScannerLimits(t *testing.T) {
 }
 
 func FuzzRoutineInspection(f *testing.F) {
-	for _, code := range []string{"go test", `capy execute --code 'make test'`, "cat <<EOF\n$(go test)\nEOF", `echo "${x:-$(pytest)}"`, "2>file make test"} {
+	for _, code := range []string{"go test", `capy execute --code 'make test'`, "cat <<EOF\n$(go test)\nEOF", `echo "${x:-$(pytest)}"`, "2>file make test", "if true; then go test; fi", "case x in x) sudo make;; esac", `find . -exec go test {} \;`} {
 		f.Add(code)
 	}
 	f.Fuzz(func(t *testing.T, code string) {

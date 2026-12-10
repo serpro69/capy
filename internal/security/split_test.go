@@ -68,6 +68,26 @@ func TestSplitChainedCommands(t *testing.T) {
 			`echo "test \" && inner" && real`,
 			[]string{`echo "test \" && inner"`, "real"},
 		},
+		{
+			"case clauses",
+			"case $1 in a) one;; b|c) two; three;; *) four; esac; five",
+			[]string{"case $1 in a", "one", "b", "c", "two", "three", "*", "four", "esac", "five"},
+		},
+		{
+			"case inside substitution",
+			"echo $(case x in x) inner;; esac) | cat",
+			[]string{"case x in x", "inner", "esac", "echo $(case x in x) inner;; esac)", "cat"},
+		},
+		{
+			"closed case before group end",
+			"(case x in x) inner;; esac; after) && outer",
+			[]string{"case x in x", "inner", "esac", "after", "outer"},
+		},
+		{
+			"case as an argument",
+			"(echo case) && outer",
+			[]string{"echo case", "outer"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

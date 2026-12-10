@@ -12,6 +12,7 @@ type shellWord struct {
 	literal    bool
 	assignment bool
 	start      int
+	end        int
 }
 
 // literalShellWords consumes one element already checked by shellScanner. Reuse
@@ -123,7 +124,7 @@ func literalShellWords(element string) ([]shellWord, error) {
 		if quote != 0 {
 			return nil, fmt.Errorf("unterminated shell quote")
 		}
-		word.value = value.String()
+		word.value, word.end = value.String(), i
 		word.assignment = shellAssignment(element[word.start:i])
 		if !redirect {
 			if len(words) == MaxShellElements {

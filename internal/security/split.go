@@ -26,7 +26,8 @@ func (e *ShellScanLimitError) Error() string {
 }
 
 // SplitChainedCommands returns executable elements, including substitutions.
-// Quoted literals and heredoc data are not commands. This is a bounded static
+// Quoted literals and heredoc data are not commands. Elements keep any leading
+// reserved word, and case patterns are elements too. This is a bounded static
 // scanner, not a shell interpreter; it does not resolve aliases or dynamic code.
 // On failure it returns no partial list.
 func SplitChainedCommands(command string) ([]string, error) {
@@ -94,6 +95,13 @@ func (s *shellScanner) commands(start, end int, stop byte, depth int) (int, erro
 	segment := start
 	atWordStart := true
 	var pending []shellHeredoc
+	// Open case statements in this context. Their patterns end with a ')' that
+	// closes no group, so it must not be taken for this context's delimiter.
+	cases := 0
+	flush := func(end int) error {
+		cases = max(cases+caseDelta(s.text[segment:end]), 0)
+		return s.emit(segment, end)
+	}
 	for i := start; i < end; {
 		if err := s.visit(1); err != nil {
 			return i, err
@@ -101,8 +109,20 @@ func (s *shellScanner) commands(start, end int, stop byte, depth int) (int, erro
 		ch := s.text[i]
 		wasWordStart := atWordStart
 		atWordStart = ch == ' ' || ch == '\t'
-		if stop != 0 && ch == stop {
-			return i + 1, s.emit(segment, i)
+		if ch == ')' {
+			inCase := cases+caseDelta(s.text[segment:i]) > 0
+			err := flush(i)
+			if stop == ')' && !inCase {
+				return i + 1, err
+			}
+			if err != nil {
+				return i, err
+			}
+			// The clause's commands follow the pattern list. Patterns are emitted
+			// as elements too: this scanner does not tell them from commands.
+			i++
+			segment, atWordStart = i, true
+			continue
 		}
 		if ch == '\\' {
 			if i+1 < end && s.text[i+1] == '\n' {
@@ -133,7 +153,7 @@ func (s *shellScanner) commands(start, end int, stop byte, depth int) (int, erro
 		}
 		// Comments start at a token boundary, not inside a word.
 		if ch == '#' && wasWordStart {
-			if err := s.emit(segment, i); err != nil {
+			if err := flush(i); err != nil {
 				return i, err
 			}
 			for i < end && s.text[i] != '\n' && s.text[i] != '\r' {
@@ -183,7 +203,7 @@ func (s *shellScanner) commands(start, end int, stop byte, depth int) (int, erro
 				i = next
 				continue
 			}
-			if err := s.emit(segment, i); err != nil {
+			if err := flush(i); err != nil {
 				return i, err
 			}
 			var next int
@@ -200,7 +220,7 @@ func (s *shellScanner) commands(start, end int, stop byte, depth int) (int, erro
 			continue
 		}
 		if strings.ContainsRune(";|&\n\r", rune(ch)) {
-			if err := s.emit(segment, i); err != nil {
+			if err := flush(i); err != nil {
 				return i, err
 			}
 			i++
@@ -227,6 +247,40 @@ func (s *shellScanner) commands(start, end int, stop byte, depth int) (int, erro
 		return end, fmt.Errorf("unterminated shell substitution or group")
 	}
 	return end, s.emit(segment, end)
+}
+
+// shellReservedPrefix reports the unquoted reserved words and group opener
+// that are followed, within one element, by the command they guard. Loop and
+// case headers name no command, and closing words stand alone.
+func shellReservedPrefix(word string) bool {
+	switch word {
+	case "if", "then", "elif", "else", "while", "until", "do", "!", "{":
+		return true
+	}
+	return false
+}
+
+// caseDelta reports whether an element opens (+1) or closes (-1) a case
+// statement. Only an unquoted word in command position is reserved.
+func caseDelta(element string) int {
+	for i := 0; ; {
+		for i < len(element) && strings.ContainsRune(" \t\r\n", rune(element[i])) {
+			i++
+		}
+		start := i
+		for i < len(element) && !strings.ContainsRune(" \t\r\n", rune(element[i])) {
+			i++
+		}
+		switch word := element[start:i]; {
+		case shellReservedPrefix(word):
+		case word == "case":
+			return 1
+		case word == "esac":
+			return -1
+		default:
+			return 0
+		}
+	}
 }
 
 // A compound array assignment contains literal words, with executable

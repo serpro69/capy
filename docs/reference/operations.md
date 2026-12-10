@@ -54,7 +54,7 @@ Capy reads Claude-format `permissions` from local, project, then user settings, 
 }
 ```
 
-Bash patterns use `*` for arbitrary text. Colon syntax, such as `git:*`, matches the command with or without arguments. Executable elements of chains, substitutions, and unquoted heredocs are checked individually; denies win. MCP command checks enforce denies; hook ask behavior depends on the platform. In Codex, a matched ask blocks with its rule/source because the hook cannot request approval.
+Bash patterns use `*` for arbitrary text. Colon syntax, such as `git:*`, matches the command with or without arguments. Executable elements of chains, substitutions, and unquoted heredocs are checked individually; denies win. A rule also matches its command behind shell control flow and groups (`then`, `do`, `{`, `!`, case clauses, function bodies), behind commands that run their operands (`env`, `command`, `exec`, `time`, `timeout`, `nice`, `nohup`, `setsid`, `stdbuf`, `sudo`, `doas`, `busybox`, `xargs`, `find -exec`, literal `sh -c` and `eval`), and when the executable is quoted or given by path (`/bin/rm` matches `rm`). Case patterns are checked like commands, so a pattern spelled like a denied command is denied. MCP command checks enforce denies; hook ask behavior depends on the platform. In Codex, a matched ask blocks with its rule/source because the hook cannot request approval.
 
 | Read pattern | Anchor |
 | --- | --- |

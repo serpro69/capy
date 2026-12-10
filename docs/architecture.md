@@ -978,7 +978,33 @@ One bounded scanner checks executable elements separated by newlines, `;`, pipes
 `&&`, `||`, and background `&`, including nested `$()` and backtick substitutions.
 Quoted literals and quoted heredoc bodies remain data; unquoted heredocs and
 arithmetic expressions are inspected for executable substitutions. Descriptor
-redirection such as `2>&1` does not split a command.
+redirection such as `2>&1` does not split a command. A `)` that closes no group
+ends a case pattern list and splits too; the scanner counts open `case`
+statements per context so that such a `)` does not end an enclosing `$()` or
+subshell. Pattern lists are emitted as elements like commands.
+
+Captured programs and Codex Bash requests (`routineInspector`) then derive
+further policy candidates from each element, so that a rule matches its command
+wherever the element runs it:
+
+- behind the reserved words `if`, `then`, `elif`, `else`, `while`, `until`, `do`,
+  `!`, the group opener `{` and `function NAME`, in their unquoted spelling;
+- behind assignments, `env`, `command`, `mise exec --`, and the prefix commands
+  `busybox`, `doas`, `exec`, `gtimeout`, `nice`, `nohup`, `setsid`, `stdbuf`,
+  `sudo`, `time`, `timeout` and `xargs`, whose options are skipped using a table of
+  the ones that take a value;
+- in each `find -exec`, `-execdir`, `-ok` and `-okdir` command, and in literal
+  `sh -c` and `eval` source, which is scanned as a nested program;
+- under the bare name of a quoted, escaped or path-qualified executable, with its
+  arguments both as written and decoded.
+
+The original element always remains a candidate, so these additions can only add
+deny and ask matches. Routine recognition uses the same command position. Known
+limits: a prefix command outside the table, a dynamic word in its option
+position, partly dynamic `sh -c`/`eval` source, aliases, and commands run on
+another host or in a container are not followed. The Claude Bash hook
+(`EvaluateCommand`) matches whole elements only; it relies on Claude Code's own
+permission checks for native Bash.
 
 Deny matches on any element win across settings. In the full hook evaluator, a
 policy's explicit ask wins over its allows, and an allow must cover every element;

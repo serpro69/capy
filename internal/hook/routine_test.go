@@ -29,7 +29,7 @@ func TestRoutineCaptureRoutes(t *testing.T) {
 	require.NoError(t, os.Mkdir(work, 0700))
 	work, err := filepath.EvalSymlinks(work)
 	require.NoError(t, err)
-	for _, command := range []string{"npm test", "npm test -- --filter api", "make test > output", "env npm test", "npm test && make build", "npm test\n", "npm run test:special"} {
+	for _, command := range []string{"npm test", "npm test -- --filter api", "make test > output", "env npm test", "npm test && make build", "npm test\n", "npm run test:special", "if true; then npm test; fi", "timeout 60 npm test"} {
 		out := codexObservationHook(t, project, "pretooluse", "Bash", map[string]any{"command": command}, map[string]any{"cwd": work})
 		require.Equal(t, "deny", out["permissionDecision"])
 		require.NotContains(t, out, "updatedInput")
@@ -145,6 +145,10 @@ func TestRoutineExceptionsNeverBypassSecurity(t *testing.T) {
 		{name: "exception cannot cover sibling", command: "make test; cargo test", routing: `native_allow=['Bash(make:*)']`, routine: true},
 		{name: "all excepted", command: "make test; cargo test", routing: `native_allow=['Bash(make:*)','Bash(cargo:*)']`},
 		{name: "deny with disabled gate", command: "blocked PRIVATE; make test", routing: "enabled=false", pattern: "Bash(blocked:*)"},
+		{name: "deny behind reserved word", command: "for f in a; do blocked PRIVATE; done", routing: "enabled=false", pattern: "Bash(blocked:*)"},
+		{name: "deny behind prefix command", command: "nohup blocked PRIVATE", routing: "enabled=false", pattern: "Bash(blocked:*)"},
+		{name: "routine behind reserved word", command: "if true; then make test; fi", routing: `native_allow=['Bash(cargo:*)']`, routine: true},
+		{name: "exception behind prefix command", command: "timeout 60 make test", routing: `native_allow=['Bash(make:*)']`},
 		{name: "ask with blanket exception", command: "confirm PRIVATE; make test", routing: `native_allow=['Bash(*)']`, pattern: "Bash(confirm:*)"},
 		{name: "capture deny after ask", command: `confirm PRIVATE; capy execute --code 'blocked PRIVATE'; make test`, pattern: "Bash(blocked:*)"},
 		{name: "captured ask", command: `capy execute --code 'confirm PRIVATE'`, pattern: "Bash(confirm:*)"},
