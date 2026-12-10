@@ -82,12 +82,11 @@ func TestDBSizeSubcommand_KeyFileOwnership(t *testing.T) {
 			} else {
 				writeCLIKeyFixture(t, keyPath, projectFileTestKey+"\n")
 			}
-			cfgText := fmt.Sprintf("[store]\npath = %q\nkey_file = %q\n", storePath, keyFile)
+			settings := [][2]string{{"path", storePath}, {"key_file", keyFile}}
 			if mode == "global_relative_key" {
-				writeCLIKeyFixture(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "capy", "config.toml"), "[store]\nkey_file = '.capy/db.key'\n")
-				cfgText = fmt.Sprintf("[store]\npath = %q\n", storePath)
+				settings = [][2]string{{"path", storePath}, {"global key_file", ".capy/db.key"}}
 			}
-			writeCLIKeyFixture(t, filepath.Join(project, ".capy.toml"), cfgText)
+			writeStoreSettings(t, project, settings)
 			dbPath := filepath.Join(owner, storePath)
 			if filepath.IsAbs(storePath) {
 				dbPath = storePath
@@ -244,7 +243,7 @@ func TestDBSizeSubcommand_DotenvOwnership(t *testing.T) {
 					writeCLIKeyFixture(t, filepath.Join(other, ".env"), "CAPY_DB_KEY="+cliTestKey)
 				}
 			}
-			writeCLIKeyFixture(t, filepath.Join(project, ".capy.toml"), fmt.Sprintf("[store]\npath = %q\n", storePath))
+			writeStoreSettings(t, project, [][2]string{{"path", storePath}})
 			writeCLIKeyFixture(t, filepath.Join(credentialOwner, ".env"), "# literal compatibility\r\nexport\tCAPY_DB_KEY = \""+projectFileTestKey+"\" # selected\r\nCAPY_VAULT_KEY=synthetic-unused-vault\r\n")
 			dbPath := filepath.Join(owner, storePath)
 			if filepath.IsAbs(storePath) {
@@ -349,4 +348,26 @@ func TestDBSizeSubcommand_DotenvNoExecutionOrCreation(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	assert.Contains(t, stdout, "project-B-marker")
 	assert.NoFileExists(t, sentinel)
+}
+
+// writeStoreSettings writes [store] settings to the project's .capy.toml, except
+// locations outside the project, which project files may not select: those, and
+// names prefixed with "global ", go to the global config.
+func writeStoreSettings(t *testing.T, project string, settings [][2]string) {
+	t.Helper()
+	var local, global []string
+	for _, setting := range settings {
+		name, value := setting[0], setting[1]
+		if bare, ok := strings.CutPrefix(name, "global "); ok {
+			global = append(global, fmt.Sprintf("%s = %q", bare, value))
+		} else if value == "" || filepath.IsLocal(value) {
+			local = append(local, fmt.Sprintf("%s = %q", name, value))
+		} else {
+			global = append(global, fmt.Sprintf("%s = %q", name, value))
+		}
+	}
+	writeCLIKeyFixture(t, filepath.Join(project, ".capy.toml"), "[store]\n"+strings.Join(local, "\n")+"\n")
+	if len(global) > 0 {
+		writeCLIKeyFixture(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "capy", "config.toml"), "[store]\n"+strings.Join(global, "\n")+"\n")
+	}
 }

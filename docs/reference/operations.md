@@ -8,8 +8,8 @@ Files merge from global `~/.config/capy/config.toml` (or `XDG_CONFIG_HOME`) thro
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `store.path` | XDG per-project database | A relative override shares the main worktree's database. |
-| `store.key_file` | Unset | Literal private passphrase file; an explicit empty string clears an inherited setting. |
+| `store.path` | XDG per-project database | A relative override shares the main worktree's database. Project files accept only a relative path inside the project; absolute or outside paths belong in the global file. |
+| `store.key_file` | Unset | Literal private passphrase file; an explicit empty string clears an inherited setting. Same location rule as `store.path`. |
 | `store.title_weight` | `2.0` | BM25 title-column weight. |
 | `store.max_source_bytes` | `2097152` | Source admission limit; not a database-size ceiling. |
 | `store.cleanup.cold_threshold_days` | `30` | Durable retention scoring. |

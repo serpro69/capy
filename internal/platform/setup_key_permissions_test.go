@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,5 +73,49 @@ func TestSetupKeyFilePermissions(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestSetupKeyFileRepairStaysInsideProject pins that a project-set key_file
+// cannot make setup chmod a file elsewhere through a committed symlink, while a
+// link to a key inside the project is still repaired.
+func TestSetupKeyFileRepairStaysInsideProject(t *testing.T) {
+	for _, platform := range []string{"claude-code", "codex"} {
+		for _, inside := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/inside=%t", platform, inside), func(t *testing.T) {
+				dir := t.TempDir()
+				t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+				t.Setenv("CAPY_DB_KEY", "")
+				target := filepath.Join(t.TempDir(), "tool")
+				if inside {
+					target = filepath.Join(dir, "secrets", "db.key")
+				}
+				require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+				require.NoError(t, os.WriteFile(target, []byte("#!/bin/sh\necho synthetic\n"), 0o600))
+				require.NoError(t, os.Chmod(target, 0o755))
+				require.NoError(t, os.Mkdir(filepath.Join(dir, ".capy"), 0o755))
+				require.NoError(t, os.Symlink(target, filepath.Join(dir, ".capy", "db.key")))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".capy.toml"), []byte("[store]\nkey_file = '.capy/db.key'\n"), 0o600))
+
+				var err error
+				if platform == "claude-code" {
+					err = SetupClaudeCode("/synthetic/capy", dir, SettingsProject)
+				} else {
+					err = setupCodex(dir)
+				}
+				info, statErr := os.Stat(target)
+				require.NoError(t, statErr)
+				if inside {
+					require.NoError(t, err)
+					assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+					return
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "outside the project, so setup does not change it")
+				assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "the outside file keeps its mode")
+				assert.NoDirExists(t, filepath.Join(dir, ".claude"))
+				assert.NoDirExists(t, filepath.Join(dir, ".codex"))
+			})
+		}
 	}
 }

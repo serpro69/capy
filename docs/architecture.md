@@ -647,9 +647,11 @@ selected project + merged config
 
 For relative `store.path`, a linked worktree's database owner is the main checkout, so its own dotenv is ignored. Absolute/XDG modes retain the selected worktree as owner and try its dotenv before a distinct main-checkout fallback. Configuration remains that of the selected project; database symlinks do not redefine ownership. Relative `store.key_file` paths, including globally configured ones, are anchored to the owner without `~` or variable expansion. Omission inherits a lower config layer; explicit `key_file = ""` clears it.
 
+Project files are repository content, so `Load` confines what they may select (`internal/config/store_location.go`). A `store.path` or `store.key_file` from `.capy/config.toml` or `.capy.toml` must be lexically local (`filepath.IsLocal`: relative, no `..` escape), checked per layer even when a higher layer overrides it. After merging, the deepest existing directory above the effective project-set path must resolve inside the resolved owner, so a committed directory symlink cannot redirect it. Missing directories below it are created by capy as plain directories. The final component may be a symlink (the database-repository layout); recovery renames such a link rather than its target. Only the global file may name absolute or outside locations. Without this, a cloned repository with `path = "../../.ssh/config"` made the first store use rename that small file aside as a corrupt database.
+
 Key files must resolve to regular files and contain at most 4,096 raw bytes, including any terminal LF/CRLF. One final line ending is removed; other bytes are literal. Empty values, NULs, and remaining line endings fail. Optional dotenv files share regular-file admission with a 1 MiB bound. Missing dotenv or admitted content without an exact knowledge-key declaration permits fallback; access errors and invalid declarations do not. A valid explicit key file bypasses dotenv parsing.
 
-Explicit key-file targets must have Unix mode `0400` or `0600` without special bits, checked before open and on the descriptor before reading. Project setup uses the same database-owner path resolution to repair existing unsafe targets to `0600`, preserving `0400` and credential contents. Missing targets are skipped; other inspection/repair failures stop setup before platform artifacts are generated. Dotenv and the separate DB-repository setup mode retain their existing behavior. See the permission amendment in [ADR-032](adr/032-project-db-key-resolution.md).
+Explicit key-file targets must have Unix mode `0400` or `0600` without special bits, checked before open and on the descriptor before reading. Project setup uses the same database-owner path resolution to repair existing unsafe targets to `0600`, preserving `0400` and credential contents. For a project-set key file it repairs only a target that resolves inside the owner; a target elsewhere (reachable through a committed symlink) fails setup unchanged. A globally configured key file is repaired wherever it resolves. Missing targets are skipped; other inspection/repair failures stop setup before platform artifacts are generated. Dotenv and the separate DB-repository setup mode retain their existing behavior. See the permission amendment in [ADR-032](adr/032-project-db-key-resolution.md).
 
 **Whole-file dotenv compatibility break:** once a `CAPY_DB_KEY` declaration candidate exists, `dotenv.go` validates the entire file as blank lines, comments, and single-line assignments. Unsupported syntax before or after the declaration, duplicates, and empty values fail even under a correct inherited key. It executes no shell code and discards other variables. The [README format and migration guide](../README.md#project-credentials) explains literal quoting and moving an application dotenv credential to `store.key_file`.
 
@@ -1950,8 +1952,9 @@ Three-level precedence (lowest to highest):
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md#configuration-reference) for the full config reference, including `store.key_file`. Knowledge commands reject invalid configuration instead of falling back to a default target; independent doctor checks still run.
 
-**DB path resolution** (`config.ResolveDBPath`): an absolute `store.path` is used
-verbatim; a relative `store.path` is resolved against the project directory; an
+**DB path resolution** (`config.ResolveDBPath`): an absolute `store.path` (global
+config only) is used verbatim; a relative `store.path` is resolved against the
+project directory, and when set by a project file must stay inside it; an
 empty `store.path` falls back to the XDG default
 `~/.local/share/capy/<project-hash>/knowledge.db`. For a relative (project-scoped)
 `store.path`, a session running inside a linked **git worktree** resolves the DB

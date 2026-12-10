@@ -168,6 +168,9 @@ func (s *ContentStore) getDB() (*sql.DB, error) {
 		// (knowledge.db kept in a separate DB repo and linked into .capy/) it renames
 		// the link, not the target — stranding the real file. capy encrypt resolves
 		// symlinks before its swap; this path does not yet. Pre-existing, out of scope.
+		// Fixing it must not rename the target: a project file may name a symlink
+		// to any path as the final component (config.checkProjectStoreLocations
+		// confines only its parent directories), so the target is not capy's.
 		sqliteutil.BackupCorruptDB(s.dbPath)
 		db, err = s.openDB()
 		if err != nil {

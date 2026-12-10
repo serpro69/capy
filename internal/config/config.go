@@ -48,6 +48,12 @@ type StoreConfig struct {
 	MaxSourceBytes int           `toml:"max_source_bytes"` // hard cap on total content per source (default 2 MB)
 	Cleanup        CleanupConfig `toml:"cleanup"`
 	Cache          CacheConfig   `toml:"cache"`
+
+	// pathFromProject and keyFileFromProject record that the effective
+	// nonempty Path or KeyFile came from a project file, which must stay inside
+	// the database owner (see checkProjectStoreLocations).
+	pathFromProject    bool
+	keyFileFromProject bool
 }
 
 // CacheConfig controls fetch TTL caching.
