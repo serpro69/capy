@@ -107,7 +107,7 @@ git -C ~/capy-db push
 
 Configure its private remote before pushing. On another machine, clone that repository, recreate the symlink, and provide the same database passphrase. Existing project configuration alone does not recreate an ignored link.
 
-The DB-repository pre-commit guard is a shell script requiring neither capy nor a key. It rejects a staged database with an unencrypted SQLite header, a nonempty WAL, or any SHM file. A zero-byte WAL is tolerated. The hook does not encrypt or checkpoint: repair from the owning project, then stage again.
+The DB-repository pre-commit guard is a shell script requiring neither capy nor a key. It reads the staged copy of every added, copied, modified, renamed or type-changed file and rejects one that starts with the unencrypted SQLite header, whatever its name; encrypting the working file without staging it again does not pass. It also rejects a staged `*.bak` (`capy encrypt` leaves the replaced database there, unencrypted or under the old key), a path git has to quote, and a database whose working copy has a nonempty WAL or any SHM file. A zero-byte WAL is tolerated. Setup also adds `*.bak` to the repository's `.gitignore`. The hook does not encrypt or checkpoint: repair from the owning project, then stage again. Re-run `capy setup --db-repo` to install the current guard in an existing database repository.
 
 `capy checkpoint` resolves database symlinks and verifies sidecars beside the real file. It fails if a nonempty WAL or any SHM remains, or inspection fails. Even an idle connection can keep SHM present. From elsewhere, use `capy checkpoint --project-dir <project>`.
 

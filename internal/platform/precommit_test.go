@@ -214,7 +214,10 @@ func TestPreCommitHookBlockDBRepo_Content(t *testing.T) {
 	assert.Contains(t, block, preCommitMarkerEnd)
 
 	// Guard checks: plaintext, pending WAL (non-empty), open connection (shm).
-	assert.Contains(t, block, `grep '\.db$'`)
+	assert.Contains(t, block, "--diff-filter=ACMRT")
+	assert.Contains(t, block, `git cat-file blob ":$f"`, "inspect the staged blob, not the working file")
+	assert.NotContains(t, block, `head -c 15 "$f"`)
+	assert.Contains(t, block, "*.bak)")
 	assert.Contains(t, block, "SQLite format 3")
 	assert.Contains(t, block, `[ -s "$f-wal" ]`)
 	assert.Contains(t, block, `[ -e "$f-shm" ]`)

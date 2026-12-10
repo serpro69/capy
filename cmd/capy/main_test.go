@@ -398,7 +398,9 @@ func TestEncryptPlain_WALMode(t *testing.T) {
 	require.NoError(t, err)
 	db.Close()
 
-	require.NoError(t, encryptPlain(dbPath, passphrase))
+	bak, err := encryptPlain(dbPath, passphrase)
+	require.NoError(t, err)
+	assert.Equal(t, dbPath+".bak", bak)
 
 	raw, err := os.ReadFile(dbPath)
 	require.NoError(t, err)
