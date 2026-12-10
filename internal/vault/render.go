@@ -15,7 +15,9 @@ import (
 // for faithful display, so unlike the scanner it does NOT sanitize secrets
 // (show reads the verbatim raw_jsonl of the user's own local archive), does not
 // bound tool-result length (the pager handles size), and surfaces tool calls as
-// indicator lines. A `--show-thinking` toggle and true inline subagent
+// indicator lines. It also returns control characters as archived: a caller
+// that writes the result to a terminal must escape them first
+// (terminal.EscapeText, as the CLI's renderShow does). A `--show-thinking` toggle and true inline subagent
 // interleaving are TUI concerns; the CLI renders each subagent as its own
 // appended section (see cmd/capy/vault.go).
 

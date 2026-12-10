@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/glamour"
+	"github.com/serpro69/capy/internal/terminal"
 	"github.com/serpro69/capy/internal/vault"
 )
 
@@ -25,7 +26,9 @@ func renderBody(role string, body string, st Styles, width int) []string {
 	if width <= 0 || (role != vault.RoleUser && role != vault.RoleAssistant) {
 		return wrapBody(body, st.Body, width)
 	}
-	out, err := glamourRender(body, width)
+	// Escape before rendering: glamour's own styling must survive, the body's
+	// control characters must not (see wrapBody).
+	out, err := glamourRender(terminal.EscapeText(body), width)
 	if err != nil {
 		return wrapBody(body, st.Body, width)
 	}

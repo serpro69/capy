@@ -235,7 +235,7 @@ func (m searchModel) resultRow(r vault.SearchResult, selected bool) string {
 	if r.SubagentID != "" {
 		role += "/sub"
 	}
-	meta := fmt.Sprintf("%s  %-12s  %s  %s", fmtDate(r.EndTime), truncate(role, 12),
+	meta := fmt.Sprintf("%s  %-12s  %s  %s", fmtDate(r.EndTime), truncate(oneLine(role), 12),
 		truncate(displaySearchProject(r), 24), truncate(oneLine(r.Title), 20))
 	line := meta + "  " + oneLine(r.Snippet)
 	line = truncate(line, max(1, m.width-1))

@@ -397,7 +397,7 @@ func (m viewerModel) setSessionMeta(sess vault.Session) viewerModel {
 }
 
 func (m viewerModel) header() string {
-	title := strings.TrimSpace(m.sess.EffectiveTitle())
+	title := oneLine(m.sess.EffectiveTitle())
 	if title == "" {
 		title = "(untitled)"
 	}
@@ -405,7 +405,7 @@ func (m viewerModel) header() string {
 		title = fmt.Sprintf("%s › subagent %s", title, shortID(id))
 	}
 	if m.target.kind == viewerTargetTool {
-		title = fmt.Sprintf("%s › %s", title, m.target.label)
+		title = fmt.Sprintf("%s › %s", title, oneLine(m.target.label))
 	}
 	// The location segment names the platform, and for a child session (a Codex
 	// sub-agent rollout with parent_uuid set) its parent — "Codex · child of

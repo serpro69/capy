@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/serpro69/capy/internal/terminal"
 	"github.com/spf13/cobra"
 )
 
@@ -59,7 +60,7 @@ func newDBSizeCmd() *cobra.Command {
 			fmt.Printf("  %-50s %-10s %8s %12s\n", "Label", "Kind", "Chunks", "Size")
 			fmt.Printf("  %-50s %-10s %8s %12s\n", "-----", "----", "------", "----")
 			for _, s := range breakdown.TopSources {
-				label := s.Label
+				label := terminal.EscapeField(s.Label)
 				if len(label) > 50 {
 					label = label[:47] + "..."
 				}

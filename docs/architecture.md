@@ -1643,6 +1643,31 @@ error). To add a new openable kind, touch `renderTranscript`'s marker branch +
 `transcriptMessages` is TUI-only and kept separate from `displayMessages` precisely so
 a viewer-only change cannot perturb the static `show` output.
 
+**Transcript text is untrusted on a terminal.** A transcript holds whatever the
+session read: tool output, fetched pages, file contents, and titles derived from
+them. lipgloss, the bubbles viewport and bubbletea's renderer all write escape
+sequences in a view's content to the terminal unchanged, and so does a plain
+`fmt.Print`. Two helpers in `internal/terminal` make control characters visible
+instead: `EscapeText` for multi-line bodies (keeps newline and tab, drops a
+carriage return that ends a line, writes ESC as `\x1b`) and `EscapeField` for
+single-line metadata. Neither removes anything, so colour codes in tool output
+show as text. They are applied where text becomes output, not in the model:
+
+- TUI: `wrapBody` (every body and diff row, and before glamour), `singleLine`
+  (marker labels and headings), `oneLine` (titles, snippets, status),
+  `shortID`, `displayPath` and the project helpers. The parsed messages keep the
+  archived text, which copy and find use; find and the raw view escape in their
+  own renderers (`findGlyph`, `rawDisplayText`).
+- CLI: `renderShow` escapes the complete rendered text for both `text` and
+  `markdown`; table cells and report lines go through `EscapeField`, mostly
+  inside `shortUUID`, `displayPath`, `oneLine` and the project helpers.
+  `show --format json` stays the verbatim export when stdout is a pipe or a
+  file, and is escaped when stdout is a terminal.
+- `vault.RenderText` / `RenderMarkdown` return control characters as archived;
+  a new caller that writes their result to a terminal must escape it.
+
+Restore skips a sidecar whose stored name contains a control character.
+
 **Viewer invariant — one rendered row is exactly one viewport line.**
 `renderTranscript` builds a `[]rows` slice joined with `"\n"`, and the bubbletea
 viewport splits that string back on `"\n"`. The entire scroll/anchor layer

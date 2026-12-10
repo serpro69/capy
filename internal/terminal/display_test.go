@@ -104,3 +104,35 @@ func TestBoundedText(t *testing.T) {
 		t.Errorf("newline or tab changed: %q", got)
 	}
 }
+
+func TestEscapeText(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"plain text is returned unchanged", "line one\n\tindented — ünïcode 界\n", "line one\n\tindented — ünïcode 界\n"},
+		{"OSC 52 clipboard write", "a\x1b]52;c;ZXZpbA==\x07b", `a\x1b]52;c;ZXZpbA==\ab`},
+		{"clear screen and cursor home", "\x1b[2J\x1b[H", `\x1b[2J\x1b[H`},
+		{"colour", "\x1b[31mFAIL\x1b[0m", `\x1b[31mFAIL\x1b[0m`},
+		{"8-bit CSI", "a\u009b2Jb", `a\u009b2Jb`},
+		{"backspace, delete and NUL", "a\bb\x7fc\x00d", `a\bb\x7fc\x00d`},
+		{"carriage return overwrites a line", "safe text\rEVIL", `safe text\rEVIL`},
+		{"CRLF line endings become LF", "one\r\ntwo\r\n", "one\ntwo\n"},
+		{"a trailing carriage return is dropped", "one\r", "one"},
+		{"invalid UTF-8", "a\xffb\x9bc", "a�b�c"},
+		{"format characters are kept", "👨‍💻 ‏שלום", "👨‍💻 ‏שלום"},
+		{"empty", "", ""},
+	} {
+		if got := EscapeText(tc.in); got != tc.want {
+			t.Errorf("%s: EscapeText(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+	// Whatever the input, nothing but newline and tab is left to act on a terminal.
+	for _, in := range []string{"\x1b]0;title\x07", "\x1bP+q\x1b\\", strings.Repeat("\x1b[5n", 64), "\x00\x01\x02\x03\x04\x05\x06\x0b\x0c\x0e\x0f\x7f\u0085"} {
+		for _, r := range EscapeText(in) {
+			if r != '\n' && r != '\t' && (r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0)) {
+				t.Errorf("EscapeText(%q) left control %U", in, r)
+			}
+		}
+	}
+	if got := EscapeText(EscapeText("a\x1bb")); got != `a\x1bb` {
+		t.Errorf("EscapeText is not idempotent: %q", got)
+	}
+}

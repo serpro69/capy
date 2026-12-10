@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/serpro69/capy/internal/store"
+	"github.com/serpro69/capy/internal/terminal"
 	"github.com/spf13/cobra"
 )
 
@@ -96,7 +97,7 @@ func newCleanupCmd() *cobra.Command {
 				} else {
 					fmt.Printf("capy: would remove %d evictable source(s):\n", len(pruned))
 					for _, s := range pruned {
-						fmt.Printf("  - %s (%s)\n", s.Label, formatCleanupDetail(s))
+						fmt.Printf("  - %s (%s)\n", terminal.EscapeField(s.Label), formatCleanupDetail(s))
 					}
 					fmt.Println("\nUse --force to actually remove these sources.")
 				}
@@ -106,7 +107,7 @@ func newCleanupCmd() *cobra.Command {
 				} else {
 					fmt.Printf("capy: removed %d evictable source(s)\n", len(pruned))
 					for _, s := range pruned {
-						fmt.Printf("  - %s (%s)\n", s.Label, formatCleanupDetail(s))
+						fmt.Printf("  - %s (%s)\n", terminal.EscapeField(s.Label), formatCleanupDetail(s))
 					}
 				}
 			}

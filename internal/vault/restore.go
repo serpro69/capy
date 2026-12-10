@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // OverwriteFunc decides whether an existing file at absPath may be overwritten.
@@ -190,10 +191,8 @@ func validatePathComponent(name string) error {
 	case strings.ContainsAny(name, `/\`):
 		return fmt.Errorf("contains a path separator")
 	}
-	for _, r := range name {
-		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("contains a control character")
-		}
+	if strings.ContainsFunc(name, unicode.IsControl) {
+		return fmt.Errorf("contains a control character")
 	}
 	return nil
 }
@@ -207,8 +206,8 @@ func fileExistsNoFollow(path string) bool {
 
 // validateSidecarRel enforces the restore path-safety rules on a stored
 // (slash-separated) relative path — a sidecar's relative_path, or the main
-// file's mainRel (RestoreSessionAt): it must not be absolute and must not
-// contain a ".." component. These rules apply to the raw path before it is
+// file's mainRel (RestoreSessionAt): it must not be absolute, must not contain
+// a ".." component, and must not contain control characters. These rules apply to the raw path before it is
 // joined under the root, so an absolute path or interior ".." cannot be masked
 // by the join (which would otherwise re-anchor or collapse it inside the root).
 func validateSidecarRel(rel string) error {
@@ -220,6 +219,11 @@ func validateSidecarRel(rel string) error {
 	}
 	if slices.Contains(strings.Split(filepath.ToSlash(rel), "/"), "..") {
 		return fmt.Errorf("path contains a .. component: %q", rel)
+	}
+	// A name with control characters would act on the terminal of anything
+	// that lists the directory; no agent writes such a file.
+	if strings.ContainsFunc(rel, unicode.IsControl) {
+		return fmt.Errorf("path contains a control character: %q", rel)
 	}
 	return nil
 }

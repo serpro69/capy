@@ -73,6 +73,8 @@ func TestRestoreSession_PathSafety(t *testing.T) {
 		{"absolute path", "/etc/passwd", false},
 		{"interior traversal", "subagents/../../escape", false},
 		{"leading dotdot", "../escape", false},
+		{"escape sequence in a name", "tool-results/t1\x1b[2J.json", false},
+		{"newline in a name", "subagents/agent-1\n.jsonl", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

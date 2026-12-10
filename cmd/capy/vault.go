@@ -227,7 +227,7 @@ func printImportResult(res vault.ImportResult, report *vault.DiscoveryReport, dr
 			if deletion.Removed {
 				n = 1
 			}
-			fmt.Printf("%s  archives removed %d, deletion pairs added %d, already present %d\n", deletion.UUID, n, deletion.Added, deletion.Known)
+			fmt.Printf("%s  archives removed %d, deletion pairs added %d, already present %d\n", terminal.EscapeField(deletion.UUID), n, deletion.Added, deletion.Known)
 			removed += n
 			added += deletion.Added
 			known += deletion.Known
@@ -247,23 +247,22 @@ func printImportResult(res vault.ImportResult, report *vault.DiscoveryReport, dr
 	fmt.Printf("%-12s  %-8s  %-28s  %8s  %-50s  %s\n", "UUID", "STATUS", "PROJECT", "SIZE", "TITLE", "REASON")
 	for _, s := range res.Sessions {
 		if s.Status == vault.StatusError && s.Err != nil {
-			fmt.Fprintf(os.Stderr, "  error %s: %v\n", terminal.EscapeField(shortUUID(s.UUID, s.Platform)), s.Err)
+			fmt.Fprintf(os.Stderr, "  error %s: %s\n", shortUUID(s.UUID, s.Platform), terminal.EscapeField(s.Err.Error()))
 		}
 		id := shortUUID(s.UUID, s.Platform)
 		if s.Reason == "deleted" || s.Reason == "session disappeared" {
-			id = s.UUID
+			id = terminal.EscapeField(s.UUID)
 		}
-		id = terminal.EscapeField(id) // a merge source chooses its own IDs
 		project := displayPath(s.ProjectPath)
 		if s.Project != "" {
-			project = s.Project
+			project = terminal.EscapeField(s.Project)
 			if s.CustomProject == nil {
-				project = displayPath(project)
+				project = displayPath(s.Project)
 			}
 		}
 		fmt.Printf("%-12s  %-8s  %-28s  %8s  %-50s  %s\n",
 			id, s.Status, truncate(project, 28),
-			formatSize(s.SizeBytes), truncate(s.Title, 50), s.Reason)
+			formatSize(s.SizeBytes), truncate(terminal.EscapeField(s.Title), 50), s.Reason)
 	}
 	fmt.Printf("\n%s\n", importCounts{
 		imported: res.Imported, updated: res.Updated, skipped: res.Skipped, excluded: res.Excluded, errs: res.Errors,
@@ -448,7 +447,7 @@ func printSessionTable(sessions []vault.Session) {
 		uuidColumnWidth, "UUID", platformColumnWidth, "PLATFORM", "DATE", "MSGS", "SIZE", "PROJECT", "TITLE")
 	for _, s := range sessions {
 		fmt.Printf("%-*s  %-*s  %-10s  %5d  %8s  %-28s  %s\n",
-			uuidColumnWidth, shortUUID(s.UUID, s.Platform), platformColumnWidth, s.Platform.OrClaude(),
+			uuidColumnWidth, shortUUID(s.UUID, s.Platform), platformColumnWidth, terminal.EscapeField(string(s.Platform.OrClaude())),
 			fmtDate(s.EndTime), s.MessageCount, formatSize(s.SizeBytes),
 			truncate(displaySessionProject(s), 28), truncate(sessionTitleCell(s), 60))
 	}
@@ -459,7 +458,7 @@ func printSessionTable(sessions []vault.Session) {
 // id is rendered with the child's platform: parent and child always share one
 // (a Codex child is spawned by a Codex parent).
 func sessionTitleCell(s vault.Session) string {
-	title := s.EffectiveTitle()
+	title := terminal.EscapeField(s.EffectiveTitle())
 	if s.ParentUUID == "" {
 		return title
 	}
@@ -546,8 +545,8 @@ func printSearchResults(results []vault.SearchResult) {
 		}
 		fmt.Printf("%-*s  %-*s  %-10s  %-10s  %-24s  %-20s  %s\n",
 			uuidColumnWidth, shortUUID(r.SessionUUID, r.Platform), searchPlatformColumnWidth, searchPlatformCell(r),
-			fmtDate(r.EndTime), truncate(role, 10),
-			truncate(displaySearchProject(r), 24), truncate(r.Title, 20), oneLine(r.Snippet))
+			fmtDate(r.EndTime), truncate(terminal.EscapeField(role), 10),
+			truncate(displaySearchProject(r), 24), truncate(terminal.EscapeField(r.Title), 20), oneLine(r.Snippet))
 	}
 }
 
@@ -560,7 +559,7 @@ const searchPlatformColumnWidth = platformColumnWidth + 1 + len(childMarker)
 // searchPlatformCell is a hit's platform, followed by childMarker when the hit's
 // session is a child of another session.
 func searchPlatformCell(r vault.SearchResult) string {
-	cell := r.Platform.OrClaude().String()
+	cell := terminal.EscapeField(r.Platform.OrClaude().String())
 	if r.ParentUUID != "" {
 		cell += " " + childMarker
 	}
@@ -595,6 +594,11 @@ func newVaultShowCmd(env *vaultEnv) *cobra.Command {
 			}
 
 			if format == "json" {
+				// The raw export is verbatim for a pipe or a file. A terminal
+				// gets the same bytes with control characters made visible.
+				if stdoutIsTerminal() {
+					return writeRaw([]byte(terminal.EscapeText(string(sess.RawJSONL))))
+				}
 				return writeRaw(sess.RawJSONL)
 			}
 
@@ -682,6 +686,11 @@ func briefLookupError(id string, err error) error {
 // subagent rendering as spec-conformant. children are the session's child
 // sessions (Codex sub-agent rollouts, metadata only); they are named in the
 // header, not rendered — each is its own archived session.
+//
+// The transcript holds whatever the session read: tool output, fetched pages,
+// file contents. The rendered text is therefore passed through
+// terminal.EscapeText as a whole, so an escape sequence in it is shown rather
+// than run by the terminal or the pager. `--format json` is the verbatim export.
 func renderShow(sess *vault.Session, files []vault.File, children []vault.Session, markdown bool) string {
 	render := vault.RenderText
 	if markdown {
@@ -700,15 +709,15 @@ func renderShow(sess *vault.Session, files []vault.File, children []vault.Sessio
 			continue
 		}
 		if markdown {
-			fmt.Fprintf(&sb, "\n---\n\n# Subagent %s\n\n", id)
+			fmt.Fprintf(&sb, "\n---\n\n# Subagent %s\n\n", terminal.EscapeField(id))
 		} else {
-			fmt.Fprintf(&sb, "\n\n=== Subagent %s ===\n\n", id)
+			fmt.Fprintf(&sb, "\n\n=== Subagent %s ===\n\n", terminal.EscapeField(id))
 		}
 		// Sidecars are a Claude Code concept: a subagent transcript is always
 		// Claude JSONL regardless of the platform column.
 		sb.WriteString(render(vault.PlatformClaudeCode, f.RawContent))
 	}
-	return sb.String()
+	return terminal.EscapeText(sb.String())
 }
 
 // writeShowHeader writes the session header: title, uuid, platform, project,
@@ -717,11 +726,13 @@ func renderShow(sess *vault.Session, files []vault.File, children []vault.Sessio
 // session's platform for their short form — a child always shares its parent's
 // platform.
 func writeShowHeader(sb *strings.Builder, sess *vault.Session, children []vault.Session, markdown bool) {
-	title := sess.EffectiveTitle()
+	// Header fields are one line each: a title can hold a newline.
+	title := terminal.EscapeField(sess.EffectiveTitle())
 	if title == "" {
 		title = "(untitled)"
 	}
 	platform := sess.Platform.OrClaude()
+	uuid, branch := terminal.EscapeField(sess.UUID), terminal.EscapeField(orDash(sess.GitBranch))
 	childIDs := make([]string, 0, len(children))
 	for _, c := range children {
 		childIDs = append(childIDs, shortUUID(c.UUID, platform))
@@ -729,12 +740,12 @@ func writeShowHeader(sb *strings.Builder, sess *vault.Session, children []vault.
 	if markdown {
 		fmt.Fprintf(sb, "# %s\n\n", title)
 		fmt.Fprintf(sb, "- **UUID:** %s\n- **Platform:** %s\n- **Project:** %s\n",
-			sess.UUID, platform, displaySessionProject(*sess))
+			uuid, terminal.EscapeField(string(platform)), displaySessionProject(*sess))
 		if sess.EffectiveProject() != sess.ProjectPath {
 			fmt.Fprintf(sb, "- **Original path:** %s\n", displayPath(sess.ProjectPath))
 		}
 		fmt.Fprintf(sb, "- **Branch:** %s\n- **Dates:** %s – %s\n",
-			orDash(sess.GitBranch), fmtDateTime(sess.StartTime), fmtDateTime(sess.EndTime))
+			branch, fmtDateTime(sess.StartTime), fmtDateTime(sess.EndTime))
 		if sess.ParentUUID != "" {
 			fmt.Fprintf(sb, "- **Parent:** %s\n", shortUUID(sess.ParentUUID, platform))
 		}
@@ -745,7 +756,7 @@ func writeShowHeader(sb *strings.Builder, sess *vault.Session, children []vault.
 	} else {
 		fmt.Fprintf(sb, "%s\n", title)
 		fmt.Fprintf(sb, "uuid: %s  platform: %s  project: %s  branch: %s\n",
-			sess.UUID, platform, displaySessionProject(*sess), orDash(sess.GitBranch))
+			uuid, terminal.EscapeField(string(platform)), displaySessionProject(*sess), branch)
 		if sess.EffectiveProject() != sess.ProjectPath {
 			fmt.Fprintf(sb, "original path: %s\n", displayPath(sess.ProjectPath))
 		}
@@ -822,7 +833,7 @@ func printStats(s *vault.VaultStats, dbBytes int64) {
 	if len(s.ByEffectiveProject) > 0 {
 		fmt.Println("\nPer project:")
 		for _, p := range s.ByEffectiveProject {
-			fmt.Printf("  %5d  %s\n", p.Count, p.Project)
+			fmt.Printf("  %5d  %s\n", p.Count, terminal.EscapeField(p.Project))
 		}
 	}
 }
@@ -1291,18 +1302,19 @@ func restoreMainRel(sess *vault.Session, p vault.Platform) string {
 }
 
 func printRestoreResult(res *vault.RestoreResult) {
+	// Paths carry the session ID and the sidecars' stored names.
 	for _, p := range res.Written {
-		fmt.Printf("restored %s\n", p)
+		fmt.Printf("restored %s\n", terminal.EscapeField(p))
 	}
 	for _, p := range res.Skipped {
-		fmt.Fprintf(os.Stderr, "kept existing (not overwritten): %s\n", p)
+		fmt.Fprintf(os.Stderr, "kept existing (not overwritten): %s\n", terminal.EscapeField(p))
 	}
 	for _, p := range res.Unsafe {
-		fmt.Fprintf(os.Stderr, "skipped unsafe path: %s\n", p)
+		fmt.Fprintf(os.Stderr, "skipped unsafe path: %s\n", terminal.EscapeField(p))
 	}
-	fmt.Printf("\nrestored %d file(s) to %s\n", len(res.Written), res.Root)
+	fmt.Printf("\nrestored %d file(s) to %s\n", len(res.Written), terminal.EscapeField(res.Root))
 	for _, n := range res.Notes {
-		fmt.Fprintf(os.Stderr, "note: %s\n", n)
+		fmt.Fprintf(os.Stderr, "note: %s\n", terminal.EscapeField(n))
 	}
 }
 
@@ -1932,7 +1944,7 @@ func isExistingDir(path string) bool {
 // confirmOverwrite is the OverwriteFunc the CLI passes to vault.RestoreSession:
 // it prompts before clobbering an existing file, defaulting to "no".
 func confirmOverwrite(absPath string) bool {
-	return promptYesNo(fmt.Sprintf("overwrite existing %s?", absPath), false)
+	return promptYesNo(fmt.Sprintf("overwrite existing %s?", terminal.EscapeField(absPath)), false)
 }
 
 // stdinReader is a single shared buffered reader over os.Stdin. A fresh
@@ -2042,9 +2054,7 @@ func writeRaw(b []byte) error {
 // it directly (so redirects and tests get clean output). A missing/failing pager
 // falls back to a direct print.
 func pageOrPrint(content string) error {
-	fi, err := os.Stdout.Stat()
-	isTTY := err == nil && (fi.Mode()&os.ModeCharDevice) != 0
-	if !isTTY {
+	if !stdoutIsTerminal() {
 		fmt.Print(content)
 		return nil
 	}
@@ -2069,6 +2079,11 @@ func pageOrPrint(content string) error {
 		fmt.Print(content)
 	}
 	return nil
+}
+
+func stdoutIsTerminal() bool {
+	fi, err := os.Stdout.Stat()
+	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
 }
 
 func dbFileSize(dbPath string) int64 {
@@ -2119,8 +2134,9 @@ func parseDateFlag(s string, endOfDay bool) (time.Time, error) {
 // prints a session id goes through this function with the row's platform.
 func shortUUID(u string, p vault.Platform) string {
 	// The rule lives on Platform so the MCP hit meta line (internal/server)
-	// and every CLI surface render the same prefix for the same row.
-	return p.ShortID(u)
+	// and every CLI surface render the same prefix for the same row. The CLI
+	// prints the result, so control characters in a stored ID are escaped.
+	return terminal.EscapeField(p.ShortID(u))
 }
 
 // displaySessionProject preserves custom labels literally, even when a label
@@ -2128,7 +2144,7 @@ func shortUUID(u string, p vault.Platform) string {
 func displaySessionProject(s vault.Session) string {
 	project := s.EffectiveProject()
 	if s.ProjectOverride != nil && s.ProjectOverride.CustomProject != nil {
-		return project
+		return terminal.EscapeField(project)
 	}
 	return displayPath(project)
 }
@@ -2136,7 +2152,7 @@ func displaySessionProject(s vault.Session) string {
 // displaySearchProject uses the vault-resolved value and its label provenance.
 func displaySearchProject(r vault.SearchResult) string {
 	if r.CustomProject != nil {
-		return r.Project
+		return terminal.EscapeField(r.Project)
 	}
 	return displayPath(r.Project)
 }
@@ -2147,9 +2163,9 @@ func displayPath(p string) string {
 		return "-"
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(p, home) {
-		return "~" + strings.TrimPrefix(p, home)
+		p = "~" + strings.TrimPrefix(p, home)
 	}
-	return p
+	return terminal.EscapeField(p) // a recorded path is printed, never opened, through this
 }
 
 func orDash(s string) string {
@@ -2181,9 +2197,9 @@ func rfc3339(t time.Time) string {
 }
 
 // oneLine collapses internal whitespace (snippets may contain newlines) for
-// single-row table display.
+// single-row table display, and escapes the control characters that remain.
 func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	return terminal.EscapeField(strings.Join(strings.Fields(s), " "))
 }
 
 // truncate shortens s to max runes, appending an ellipsis when cut.

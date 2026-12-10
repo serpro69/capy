@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/serpro69/capy/internal/terminal"
 	"github.com/serpro69/capy/internal/vault"
 )
 
@@ -315,7 +316,12 @@ func roleLabel(role string, p vault.Platform) string {
 // wrapBody wraps body text to width using lipgloss (which counts display width
 // correctly for wide/!ASCII runes), then splits into individual rows so the
 // caller can index them. width <= 0 leaves the text unwrapped.
+//
+// The body is transcript text: tool output, fetched pages, file contents.
+// lipgloss, the viewport and bubbletea's renderer all pass escape sequences
+// through, so they are made visible here, before any styling is added.
 func wrapBody(body string, style lipgloss.Style, width int) []string {
+	body = terminal.EscapeText(body)
 	if width > 0 {
 		body = style.Width(width).Render(body)
 	} else {
@@ -344,17 +350,20 @@ func wrapBody(body string, style lipgloss.Style, width int) []string {
 // msgRowStart, and ]/[ would scroll to an offset that leaves the focused marker
 // off-screen. Body text rows don't need this — wrapBody/renderDiffBody already
 // split on "\n" so each row is one line by construction.
+//
+// The result is also escaped (terminal.EscapeField): labels and headings are
+// transcript text, and no control character may reach the row.
 func singleLine(s string) string {
-	if !strings.ContainsAny(s, "\n\r") {
-		return s
+	if strings.ContainsAny(s, "\n\r") {
+		s = strings.Join(strings.Fields(s), " ")
 	}
-	return strings.Join(strings.Fields(s), " ")
+	return terminal.EscapeField(s)
 }
 
 // shortID trims a long agent id for compact display.
 func shortID(id string) string {
 	if len(id) > 12 {
-		return id[:12]
+		id = id[:12]
 	}
-	return id
+	return terminal.EscapeField(id)
 }
