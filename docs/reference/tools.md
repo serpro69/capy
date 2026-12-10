@@ -506,6 +506,8 @@ Freshness starts at the last successful remote validation. Unchanged successful 
 
 Freshness does not extend retention. An old ephemeral source can expire after a successful unchanged validation; choose durable storage for lasting references.
 
+Fetch connects only to public addresses: loopback, private, link-local (cloud metadata), CGNAT shared space and the other ranges listed under [SSRF protection](../architecture.md#ssrf-protection) are refused, including after a redirect. It connects directly and does not use `HTTP_PROXY` or `HTTPS_PROXY`, because a proxy would carry requests past that check. On a network that reaches the web only through a proxy, fetch fails, and the error says that it does not use the proxy.
+
 Typed temporary DNS failures, uncanceled network timeouts, and unreachable-network errors may suggest one retry. There is no automatic retry. Cancellation, SSRF blocks, missing DNS names, certificate/permission failures, and HTTP/body/index errors do not get that hint.
 
 Statistics count cache hits and attempted misses, including failures and force/zero-TTL bypasses. Malformed URLs, SSRF blocks, platform redirects, and cancellation before dispatch count as neither. Hit rate is `n/a` with no eligible outcomes; displayed default freshness is configuration, not remaining session time. Byte savings are estimates. Percentages use one decimal and remain below 100% if any bytes returned. A successful `purge_all` resets counters while preserving uptime. See [fetch implementation](../architecture.md#fetch-and-index-capy_fetch_and_index).

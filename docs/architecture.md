@@ -1068,7 +1068,27 @@ payload cwd for cwd-relative rules. The prepared-policy and explicit-grant ratio
 
 ### SSRF Protection
 
-`capy_fetch_and_index` resolves hostnames and blocks loopback, private, and link-local addresses.
+`capy_fetch_and_index` rejects non-HTTP(S) URLs, then resolves each host where it
+dials (`internal/server/ssrf.go`) and connects only to an address that passes
+classification, so redirects and DNS rebinding are checked on every connection.
+Refused: current-network, loopback, link-local (cloud metadata), RFC 1918 and
+ULA private, multicast, reserved and broadcast, and every other range the IANA
+special-purpose registries mark as not globally reachable — shared address space
+`100.64.0.0/10` (CGNAT, Tailscale, Alibaba metadata), `192.0.0.0/24`,
+benchmarking, documentation, discard-only, segment-routing and deprecated
+site-local `fec0::/10`. IPv4 embedded in mapped, IPv4-compatible, well-known
+NAT64 and 6to4 addresses is classified as IPv4. Local-use NAT64
+`64:ff9b:1::/48`, SIIT IPv4-translated `::ffff:0:0:0/96` and `2001::/23`
+(including Teredo) are refused whole; the few globally reachable service
+addresses inside `192.0.0.0/24` and `2001::/23` serve no web content.
+
+The transport never uses a proxy. Through a proxy the dial goes to the proxy's
+address, never the request host, so a public proxy would forward requests to
+refused hosts and a loopback or private one would refuse every fetch. Checking
+the target before handing it to a proxy would not hold: the proxy resolves the
+name again (rebinding) and may resolve names the client cannot. On a network that
+reaches the web only through a proxy, fetch fails; when `HTTP_PROXY` or
+`HTTPS_PROXY` is set, a network failure says that fetch does not use it.
 
 ### Secret Sanitization
 
