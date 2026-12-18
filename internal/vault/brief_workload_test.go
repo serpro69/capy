@@ -2,7 +2,6 @@ package vault
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -89,17 +88,16 @@ func TestBriefWorkload(t *testing.T) {
 
 	target := workloadUUID(0) // oldest session, rowids 1..100
 	t.Cleanup(func() { briefAfterResolve = func() {} })
-	// check returns the complete run time and the time at which the session
-	// had resolved (open, layout check and lookup done).
-	check := func(label string) (elapsed, resolved time.Duration) {
+	check := func(label string) {
 		t.Helper()
 		started := time.Now()
+		var resolved time.Duration
 		briefAfterResolve = func() { resolved = time.Since(started) }
 		b, err := NewVaultStore(path).ReadBrief(ctx, target[:8], BriefScope{})
 		briefAfterResolve = func() {}
 		require.NoError(t, err, label)
 		out := RenderBrief(b)
-		elapsed = time.Since(started)
+		elapsed := time.Since(started)
 		require.Equal(t, int64(0), b.Opening.Line, label)
 		require.Equal(t, int64(98), b.Latest.Line, label)
 		require.NotNil(t, b.Assistant, label)
@@ -108,7 +106,6 @@ func TestBriefWorkload(t *testing.T) {
 		require.Less(t, elapsed, briefDeadline, label)
 		t.Logf("%-28s %s, resolved at %s (db %d B, wal %d B)", label, elapsed.Round(time.Millisecond),
 			resolved.Round(time.Millisecond), fileSize(path), fileSize(path+"-wal"))
-		return elapsed, resolved
 	}
 
 	db, err := openBriefDB(ctx, path, testVaultKey)
@@ -116,48 +113,43 @@ func TestBriefWorkload(t *testing.T) {
 	var totalBytes, totalRows int64
 	require.NoError(t, db.QueryRowContext(ctx,
 		`SELECT count(*), sum(length(CAST(content_text AS BLOB))) FROM vault_fts`).Scan(&totalRows, &totalBytes))
-	rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+briefPositionsSQL, 1)
-	require.NoError(t, err)
-	var plan []string
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-		plan = append(plan, detail)
-	}
-	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
+	plan := briefQueryPlan(t, db)
 	require.NoError(t, db.Close())
-	t.Logf("indexed rows %d, indexed text bytes %d; scan plan: %s", totalRows, totalBytes, strings.Join(plan, " | "))
+	t.Logf("indexed rows %d, indexed text bytes %d; query plan: %s", totalRows, totalBytes, plan)
 	t.Logf("OS cache: not purged (warm after fixture build)")
 
-	fastest, latestResolved := check("live WAL (writer open)")
+	check("live WAL (writer open)")
 	require.NoError(t, writer.Close())
 	runs := []string{"first reader after close", "fresh reader 1", "fresh reader 2", "fresh reader 3"}
 	for _, label := range runs {
-		elapsed, resolved := check(label)
-		fastest, latestResolved = min(fastest, elapsed), max(latestResolved, resolved)
+		check(label)
 	}
 
 	// A shorter caller deadline expiring mid-read returns an error and no brief.
-	// Opening the encrypted file (key derivation) can take most of a run, so the
-	// deadline sits halfway between the latest observed resolution and the
-	// fastest observed completion, not at half a run. It is still derived from
-	// earlier runs; a host with jitter beyond that margin can miss it.
-	require.Less(t, latestResolved, fastest, "resolution must precede completion in every run")
-	deadline := latestResolved + (fastest-latestResolved)/2
-	for range 2 {
+	// The indexed lookup can finish faster than the variation in key derivation
+	// time. Wait at the exchange boundary instead of guessing when to interrupt.
+	t.Cleanup(func() { briefBeforeExchange = func() {} })
+	const deadline = briefDeadline / 2
+	for _, indexed := range []bool{true, false} {
+		if !indexed {
+			db, err := writer.getDB(ctx)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, "DROP INDEX idx_vault_fts_session")
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+		}
 		dctx, cancel := context.WithTimeout(ctx, deadline)
+		briefBeforeExchange = func() { <-dctx.Done() }
 		b, err := NewVaultStore(path).ReadBrief(dctx, target[:8], BriefScope{})
 		cancel()
 		require.Nil(t, b)
-		require.Error(t, err)
-		require.True(t, errors.Is(err, context.DeadlineExceeded), "deadline %s: %v", deadline, err)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 		// The deadline expires after the session resolves, so the error names
 		// the safe ID for `vault show`.
 		var timeout *BriefTimeoutError
 		require.ErrorAs(t, err, &timeout, "deadline %s: %v", deadline, err)
 		require.Equal(t, target, timeout.SessionID)
+		require.Equal(t, !indexed, strings.Contains(err.Error(), "capy vault stats"))
 		t.Logf("deadline %s: %v", deadline, err)
 	}
 }

@@ -1415,13 +1415,19 @@ incompatible archive. `TestReadBrief_OneSnapshotAcrossWriterCommit` commits a
 writer change after resolution, before the metadata read, to pin the
 single-snapshot contract.
 
-`session_uuid` is `UNINDEXED` in FTS5, so the scan visits every `vault_fts`
-row and its cost grows with the vault's total indexed text. The scan-once plan
-measured about 230 ms (one Apple Silicon Mac) and 290–380 ms (one x86-64 Linux
-laptop, about half of it elapsed before the session resolved: open, key
-derivation, layout check and lookup) for 100,000 rows / 25.6 MB of text on a
-warm cache (`brief_workload_test.go`, opt-in via `CAPY_VAULT_BRIEF_WORKLOAD=1`). The
-renderer redacts, escapes and then clips every field so the finished text, including
+`session_uuid` remains `UNINDEXED` in FTS5. To avoid scanning unrelated messages
+([#176](https://github.com/serpro69/capy/issues/176)), `schemaSQL` creates a
+partial B-tree index on the [FTS5 content table](https://sqlite.org/fts5.html#the_table_contents_content_table).
+`idx_vault_fts_session` indexes `c1` (session ID) for rows with empty `c2`
+(subagent ID) and a user or assistant role in `c6`. SQLite maintains it as
+messages change. The reader checks those column positions, looks up candidate
+rowids by session and verifies session, subagent and role on `vault_fts` itself.
+An older vault still permits a read-only scan until the next ordinary open
+builds the index. `TestReadBrief_SessionLookupPlan` checks both fresh and
+upgraded vaults. Set `CAPY_VAULT_BRIEF_WORKLOAD=1` to time encrypted reads
+of a 100,000-message vault in `TestBriefWorkload`.
+
+The renderer redacts, escapes and then clips every field so the finished text, including
 its final newline, fits in 4,096 bytes. Keyword-search vault hits
 (`renderVaultHit`) offer the brief on eligible main-transcript hits with a fixed
 instruction line. [Design](feat/done/vault-session-brief/design.md)

@@ -166,7 +166,7 @@ CREATE TABLE IF NOT EXISTS vault_meta (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_end_time ON vault_sessions(end_time DESC);
-` + chunkFTSTablesSQL
+` + briefIndexSQL + chunkFTSTablesSQL
 
 // sessionNamesTableSQL is shared verbatim between schemaSQL (fresh vaults) and
 // migration 0005 (legacy vaults), so both paths enforce the same ownership and
