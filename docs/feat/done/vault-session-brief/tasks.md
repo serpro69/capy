@@ -113,6 +113,12 @@
 
 The reader, renderer and both surfaces followed the plan closely. Most of the effort went into consequences the plan did not name. Exact-ID-first lookup (ADR-038) became necessary once full IDs from search hits were fed back as prefixes, and it touched every captured-ID path. Closed-pipe exit behavior needed three review rounds to pin down, because Cobra parses flags, validates arguments and runs pre-run hooks before RunE. Search eligibility and the brief header used different ID budgets. The single-snapshot read was simple to build but hard to prove. It needed a test seam placed after resolution: a seam placed later let rename and reassignment pass even when the snapshot was broken. Timing assumptions did not carry across machines. On x86-64 Linux, sqlite3mc key derivation takes about half of a ~300 ms brief, so deadline tests must anchor on measured resolution, not on a fraction of the run. Future vault work should expect any new captured-ID consumer to need an exact lookup path.
 
+## Follow-up on [#176](https://github.com/serpro69/capy/issues/176)
+
+The original 100,000-row fixture fit the two-second deadline even with a full scan. A roughly 11 GB encrypted vault reproduced the timeout. On a private copy, the first `vault stats` took about 10 seconds and subsequent brief reads took 147–257 ms. The encrypted fixture measured 128–130 ms. The regression test now checks for a session index search, and the deadline test waits after metadata resolution because the remaining lookup takes about a millisecond.
+
+The full test run on 2026-12-18 also found an unrelated malformed line in a local December 10 Codex rollout. `TestCodexCanary` failed before any brief lookup. Review the original file and the reported line digest separately under the existing corruption procedure before changing any canary expectations. No transcript or canary change is part of #176.
+
 ## Dependency Graph
 
 ```text

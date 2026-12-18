@@ -49,6 +49,10 @@ var ErrBriefAmbiguous = errors.New("ambiguous session id")
 // the same snapshot.
 var briefAfterResolve = func() {}
 
+// briefBeforeExchange lets tests expire the caller's deadline after the ID
+// is available without racing the indexed lookup.
+var briefBeforeExchange = func() {}
+
 // IncompatibleVaultError reports a vault file this binary cannot read without
 // changing it: a newer reader-version marker, a layout predating a required
 // migration, an inconsistent migration ledger, an unrecognized layout or an
@@ -198,7 +202,11 @@ func (s *VaultStore) ReadBrief(ctx context.Context, session string, scope BriefS
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			if r.resolved != nil {
-				return nil, &BriefTimeoutError{SessionID: briefHintID(r.resolved.ID), Err: ctxErr}
+				timeout := &BriefTimeoutError{SessionID: briefHintID(r.resolved.ID), Err: ctxErr}
+				if !r.hasBriefIndex && errors.Is(ctxErr, context.DeadlineExceeded) {
+					return nil, fmt.Errorf("%w; to build the missing session index, run `capy vault stats` once with the same vault selection (--path or CAPY_VAULT_PATH)", timeout)
+				}
+				return nil, timeout
 			}
 			return nil, fmt.Errorf("reading vault: %w", ctxErr)
 		}
@@ -244,6 +252,7 @@ type briefReader struct {
 	scopePredicate string
 	scopeArg       string
 	resolved       *Brief
+	hasBriefIndex  bool
 }
 
 func (r *briefReader) read(ctx context.Context, db *sql.DB) (*Brief, error) {
@@ -255,8 +264,10 @@ func (r *briefReader) read(ctx context.Context, db *sql.DB) (*Brief, error) {
 
 	// A deferred transaction's snapshot begins at its first read. Read the
 	// schema table first so layout checks and data come from the same revision.
-	var tables int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master`).Scan(&tables); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_vault_fts_session'
+		AND tbl_name = 'vault_fts_content'
+	)`).Scan(&r.hasBriefIndex); err != nil {
 		return nil, fmt.Errorf("reading vault schema: %w", err)
 	}
 	if err := checkBriefLayout(ctx, tx); err != nil {
@@ -273,6 +284,7 @@ func (r *briefReader) read(ctx context.Context, db *sql.DB) (*Brief, error) {
 		return nil, err
 	}
 	r.resolved = b
+	briefBeforeExchange()
 	if err := readBriefExchange(ctx, tx, rowid, b); err != nil {
 		return nil, err
 	}
@@ -403,15 +415,27 @@ type briefPosition struct {
 	line    int64
 }
 
-// briefPositionsSQL lists one session's main-transcript user/assistant rows in
-// transcript order. session_uuid is UNINDEXED, so this scans vault_fts once
-// (measured in brief_workload_test.go, which explains this same query).
-const briefPositionsSQL = `SELECT rowid, role,
-		CAST(turn_index AS INTEGER), CAST(message_index AS INTEGER), CAST(line_index AS INTEGER)
-	FROM vault_fts
-	WHERE session_uuid = (SELECT uuid FROM vault_sessions WHERE rowid = ?)
-	  AND subagent_id = '' AND role IN ('user', 'assistant')
-	ORDER BY 3, 4, 5, rowid`
+// FTS5 stores its content in <table>_content, with id = rowid and cN the
+// zero-based Nth column (https://sqlite.org/fts5.html#the_table_contents_content_table).
+// In vault_fts, c1 is session_uuid, c2 subagent_id and c6 role. A partial
+// B-tree on that table lets SQLite maintain the lookup for every FTS write,
+// including writes from older binaries. Only ordinary vault opens build it.
+const briefIndexSQL = `
+CREATE INDEX IF NOT EXISTS idx_vault_fts_session ON vault_fts_content(c1)
+  WHERE c2 = '' AND c6 IN ('user', 'assistant');
+`
+
+// CROSS JOIN keeps the session lookup ahead of the FTS5 rowid probes. Use
+// the shadow table only for candidates and verify membership on vault_fts.
+const briefPositionsSQL = `SELECT f.rowid, f.role,
+		CAST(f.turn_index AS INTEGER), CAST(f.message_index AS INTEGER), CAST(f.line_index AS INTEGER)
+	FROM vault_sessions s
+	CROSS JOIN vault_fts_content c
+	CROSS JOIN vault_fts f
+	WHERE s.rowid = ? AND c.c1 = s.uuid AND c.c2 = '' AND c.c6 IN ('user', 'assistant')
+	  AND f.rowid = c.id AND f.session_uuid = s.uuid
+	  AND f.subagent_id = '' AND f.role IN ('user', 'assistant')
+	ORDER BY 3, 4, 5, f.rowid`
 
 // readBriefExchange scans the session's main-transcript positions once in
 // transcript order and keeps constant state: the first user row, the latest
@@ -517,7 +541,7 @@ var briefRequirements = []briefRequirement{
 // structure the brief reads, without changing the file. A newer marker wins
 // over layout differences because a newer format may legitimately differ.
 func checkBriefLayout(ctx context.Context, tx *sql.Tx) error {
-	columns := map[string]map[string]bool{}
+	columns := map[string]map[string]int{}
 	for _, req := range briefRequirements {
 		if _, ok := columns[req.table]; ok {
 			continue
@@ -528,7 +552,9 @@ func checkBriefLayout(ctx context.Context, tx *sql.Tx) error {
 		}
 		columns[req.table] = cols
 	}
-	if columns["vault_meta"]["key"] && columns["vault_meta"]["value"] {
+	_, hasKey := columns["vault_meta"]["key"]
+	_, hasValue := columns["vault_meta"]["value"]
+	if hasKey && hasValue {
 		if _, err := checkReaderVersion(ctx, tx); err != nil {
 			// Only a newer format is incompatible; a failure reading the marker
 			// is a storage error and keeps its own diagnosis.
@@ -545,7 +571,7 @@ func checkBriefLayout(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	applied := map[string]bool{}
-	if ledgerCols["name"] {
+	if _, ok := ledgerCols["name"]; ok {
 		rows, err := tx.QueryContext(ctx, `SELECT name FROM vault_migrations`)
 		if err != nil {
 			return fmt.Errorf("reading vault migrations: %w", err)
@@ -565,7 +591,7 @@ func checkBriefLayout(ctx context.Context, tx *sql.Tx) error {
 
 	var unrecognized, inconsistent, outdated string
 	for _, req := range briefRequirements {
-		if columns[req.table][req.column] {
+		if _, ok := columns[req.table][req.column]; ok {
 			continue
 		}
 		missing := req.table + "." + req.column
@@ -594,24 +620,31 @@ func checkBriefLayout(ctx context.Context, tx *sql.Tx) error {
 			"the vault predates migration %s; open it once with an ordinary vault command such as "+
 				"`capy vault stats` using the same vault selection (--path or CAPY_VAULT_PATH) to migrate it", outdated)}
 	}
+	// The candidate index addresses FTS5 content columns by position. A
+	// reordered layout could otherwise silently omit valid transcript rows.
+	fts := columns["vault_fts"]
+	if fts["session_uuid"] != 1 || fts["subagent_id"] != 2 || fts["role"] != 6 {
+		return &IncompatibleVaultError{Detail: "unrecognized vault_fts column order"}
+	}
 	return nil
 }
 
-// tableColumns returns table's column names, or an empty set when the table is
+// tableColumns returns table's zero-based column positions, or an empty map when the table is
 // absent. table is bound, never interpolated.
-func tableColumns(ctx context.Context, tx *sql.Tx, table string) (map[string]bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+func tableColumns(ctx context.Context, tx *sql.Tx, table string) (map[string]int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name, cid FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return nil, fmt.Errorf("reading vault layout: %w", err)
 	}
 	defer rows.Close()
-	cols := map[string]bool{}
+	cols := map[string]int{}
 	for rows.Next() {
 		var name string
-		if err := rows.Scan(&name); err != nil {
+		var cid int
+		if err := rows.Scan(&name, &cid); err != nil {
 			return nil, fmt.Errorf("reading vault layout: %w", err)
 		}
-		cols[name] = true
+		cols[name] = cid
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading vault layout: %w", err)

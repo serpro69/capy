@@ -42,6 +42,49 @@ func fileDigest(t *testing.T, path string) [32]byte {
 	return sha256.Sum256(b)
 }
 
+func briefQueryPlan(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+briefPositionsSQL, 1)
+	require.NoError(t, err)
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		plan = append(plan, detail)
+	}
+	require.NoError(t, rows.Err())
+	return strings.Join(plan, " | ")
+}
+
+func TestReadBrief_SessionLookupPlan(t *testing.T) {
+	s := newTestVault(t)
+	ctx := t.Context()
+	const uuid = "11111111-aaaa-bbbb-cccc-000000000001"
+	require.NoError(t, s.InsertSession(ctx, briefRecord(uuid, "/p", briefRow(roleUser, 1, 0, 0, "open"))))
+	db, err := s.getDB(ctx)
+	require.NoError(t, err)
+	require.Regexp(t, `SEARCH c USING (COVERING )?INDEX idx_vault_fts_session \(c1=\?\)`, briefQueryPlan(t, db))
+
+	// An older vault can still serve a brief without a write. The next
+	// ordinary open indexes existing messages without a transcript reindex.
+	_, err = db.Exec("DROP INDEX idx_vault_fts_session")
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	before := fileDigest(t, s.dbPath)
+	b, err := s.ReadBrief(ctx, uuid, BriefScope{})
+	require.NoError(t, err)
+	require.Equal(t, "open", b.Opening.Text.Value)
+	require.Equal(t, before, fileDigest(t, s.dbPath))
+	db, err = s.getDB(ctx)
+	require.NoError(t, err)
+	require.Regexp(t, `SEARCH c USING (COVERING )?INDEX idx_vault_fts_session \(c1=\?\)`, briefQueryPlan(t, db))
+	b, err = s.ReadBrief(ctx, uuid, BriefScope{})
+	require.NoError(t, err)
+	require.Equal(t, "open", b.Opening.Text.Value)
+}
+
 func TestReadBrief_SelectsLatestExchange(t *testing.T) {
 	const uuid = "11111111-aaaa-bbbb-cccc-000000000001"
 	sidecar := briefRow(roleUser, 9, 0, 40, "sidecar request")
@@ -520,6 +563,11 @@ func TestReadBrief_IncompatibleLayouts(t *testing.T) {
 			want: "inconsistent vault layout: migration 0006_platform is recorded but vault_sessions.platform is missing",
 		},
 		{name: "not a vault", ddl: `CREATE TABLE other (x);`, want: "not a recognized vault layout"},
+		{
+			name: "reordered FTS columns",
+			ddl:  strings.Replace(schemaSQL, "  content_text,\n  session_uuid  UNINDEXED,", "  session_uuid UNINDEXED,\n  content_text,", 1),
+			want: "unrecognized vault_fts column order",
+		},
 		{
 			name: "newer reader marker wins",
 			ddl:  legacyVaultDDL + `INSERT INTO vault_meta VALUES ('min_reader_version', '99');`,
