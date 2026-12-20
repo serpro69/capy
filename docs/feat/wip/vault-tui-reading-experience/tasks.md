@@ -8,6 +8,8 @@
 >
 > Created: 2026-12-20
 >
+> Feature base: <full commit SHA recorded by `$kk:implement` at implementation start>
+>
 > Not Doing: persistent preferences, archive or index changes, CLI export or MCP format changes, exact agent UI replication, external rendering or network services
 
 [Review decisions](review-resolution.md) explain the revised ordering. Tasks 1–18 deliver the keyboard reader. The complete mouse increment can follow separately. Task 18 verifies the keyboard release. Tasks 19–24 enable mouse capture only when complete. All tasks describe future work. The [two existing fixes](review-resolution.md#verification-of-the-two-live-fixes) and the [stale clipboard error guard](review-resolution.md#implementation-readiness) must remain in place.
@@ -227,7 +229,8 @@ Use the [implementation roadmap](implementation.md) and [dependency graph](#depe
 - **Docs:** [Verify the keyboard reader](implementation.md#18-verify-the-keyboard-reader)
 
 - [ ] 18.1 Run the keyboard classes and compare the release candidate to the retained baseline. Record interaction, first-frame, live resize, allocation, startup and suite results.
-- [ ] 18.2 Update build and keyboard documentation. Confirm the keyboard reader works with native selection and no capture. If releasing independently, complete the applicable Task 24 checks now.
+- [ ] 18.2 Update build and keyboard documentation. Confirm the keyboard reader works with native selection and mouse capture off.
+- [ ] 18.3 If shipping the keyboard reader independently, follow [24.1–24.7](#task-24-final-verification) for the keyboard scope only. Review Tasks 1–17 while Task 18 is in progress and record the results here. Keep Task 24 pending and the feature in WIP until the mouse milestone is complete.
 
 ## Task 19. Route wheel events
 
@@ -286,19 +289,29 @@ Use the [implementation roadmap](implementation.md) and [dependency graph](#depe
 - **Docs:** [Verify terminal delivery and document controls](implementation.md#23-verify-terminal-delivery-and-document-controls)
 
 - [ ] 23.1 Record mouse and clipboard checks on both target platforms. Confirm no copy on stale release and no payload in redirected logs.
-- [ ] 23.2 Run `$kk:document` on mouse, auto-copy, Shift+drag limitations and opt-out instructions. Check list, global search, raw and dialogs.
+- [ ] 23.2 Extend the keyboard documentation with mouse controls, automatic copy, Shift+drag limitations and `--no-mouse`. Check the effects of capture on lists, global search, raw views and dialogs.
 
-## Task 24. Release verification
+## Task 24. Final verification
 
+- **Kind:** final-verification
 - **Status:** pending
-- **Depends on:** Task 23
+- **Depends on:** Task 1, Task 2, Task 3, Task 4, Task 5, Task 6, Task 7, Task 8, Task 9, Task 10, Task 11, Task 12, Task 13, Task 14, Task 15, Task 16, Task 17, Task 18, Task 19, Task 20, Task 21, Task 22, Task 23
 - **Size:** M
 - **Can run in parallel with:** —
 - **Docs:** [Release verification](implementation.md#24-release-verification)
 
-- [ ] 24.1 Run `$kk:test` with the [measurement protocol](implementation.md#performance-and-evidence), synthetic keys, focused FTS5 and race suites, repository build, vet, tests and quality checks. Record commands, all results and evidence limits.
-- [ ] 24.2 Run `$kk:review-code Go` and `$kk:review-spec` against the design, implementation plan and tasks. Use the review record as historical evidence. Resolve material findings and record remaining issues durably with their next action.
-- [ ] 24.3 After verification and review, move the completed feature to `docs/feat/done/` and repair references. Keep pending work open if evidence is missing.
+### Subtasks
+
+- [ ] 24.1 Run `$kk:test` with synthetic keys and the [repository and release checks](implementation.md#24-release-verification). Include focused FTS5 and race coverage, build, vet, full tests, race tests and the quality comparison. Apply the [measurement protocol](implementation.md#performance-and-evidence) to keyboard and mouse interactions, live reflow, retained memory and hook startup. Broaden coverage if changes affect shared decoder output, concurrency or terminal teardown.
+- [ ] 24.2 Run `$kk:document` across `README.md`, `docs/reference/vault.md`, `docs/architecture.md` and `AGENTS.md`. Check the release build, Markdown defaults, keyboard controls, mouse capture, automatic copy and opt-out against the shipped behavior.
+- [ ] 24.3 Run `$kk:review-code` with Go guidance across the decoders, reader and CLI changes. Check ownership of immutable layouts, worker cancellation, stale completions, cache lifetime and error handling.
+- [ ] 24.4 Run `$kk:review-behavior` across Claude and Codex archives. Check default visibility, hidden search hits, navigation and returns through reflow, keyboard and mouse copy semantics, and `--no-mouse`. Verify compatibility with existing archives, indexing, CLI exports and MCP output.
+- [ ] 24.5 Run `$kk:review-security` from untrusted transcript input through [terminal rendering](implementation.md#terminal-safety-on-every-path) and [clipboard delivery](design.md#terminal-safety). Check exact session identity, encoded controls and escaped fallback. Verify selections exclude hidden text and both OSC-52 paths write only to verified terminal stderr, with no payload in logs.
+- [ ] 24.6 Run `$kk:review-spec` against the [design](design.md), [implementation plan](implementation.md) and Tasks 1–23 while Task 24 remains in progress. Check shared source identities and anchors across filtering, search, rendering and copy, plus both milestones’ acceptance criteria.
+- [ ] 24.7 Record each review verdict separately. Resolve material findings and agree on follow-up for nonblocking items with the user. Track outstanding work and next actions in GitHub issues before closing.
+- [ ] 24.8 Once verification is complete, move the feature documents to `docs/feat/done/` and repair Markdown references.
+
+Record commands, all results, matched baseline comparisons and Linux and macOS terminal observations. Reuse evidence from Tasks 18 and 23 where it still applies to the candidate. A pseudo-terminal can show that a copy was requested. Actual clipboard delivery needs a real terminal check. Distinguish missing evidence from failed checks and leave unverified requirements open. Treat the [review record](review-resolution.md) as historical evidence and recheck baseline failures against the feature base.
 
 ## Dependency Graph
 
@@ -325,5 +338,5 @@ Tasks 1, 3 and 4 have no prerequisites. Each arrow lists the direct inputs to on
              20 -> 21  Copy displayed selections
              21 -> 22  Extend a drag beyond the viewport
              22 -> 23  Verify terminal delivery and document controls
-             23 -> 24  Release verification
+           1–23 -> 24  Final verification
 ```
