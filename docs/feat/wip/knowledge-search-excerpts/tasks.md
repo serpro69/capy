@@ -4,6 +4,8 @@
 >
 > Status: pending implementation · Created: 2026-11-23
 >
+> Feature base: <full commit SHA recorded by `$kk:implement` at implementation start>
+>
 > Not Doing: rank changes, cross-request paging, ingestion changes, run/vault presentation
 
 ## Task 1. Accept pasted keyword boundaries
@@ -68,22 +70,35 @@
 - [ ] Carry source format alongside existing knowledge-specific coordinates. For eligible complete arrays rank whole records, select the winner, then fit its exact safe slice or a marked passage under the remaining item-label budget.
 - [ ] Exercise a large exact-ID winner next to a fitting weak neighbor, two distinct IDs with common keys, a title-only hit, and escaped text with a distinctive value. Check whole-array fit, label-inclusive fit and one byte over, the 64 KiB threshold, mixed/trailing/partial values and JSON-looking plaintext.
 
-## Task 4. Verify and document the feature
+<a id="task-4-verify-and-document-the-feature"></a>
 
+## Task 4. Final verification
+
+- **Kind:** final-verification
 - **Status:** pending
-- **Depends on:** Tasks 1 and 3
+- **Depends on:** Task 1, Task 2, Task 2a, Task 2b, Task 3
 - **Size:** S
 - **Can run in parallel with:** —
 - **Docs:** [Verification](implementation.md#verification)
 
-- [ ] Run `$kk:test` with the two synthetic keys and `-tags fts5`. Compare the ordered ordinary-query results and mixed-corpus ranks on a fixed pre/post fixture. Assert answer-bearing text and rendered byte limits separately and compare `make bench-quality` against the pre-change baseline.
-- [ ] Run `$kk:document`. Update `cmd/capy/search.go` help, `docs/reference/tools.md` and the knowledge CLI paragraph in `docs/architecture.md`. Show a late answer, the field budgets, and the ordinary-keyword NUL contract.
-- [ ] Run `$kk:review-code` for Go and `$kk:review-spec` against this design. Resolve discrepancies and record verification results and any remaining issues before closing the tasks.
+### Subtasks
 
-## Dependency graph
+- [ ] 4.1 Run `$kk:test` with both synthetic keys and `-tags fts5` across the CLI, MCP, retrieval, store, run and vault paths. Compare ordinary query order, winners, scores and mixed-corpus ranks on a fixed snapshot. Compare `make bench-quality` with the immediate pre-change baseline. Check the actual CLI and MCP answers and byte limits separately.
+- [ ] 4.2 Run `$kk:document` on `cmd/capy/search.go` help, `docs/reference/tools.md` and the knowledge CLI paragraph in `docs/architecture.md`. Show a late answer, the field budgets and the ordinary-keyword NUL contract.
+- [ ] 4.3 Run `$kk:review-code` with Go guidance on query normalization, highlight validation and the shared selector. Check rune and JSON offsets, linear scoring, bounded workspace and CLI error propagation.
+- [ ] 4.4 Run `$kk:review-behavior` on pasted keywords, budget admission and the CLI and MCP passages. Compare NUL with space in keyword mode. Check raw vault expressions, saved run queries, compact reply references and section navigation still work.
+- [ ] 4.5 Run `$kk:review-security` on legacy bodies, source labels, titles and highlight markers. Check whole-field redaction before slicing, terminal control handling, one-line MCP metadata and the CLI gutter that separates stored lines from generated commands.
+- [ ] 4.6 Run `$kk:review-spec` against the design, implementation plan and Tasks 1, 2, 2a, 2b and 3 while Task 4 remains in progress. Trace winning-row evidence through both retrieval layers to the displayed fence or JSON record and its marker-inclusive 1,500-byte budget.
+- [ ] 4.7 Record each review verdict separately. Resolve material findings and agree on follow-up for nonblocking items with the user. Track outstanding work and next actions in GitHub issues before closing.
+- [ ] 4.8 Once verification is complete, move the feature documents to `docs/feat/done/` and repair Markdown references.
+
+Record the fixed-snapshot comparison, public output checks and allocation measurements. Include Task 2’s decisions on gutter bytes and CRLF. Broaden regression coverage if shared retrieval changes affect vault or run results, or if excerpt spans change compact reply identity.
+
+## Dependency Graph
 
 ```text
-Task 1 -------------------------------> Task 4
-Task 2 -> Task 2a -> Task 3 ----------> Task 4
-       -> Task 2b -> Task 3
+Task 2 -> Task 2a --+
+       -> Task 2b --+-> Task 3
+
+Tasks 1, 2, 2a, 2b, 3 -> Task 4
 ```

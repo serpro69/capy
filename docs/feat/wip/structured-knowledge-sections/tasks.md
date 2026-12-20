@@ -6,6 +6,8 @@
 >
 > Created: 2026-11-23
 >
+> Feature base: <full commit SHA recorded by `$kk:implement` at implementation start>
+>
 > Not Doing: vault/run repartitioning, historical rebuild, search-result formatting
 
 ## Task 1. Bound Markdown sections
@@ -53,21 +55,35 @@
 - [ ] 2b.1 Group fitting fields of an oversized object and descend on over-budget fields/elements. Verify two groups for the 161-field row, including both ends, and exercise a nested/mixed array and distinct keys with the same redacted spelling. Bound intermediate encoding and path construction.
 - [ ] 2b.2 Keep row identity on all pieces. Retain detached key text, escape-safe string/number fragments, ordered part titles and code classification. Check long-key suffix retrieval and shared field identity for clipped siblings, synthetic redaction, exact reassembly and the public `upland` result.
 
-## Task 3. Verify and document the feature
+<a id="task-3-verify-and-document-the-feature"></a>
 
+## Task 3. Final verification
+
+- **Kind:** final-verification
 - **Status:** pending
-- **Depends on:** Tasks 1b and 2b
+- **Depends on:** Task 1, Task 1b, Task 2, Task 2b
 - **Size:** S
 - **Can run in parallel with:** —
 - **Docs:** [Acceptance checks](implementation.md#verification)
 
-- [ ] 3.1 Compare ordered title/body/type tuples and byte lengths in the two FTS mirrors. Verify public CLI and MCP search text, historical same-hash retention and vault window parity using FTS5 and both synthetic keys.
-- [ ] 3.2 Compare `make bench-quality` with an immediate pre-change baseline using the same fixtures. Investigate and resolve any flagged Markdown/JSON quality regression before release. Record actual packing counts from the focused checks separately.
-- [ ] 3.3 Update the tool reference and ADR-002, ADR-003 and ADR-022 with the shipped format, byte limits and exact-label reindex procedure. Record the implementation review and test results here.
+### Subtasks
+
+- [ ] 3.1 Run `$kk:test` with `-tags fts5` and both synthetic keys across store, file ingestion, fetch and search. Compare ordered title, body and type tuples and byte lengths in both FTS tables. Check public CLI and MCP answers, historical same-hash retention and vault window parity. Compare `make bench-quality` with the immediate pre-change baseline using identical fixtures.
+- [ ] 3.2 Run `$kk:document` on the tool reference and ADR-002, ADR-003 and ADR-022. Describe the shipped format, byte limits, unchanged historical rows and the exact-label reindex procedure.
+- [ ] 3.3 Run `$kk:review-code` with Go guidance on shared fence recognition, title collision handling, JSON byte accounting, bounded encoding and the guarded refresh transaction.
+- [ ] 3.4 Run `$kk:review-behavior` across inline, file, directory, refresh and single and batch fetch paths. Check parser selection, unchanged revalidation, malformed JSON fallback and retrieval of repeated headings and split records without changing vault windows.
+- [ ] 3.5 Run `$kk:review-security` on untrusted files and fetched content. Check source size limits, single-line titles and redaction of decoded keys, identities and values before splitting. Verify synthetic secrets stay out of titles and bodies in both indexes.
+- [ ] 3.6 Run `$kk:review-spec` against the design, implementation plan and Tasks 1, 1b, 2 and 2b while Task 3 remains in progress. Verify distinct titles of at most 256 bytes and bodies of at most 4,096 bytes. Trace part order and record identity from ingestion to public search.
+- [ ] 3.7 Record each review verdict separately. Resolve material findings and agree on follow-up for nonblocking items with the user. Track outstanding work and next actions in GitHub issues before closing.
+- [ ] 3.8 Once verification is complete, move the feature documents to `docs/feat/done/` and repair Markdown references.
+
+Record the tutorial and `upland` answers and actual packing counts separately from retrieval scores. Investigate and resolve flagged Markdown or JSON quality regressions before release. Broaden coverage if shared splitting, refresh or retrieval changes affect other formats or vault windows.
 
 ## Dependency Graph
 
 ```text
-Task 1 ─┬─ Task 1b ────────────┬─ Task 3
-        └─ Task 2 ── Task 2b ──┘
+Task 1 ─┬─> Task 1b
+        └─> Task 2 ─> Task 2b
+
+Tasks 1, 1b, 2, 2b ─> Task 3
 ```
