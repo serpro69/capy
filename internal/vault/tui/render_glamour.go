@@ -4,8 +4,11 @@ package tui
 
 import (
 	"fmt"
+	"html"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/glamour"
 	"github.com/serpro69/capy/internal/terminal"
@@ -26,10 +29,17 @@ func renderBody(role string, body string, st Styles, width int) []string {
 	if width <= 0 || (role != vault.RoleUser && role != vault.RoleAssistant) {
 		return wrapBody(body, st.Body, width)
 	}
-	// Escape before rendering: glamour's own styling must survive, the body's
-	// control characters must not (see wrapBody).
-	out, err := glamourRender(terminal.EscapeText(body), width)
-	if err != nil {
+	// Glamour decodes character references after input escaping. Reject
+	// encoded controls even when they would look like legitimate SGR styles.
+	escaped := terminal.EscapeText(body)
+	if strings.Contains(escaped, "&#") {
+		decoded := html.UnescapeString(escaped)
+		if terminal.EscapeText(decoded) != decoded {
+			return wrapBody(body, st.Body, width)
+		}
+	}
+	out, err := glamourRender(escaped, width)
+	if err != nil || !safeMarkdownOutput(out) {
 		return wrapBody(body, st.Body, width)
 	}
 	// glamour frames its output with a leading blank line (document margin) and a
@@ -39,6 +49,29 @@ func renderBody(role string, body string, st Styles, width int) []string {
 	// path (renderTranscript adds its own single blank separator between messages).
 	out = strings.Trim(out, "\n")
 	return strings.Split(out, "\n")
+}
+
+// Only text, line breaks, tabs and numeric SGR styling may reach the
+// viewport. Check the complete output before splitting or clipping it.
+func safeMarkdownOutput(s string) bool {
+	for len(s) > 0 {
+		if rest, ok := strings.CutPrefix(s, "\x1b["); ok {
+			for len(rest) > 0 && (rest[0] == ';' || (rest[0] >= '0' && rest[0] <= '9')) {
+				rest = rest[1:]
+			}
+			if len(rest) == 0 || rest[0] != 'm' {
+				return false
+			}
+			s = rest[1:]
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(s)
+		if (r == utf8.RuneError && n == 1) || (unicode.IsControl(r) && r != '\n' && r != '\t') {
+			return false
+		}
+		s = s[n:]
+	}
+	return true
 }
 
 // glamourRenderer caches a single width-bound *glamour.TermRenderer.

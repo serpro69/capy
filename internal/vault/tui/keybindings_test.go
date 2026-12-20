@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -307,7 +308,7 @@ func TestApp_CopyEmitsOSC52AndConfirms(t *testing.T) {
 	next, cmd := m.Update(keyMsg("c"))
 	m = next.(Model)
 	require.NotNil(t, cmd)
-	assert.Contains(t, m.status, "copied", "a status-bar confirmation is shown (OSC-52 cannot be verified)")
+	assert.Contains(t, m.status, "copy requested", "OSC-52 delivery cannot be verified")
 
 	cmd() // execute the clipboard command
 	out := buf.String()
@@ -324,6 +325,32 @@ func TestApp_CopyEmitsOSC52AndConfirms(t *testing.T) {
 func TestOSC52Sequence(t *testing.T) {
 	want := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte("hello")) + "\x07"
 	assert.Equal(t, want, osc52Sequence("hello"))
+}
+
+func TestCopySkipsRedirectedStderr(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	defer f.Close()
+	m, _ := newTestApp(t, Options{})
+	m = press(t, m, "enter")
+	m.clipOut = f
+	next, cmd := m.Update(keyMsg("c"))
+	runCmds(cmd)
+	info, err := f.Stat()
+	require.NoError(t, err)
+	require.Zero(t, info.Size(), "redirected stderr must never receive the clipboard payload")
+	require.Contains(t, next.(Model).status, "terminal")
+}
+
+func TestClipboardWriteFailure(t *testing.T) {
+	m, _ := newTestApp(t, Options{})
+	m = press(t, m, "enter")
+	m.clipOut = frameWriterFunc(func([]byte) (int, error) { return 0, errors.New("failed") })
+	next, cmd := m.Update(keyMsg("c"))
+	msgs := runCmds(cmd)
+	require.Len(t, msgs, 1)
+	next, _ = next.Update(msgs[0])
+	require.Equal(t, "clipboard write failed", next.(Model).status)
 }
 
 func TestViewer_CurrentMessage(t *testing.T) {
@@ -346,7 +373,7 @@ func TestApp_CopyStatusClearsOnNextKey(t *testing.T) {
 
 	next, _ = m.Update(keyMsg("c"))
 	m = next.(Model)
-	require.Contains(t, m.status, "copied")
+	require.Contains(t, m.status, "copy requested")
 
 	// A subsequent navigation key clears the transient confirmation so it doesn't
 	// linger and permanently consume a row.
@@ -376,7 +403,7 @@ func TestApp_StatusReservesRowNoOverflow(t *testing.T) {
 	m.clipOut = &buf
 	next, _ := m.Update(keyMsg("c"))
 	m = next.(Model)
-	require.Contains(t, m.status, "copied")
+	require.Contains(t, m.status, "copy requested")
 	// The status row is reserved by shrinking the viewer (bodyHeight), not appended
 	// on top — so the composed View never exceeds the terminal height.
 	assert.LessOrEqual(t, len(strings.Split(m.View(), "\n")), 20,

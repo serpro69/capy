@@ -3,8 +3,10 @@ package tui
 import (
 	"encoding/base64"
 	"io"
+	"os"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"golang.org/x/term"
 )
 
 // ActionKind identifies a deferred CLI action the TUI hands back to its launcher
@@ -40,18 +42,23 @@ func osc52Sequence(s string) string {
 	return "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(s)) + "\x07"
 }
 
-// copyToClipboard returns a command that writes the OSC-52 clipboard sequence for
-// text to w. w is os.Stderr in production: the escape reaches the same TTY as
-// bubbletea's stdout-bound renderer but, being an out-of-band clipboard control
-// (it neither moves the cursor nor alters a screen cell), does not disturb the
-// alt-screen. Returns no message — the confirmation is shown synchronously by the
-// caller, since OSC-52 delivery cannot be confirmed.
+type clipboardWriteFailedMsg struct{}
+
+// A terminal on stdout says nothing about stderr. Never send reversible
+// archive content to a redirected file or pipe.
+func (m Model) requestCopy(text string) (tea.Model, tea.Cmd) {
+	if f, ok := m.clipOut.(*os.File); ok && !term.IsTerminal(int(f.Fd())) {
+		return m.withError("cannot copy: stderr is not a terminal"), nil
+	}
+	return m.withStatus("copy requested (OSC-52 delivery unconfirmed)"), copyToClipboard(m.clipOut, text)
+}
+
 func copyToClipboard(w io.Writer, text string) tea.Cmd {
 	return func() tea.Msg {
-		// Write error deliberately ignored: OSC-52 delivery is unverifiable anyway
-		// (the terminal may silently drop it), and the caller has already shown the
-		// status-bar confirmation. There is no failure to surface to the user.
-		_, _ = io.WriteString(w, osc52Sequence(text))
+		seq := osc52Sequence(text)
+		if n, err := io.WriteString(w, seq); err != nil || n != len(seq) {
+			return clipboardWriteFailedMsg{}
+		}
 		return nil
 	}
 }

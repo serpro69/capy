@@ -127,6 +127,8 @@ On a cleanly closed vault, the read can leave an empty `vault.db-wal` and a 32 K
 
 ## Viewer search and navigation
 
+In the viewer, `c` requests a copy of the original message at the top of the viewport. The message can contain secrets. Capy sends the OSC-52 request only when stderr is a terminal. Redirecting stderr disables copy, even with interactive stdout. Terminal and multiplexer settings determine whether the clipboard changes.
+
 `list`, `search`, and `show` accept `--tui`; `brief` and mutating commands such as `restore`, `resume`, `delete`, and `project` do not. Platform/project launch filters stay active during browsing and live search.
 
 In the session list, `s` switches between roots and all sessions. From child-only mode it shows all sessions. `S` switches to child-only and back to the previous mode, returning to roots on a direct `--children-only` launch. The fixed launch filters and cap apply on each switch. Visible children group under their parents. Top-level sessions and siblings are each ordered by end time, newest first. If a parent is missing or filtered out, its visible child appears at the top level with the parent's short ID.

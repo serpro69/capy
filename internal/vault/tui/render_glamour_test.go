@@ -111,3 +111,34 @@ func TestGlamourRender_CachesByWidth(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotSame(t, first, currentGlamourRenderer(), "a new width should rebuild the renderer")
 }
+
+func TestGlamourEncodedControlsStayInert(t *testing.T) {
+	st := DefaultStyles()
+	for name, body := range map[string]string{
+		"prose":   "x &#x1b;]52;c;aGVsbG8=&#7; y",
+		"heading": "# before &#27;[2J after",
+		"table":   "| title |\n| --- |\n| &#x1B;[H |",
+		"code":    "before `&#27;[31mtext&#27;[0m` after",
+		"image":   "![alt&#27;[2J](image.png)",
+		"link":    "[text&#27;[2J](https://example.org/&#27;[2J)",
+		"style":   "before &#27;[31mRED&#27;[0m after",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, role := range []string{vault.RoleUser, vault.RoleAssistant} {
+				got := renderBody(role, body, st, 80)
+				if strings.Join(got, "\n") != strings.Join(wrapBody(body, st.Body, 80), "\n") {
+					t.Errorf("%s: expected escaped source fallback", role)
+				}
+			}
+		})
+	}
+}
+
+func TestSafeMarkdownOutput(t *testing.T) {
+	require.True(t, safeMarkdownOutput("界\n\t\x1b[1;38;5;123mstyled\x1b[0m"))
+	for _, s := range []string{"\x1b", "\x1b[", "\x1b[1;", "\x1b[2J", "\x1b[?25l", "\x1b]52;c;payload\a", "\a", "\r", "\u009b", "\xff"} {
+		if safeMarkdownOutput(s) {
+			t.Error("unsafe renderer output accepted")
+		}
+	}
+}

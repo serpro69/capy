@@ -1718,6 +1718,12 @@ show as text. They are applied where text becomes output, not in the model:
   `shortID`, `displayPath` and the project helpers. The parsed messages keep the
   archived text, which copy and find use; find and the raw view escape in their
   own renderers (`findGlyph`, `rawDisplayText`).
+- The optional Markdown renderer decodes character references after input
+  escaping. `renderBody` falls back to escaped source for control-producing
+  numeric references. `safeMarkdownOutput` checks the complete styled result
+  before splitting it into rows. Only numeric SGR codes, tabs and line breaks
+  may accompany printable text. Clipboard writes go through `requestCopy`,
+  which checks stderr independently of stdout before sending OSC-52.
 - CLI: `renderShow` escapes the complete rendered text for both `text` and
   `markdown`; table cells and report lines go through `EscapeField`, mostly
   inside `shortUUID`, `displayPath`, `oneLine` and the project helpers.

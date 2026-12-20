@@ -152,8 +152,8 @@ type Model struct {
 	findEpoch   uint64 // root-issued identity; never reused after reopening a session
 
 	// clipOut is where the OSC-52 clipboard escape is written for the `c` key —
-	// os.Stderr in production (the same TTY as the renderer, but out-of-band), a
-	// buffer in tests. See copyToClipboard.
+	// os.Stderr in production, checked independently of stdout by requestCopy.
+	// Tests can inject an in-memory writer.
 	clipOut io.Writer
 	// action is the deferred CLI intent (restore/resume) recorded when the user
 	// presses r/R; Run returns it after the program exits so the CLI performs the
@@ -453,6 +453,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case modeRaw:
 			return m.updateRaw(msg)
 		}
+	case clipboardWriteFailedMsg:
+		return m.withError("clipboard write failed"), nil
 	case findResultMsg:
 		m.viewer = m.viewer.applyFindResult(msg, m.mode == modeView && !m.quitting)
 		return m, nil
@@ -909,8 +911,7 @@ func (m Model) updateView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m.withStatus("nothing to copy"), nil
 		}
-		return m.withStatus("copied current message (OSC-52 — terminal may not support clipboard)"),
-			copyToClipboard(m.clipOut, tm.Body)
+		return m.requestCopy(tm.Body)
 	}
 
 	var (
