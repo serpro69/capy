@@ -1,6 +1,6 @@
 # Reading archived conversations in the vault TUI
 
-[Issue #175](https://github.com/serpro69/capy/issues/175) · [Implementation plan](implementation.md) · [Tasks](tasks.md)
+[Issue #175](https://github.com/serpro69/capy/issues/175) · [Implementation plan](implementation.md) · [Tasks](tasks.md) · [Review decisions](review-resolution.md)
 
 A developer reopening a coding session wants to recover what they asked, what the assistant learned and which files changed. Today a command can occupy more screen space than the answer. Ordinary releases also show table syntax and emphasis markers literally. The reader should open directly on the conversation, with the evidence behind it one search or shortcut away.
 
@@ -45,8 +45,8 @@ Keep title, platform and existing project/path information available. Show the t
 Use the existing [platform decoders](../../../adr/031-transcript-model-seam-and-multi-platform-vault.md). Keep an unfiltered ordered series of viewer messages per open transcript. Each display element has an identity derived from transcript scope, original message ordinal and constituent part or detail. Filtered ordinals and row positions change as the reader navigates.
 
 - Each human entry, including a queued prompt, starts one turn through the next prompt boundary. Preamble content remains accessible. Turns and outlines belong to the active main, child or sidecar transcript.
-- Preserve ordered assistant prose, calls, executable inputs and launch points even when a call occurs between two pieces of prose. Hide empty assistant shells. Only explicit Codex assistant `commentary` is progress. Final, absent and unknown phases and unclassified Claude prose keep ordinary styling. Hiding progress affects prose alone.
-- A Claude reconstructed Edit/Write diff and a Codex recorded edit are edits. A failed, declined, unconfirmed, empty or incomplete Codex edit remains an edit even without hunks. Preserve existing diagnostics and completion rules. An ordinary patch call or output alone does not prove a change.
+- Preserve ordered assistant prose, calls, executable inputs and launch points even when a call occurs between two pieces of prose. For display and prose copy, separate distinct prose parts with a blank line. Preserve newlines within each part. Keep canonical search field offsets unchanged. If a boundary interrupts a fence, list or other continuous construct, preserve the original single separator across that construct in both paths. Hide empty assistant shells. Only explicit Codex assistant `commentary` is progress. Final, absent and unknown phases and unclassified Claude prose keep ordinary styling. Hiding progress affects prose alone.
+- Every decoded result with `Entry.Diff` is an edit on either platform, including a successful Codex `apply_patch` reconstructed without an event. Every Codex recorded file-change event also counts. A failed, declined, unconfirmed, empty or incomplete Codex edit remains an edit even without hunks. Preserve existing diagnostics and completion rules. An ordinary patch call or output alone does not prove a change.
 - Keep source-line provenance, subagent bindings, summary and body fields, and original byte offsets. Multiple messages can share a source line. Existing sidecar mapping and [exact captured session IDs](../../../adr/038-complete-session-id-wins-over-prefix.md) govern which transcript opens.
 
 ## Visibility and grouping
@@ -63,7 +63,16 @@ Preferences follow the reader across sessions and subagents during one TUI invoc
 | `m` | Rendered | Switch Markdown and plain text |
 | `?` | Closed | Show or dismiss contextual help |
 
-Hidden tools leave no placeholder, command summary or empty header. Grouped mode replaces a consecutive run of ordinary tool activity with a focusable row such as **12 tool calls · 5 reads · 3 searches · 4 commands**. Count invocations once, including calls with a separate input marker. Results never increment call counts. Use structured names and generic labels for unknown tools. Give result-only groups a result count. Prompts, prose, edits, system entries and subagent launches break runs even when filtered. Never move a result across an intervening message to pair it.
+Hidden tools leave no placeholder, command summary or empty header. Grouped mode replaces a consecutive run with a focusable row such as **12 tool calls · 5 reads · 3 searches · 4 commands**. Count each invocation once. A linked input or result adds no call. Use these exact tool names in fixed category order.
+
+| Label | Structured name |
+| --- | --- |
+| reads | `Read`, `NotebookRead` |
+| searches | `Grep`, `Glob`, `WebSearch`, `web_search` |
+| commands | `Bash`, `exec`, `exec_command`, `shell`, `shell_command` |
+| other | All remaining names, including unknown or absent names |
+
+Omit zero counts, use singular for one, and shorten the breakdown before the total. Count shell-wrapped searches as commands without inspecting arguments. An output-only group reads **N tool results**. Prompts, prose, edits, system entries and launches break runs even when filtered. For Codex use physical call lines and recorded edit anchors in the viewer, even when several calls belong to one decoded assistant entry. Keep linked details next to their calls. Preserve Claude's existing merged snapshot order. Never move a result across an intervening message to pair it.
 
 Enter or a click toggles one group in place. Its header remains available to close it. Expansion shows the same members as full mode. Full mode keeps existing compact summaries, inline results and expandable long or excluded payloads. Preserve the over-20-line or over-2,000-byte thresholds and special output and diff rules. Edit and launch markers stay separate. A transcript with no visible elements shows a small empty state with toggle hints.
 
@@ -71,14 +80,20 @@ Enter or a click toggles one group in place. Its header remains available to clo
 
 Use **structured transcripts with cached layouts and visible-row composition**. Compute exact heights from rendered rows.
 
+Show the first readable, escaped plain layout promptly. Compute expensive Markdown layouts away from Update, including opening, width changes, mode switches and newly revealed prose. During reflow keep the previous frame clipped to fit with a pending indicator. Navigation stays live. Apply the newest valid result at the reader's current anchor. A slow or superseded result must never move the reader back or enable a click on displaced text.
+
 1. Derive visible elements from ordered source data, preferences, local expansions and temporary reveals.
 2. Lay out changed or newly needed messages. Cache immutable rows by owning element, effective width, rendering mode and style or content variant. Keep one working width and mode per frame. Drop superseded variants and release discarded frames. Focus and selection affect only painting.
 3. Maintain visible row ranges and marker positions. Compose the viewport from intersecting rows. Avoid rebuilding a transcript-sized string for focus changes. Each display row occupies one terminal line.
 4. Capture the reading element and its offset before reflow. Preserve the exact offset for an unchanged layout. When rows change, restore the element and clamp its offset. If hidden, use the nearest preceding visible element, then the following one. Clamp at the bottom. Keep marker focus and search occurrence distinct from reading position.
 
-Glamour ships in the normal FTS5 build. Use minimal margins, clear headings, emphasis, inline code, aligned tables and highlighted fenced code. Display Mermaid as source. Keep tool input, results, system content and diffs out of Markdown. Render complete prose together when possible. Preserve fences, lists and reference links across text parts. When visible activity interrupts a Markdown construct, use literal prose for the affected message to preserve order. A renderer failure shows escaped readable source and a bounded diagnostic.
+**Decision on process startup.** Ship Glamour in the normal FTS5 build after the reader work passes its integration checks. Accept the observed Linux cost of about 9.5 ms per fresh process and 9.9 MB of binary size for Markdown without a custom build. This affects short-lived hooks and server startup even when the viewer never opens. Measure actual hook routes before release and revisit this decision on a materially larger regression or a missed hook deadline. See [measurements](review-resolution.md#process-and-layout-measurements).
 
-Wrap prose. Preserve wide code and tables as horizontally scrollable content. Pan the first visible overflowing region from the viewport top using `h` and `l`, reset with `0`. Show an overflow cue. Surrounding prose stays fixed.
+Use the existing terminal-adaptive ANSI 16-color palette for prose and syntax tokens, with readable light, dark and monochrome presentations. Use minimal margins, clear headings, emphasis, inline code, aligned tables and highlighted fenced code. Display Mermaid as source. Keep tool input, results, system content and diffs out of Markdown. Render complete prose together when possible. Preserve fences, lists and reference links across text parts. When visible activity interrupts a Markdown construct, use literal prose for the affected message to preserve order. A renderer failure shows escaped readable source and a bounded diagnostic.
+
+Wrap prose. Preserve code rows before document wrapping. A table whose natural width exceeds its column budget displays as aligned, unwrapped escaped source with all cells intact. Pan **all visible overflowing regions** with `h` and `l`, clamping each independently to its own extent. Reset the visible regions with `0`. Show an overflow cue. Surrounding prose stays fixed. This keeps a second wide region reachable even when the entire transcript fits on screen.
+
+Large fenced or indented blocks bypass Glamour's repeated string concatenation. Show escaped literal rows with pan and copy intact. The [implementation limits](implementation.md#wide-content-policy) also bound highlighting work. Preserve significant spaces while removing synthetic right padding before caching.
 
 ## Navigation
 
@@ -106,14 +121,14 @@ Direct edit jumps and global search use the same temporary reveal policy. Global
 
 ## Mouse and clipboard
 
-Mouse reporting defaults on. `--no-mouse` on TUI launches leaves selection to the terminal. Wheel events scroll the active view. A stationary click opens or toggles the intended marker or accepts an outline row. A drag never activates a marker. Modal input blocks actions on underlying content.
+Mouse reporting defaults on. `--no-mouse` on TUI launches leaves selection to the terminal. Wheel events scroll the active view. Program-wide capture can suppress native selection on lists, search results, raw views and dialogs, where application drag selection is unavailable. Some terminals support Shift+drag to bypass capture. Document that this is terminal-dependent. `--no-mouse` also disables wheel, clicks and automatic copying. Ship the complete mouse increment separately from the keyboard reader. A stationary click opens or toggles the intended marker or accepts an outline row. A drag never activates a marker. Modal input blocks actions on underlying content.
 
 Dragging across transcript or detail rows selects displayed text. Track grapheme boundaries and display cells through clipping, horizontal offsets, wrapping and wide or combining characters. Scroll at the edge while dragging. Preserve the highlighted range through ordinary scrolling. Clear it on a new click, target or layout change, including resize. A completed nonempty drag automatically requests one copy on release. A simple click or interrupted drag sends nothing.
 
 - With a selection, `c` repeats the selected displayed text. Preserve displayed line breaks and meaningful spaces. Exclude padding, borders, focus and highlight decorations and terminal style sequences. Never include filtered content outside the displayed range.
 - Otherwise `c` copies the original decoded message at the viewport top, including Markdown syntax. For mixed assistant prose copy the ordered prose without injected command summaries. On a tool or edit detail copy the underlying detail. A synthetic group header has no message body. Offer an expansion hint there.
 
-Use existing local OSC-52 delivery. Report that a copy was requested, surface write failures and avoid claiming that the terminal accepted it. Archived content can contain secrets. Document automatic copy and the opt-out. Escape untrusted terminal text and ensure only application styling and intentional clipboard operations generate terminal controls.
+Both explicit and release-triggered copies require a verified terminal on the actual OSC-52 destination, stderr. If stderr is redirected or unavailable, skip delivery with a visible reason. Never fall back to stdout or a log. Report that a copy was requested, surface write failures and avoid claiming that the terminal accepted it. Archived content can contain secrets. Document automatic copy and the opt-out. Escape untrusted text before rendering. Reject control-producing numeric entities before they can mimic styling. Validate final Markdown output before any clipping, caching or display. Fall back to escaped source on unsafe output. Only trusted numeric SGR styling may survive as escape sequences.
 
 ## Assumptions
 
@@ -133,5 +148,8 @@ Use existing local OSC-52 delivery. Report that a copy was requested, surface wr
 
 - **Extend the eager viewer in place (A).** Replacing the full viewport still joins and scans every line even on marker focus. Shared structured identities are needed across visibility, search and copying.
 - **Virtualize all layout (C).** Unmeasured rows complicate exact jumps, bottom clamping and off-screen selection. No comparative measurement establishes a need for that cost. Reconsider only if profiling identifies a concrete limit.
+
+- **Renderer without Chroma.** A custom Goldmark renderer could avoid eager lexer and theme initialization. The team accepted the measured overhead to reuse working styling and highlighting. Retaining a build-time opt-in would keep the default release gap.
+- **Wheel-only or opt-in mouse.** Wheel-only leaves drag and marker interaction unresolved. Opt-in preserves native selection but obscures the approved interaction defaults. Keep default capture with the documented escape hatch once the whole mouse increment is verified.
 
 The [implementation plan](implementation.md#deferred-work) records deferred UX ideas separately.
