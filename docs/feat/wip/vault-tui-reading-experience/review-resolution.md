@@ -2,7 +2,7 @@
 
 [Design](design.md) · [Implementation plan](implementation.md) · [Updated tasks](tasks.md)
 
-Two reviews raised 19 findings against the documents at `c8442d0`. Two pairs overlap, leaving 17 decisions. R1 uses the first review's numbers. R2 numbers each priority in the supplied order. Task numbers below refer to the revised plan. Evidence came from the code at `8a0c910`, the pinned modules and synthetic Linux probes. A design resolution specifies work for implementation. Only the current terminal-output and clipboard defects have been fixed in production code in this pass.
+Two reviews raised 19 findings against the documents at `c8442d0` (“Design vault tui reading experience”). Two pairs overlap, leaving 17 decisions. R1 uses the first review's numbers. R2 numbers each priority in the supplied order. Task numbers below refer to the revised plan. Evidence came from the code at `8a0c910`, the pinned modules and synthetic Linux probes. A design resolution specifies work for implementation. The production fixes for terminal output and clipboard delivery landed in `5600310` (“Guard vault clipboard writes and Markdown terminal output”). The remaining reader features are planned. The [readiness check](#implementation-readiness) records follow-up corrections.
 
 ## Findings and decisions
 
@@ -40,7 +40,7 @@ Linux amd64, Intel i7-11800H. Same checkout and CGO, FTS5 versus FTS5 plus Glamo
 
 Three paired rounds with plain first. Unstripped binaries measured 28,415,312 and 38,288,392 bytes. Initialization tracing attributed 3.6 ms to lexers and 4.3 ms to styles on the traced rich launch. The direct hook probes piped a synthetic Read event into `hook pretooluse` in a temporary project and measured process exit. The generated-command comparison used an isolated temporary project, a synthetic Bash event for `pwd` and the commands installed by `capy setup --project`. Both builds used the same owner. After warmup all invocations exited successfully with identical empty responses. The full suite was running concurrently. Mean increases through the wrappers were 11.9 ms for Claude and 11.6 ms for Codex. This measures the configured commands, not client trust or activation. Repeat the [release protocol](implementation.md#performance-and-evidence) before rollout.
 
-`BenchmarkReaderMarkdownLayout` in `internal/vault/tui/reader_markdown_bench_test.go` uses GOMAXPROCS=2 and one iteration per case with the current automatic style. The probe exercises ordinary assistant rendering. Each width is a separate layout. It excludes storage, terminal paint and input scheduling.
+These measurements used `BenchmarkReaderMarkdownLayout` in `internal/vault/tui/reader_markdown_bench_test.go` with `GOMAXPROCS=2`, one iteration per case and the existing automatic style. The probe exercises ordinary assistant rendering. Each width is a separate layout. It excludes storage, terminal paint and input scheduling.
 
 | Workload | 99 columns | 79 columns | Row bytes / source byte at 99 |
 | --- | ---: | ---: | ---: |
@@ -57,4 +57,14 @@ Both new regressions failed before the changes. The default and tagged TUI suite
 
 The first full run exceeded the capture deadline. In the longer run, `make test` reached Go's ten-minute CLI package timeout during `TestVaultDeletionSurvivesStartupSweep`. That test, the CLI TUI cases and all later CLI tests passed in separate runs. Isolating HOME also hid the Rust toolchain. All affected executor and server tests passed with the compiler path restored. These focused results do not establish a passing single full run.
 
-**Independent repository issue.** `TestMergedArtifactsAreIdempotent` still fails on `.claude/settings.local.json` and `.codex/config.toml`. The focused platform run reproduced both failures. The files and `internal/platform` are unchanged from `8a0c910` and the platform test dependency list excludes the viewer. Leave those installation settings untouched in this feature. A separate setup change should reconcile the drift guard's Claude settings target with the committed hook location and preserve the Codex argument formatting on an unchanged merge. Recheck both generator and committed artifacts together.
+**Independent repository issue at the reviewed baseline.** `TestMergedArtifactsAreIdempotent` still fails on `.claude/settings.local.json` and `.codex/config.toml`. The focused platform run reproduced both failures. The files and `internal/platform` are unchanged from `8a0c910` and the platform test dependency list excludes the viewer. Leave those installation settings untouched in this feature. A separate setup change should reconcile the drift guard's Claude settings target with the committed hook location and preserve the Codex argument formatting on an unchanged merge. Recheck both generator and committed artifacts together.
+
+## Implementation readiness
+
+A follow-up pass checked the four documents against the current reader, tests and build workflows. Start with the [baseline and focus work](implementation.md#1-paint-marker-focus-on-visible-rows). The [dependency graph](tasks.md#dependency-graph) now schedules checks requiring several filters only after those filters exist.
+
+- **Identity and state.** Use explicit display ranges for physical ordering. Preserve canonical search order. Recheck suspended frames against current preferences even at unchanged widths. Verify that the first plain frame already respects visibility.
+- **Measurement.** The historical benchmark measured independent widths. A separate same-viewer resize exercises reflow. Retain a pre-switch plain binary so the release comparison still measures the startup difference after the compatibility build becomes an alias.
+- **Clipboard.** A delayed write failure could replace the status of a newer copy request. The regression test reproduced it. Sent requests are now numbered and only the latest one reports a failure. That failure still appears after other keys or after leaving the viewer. Both TUI suites, the focused tagged race checks and tagged TUI vet passed after this correction.
+
+The block-aware rendering path, target-machine performance and real terminal gestures still need implementation evidence. Tasks 13, 17–18 and 21–24 specify the checks and fallbacks. None requires a decision before starting Task 1.
