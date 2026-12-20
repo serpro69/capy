@@ -42,7 +42,7 @@ func osc52Sequence(s string) string {
 	return "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(s)) + "\x07"
 }
 
-type clipboardWriteFailedMsg struct{}
+type clipboardWriteFailedMsg struct{ request uint64 }
 
 // A terminal on stdout says nothing about stderr. Never send reversible
 // archive content to a redirected file or pipe.
@@ -50,14 +50,12 @@ func (m Model) requestCopy(text string) (tea.Model, tea.Cmd) {
 	if f, ok := m.clipOut.(*os.File); ok && !term.IsTerminal(int(f.Fd())) {
 		return m.withError("cannot copy: stderr is not a terminal"), nil
 	}
-	return m.withStatus("copy requested (OSC-52 delivery unconfirmed)"), copyToClipboard(m.clipOut, text)
-}
-
-func copyToClipboard(w io.Writer, text string) tea.Cmd {
-	return func() tea.Msg {
+	m.copyRequest++
+	w, request := m.clipOut, m.copyRequest
+	return m.withStatus("copy requested (OSC-52 delivery unconfirmed)"), func() tea.Msg {
 		seq := osc52Sequence(text)
 		if n, err := io.WriteString(w, seq); err != nil || n != len(seq) {
-			return clipboardWriteFailedMsg{}
+			return clipboardWriteFailedMsg{request: request}
 		}
 		return nil
 	}

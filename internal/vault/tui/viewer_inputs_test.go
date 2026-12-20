@@ -173,13 +173,12 @@ func TestViewerCodeInputCopyRawChildReturn(t *testing.T) {
 	m = appFindKey(t, m, "]")
 	m = appFindKey(t, m, "enter")
 	require.Equal(t, viewerTargetTool, m.viewer.target.kind)
-	var clipboard, want bytes.Buffer
+	var clipboard bytes.Buffer
 	m.clipOut = &clipboard
 	next, cmd := m.Update(keyMsg("c"))
 	m = next.(Model)
 	runCmds(cmd)
-	runCmds(copyToClipboard(&want, code))
-	assert.Equal(t, want.String(), clipboard.String())
+	assert.Equal(t, osc52Sequence(code), clipboard.String())
 	before := m.viewer.target
 	m = openRaw(t, m)
 	m.raw.vp.Width, m.raw.vp.Height = 8000, m.raw.vp.TotalLineCount()

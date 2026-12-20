@@ -191,9 +191,7 @@ func TestViewerTargetsConsumers(t *testing.T) {
 	msg, ok := m.viewer.currentMessage()
 	require.True(t, ok)
 	runCmds(cmd)
-	var wantClipboard bytes.Buffer
-	runCmds(copyToClipboard(&wantClipboard, msg.Body))
-	assert.Equal(t, wantClipboard.String(), clipboard.String())
+	assert.Equal(t, osc52Sequence(msg.Body), clipboard.String())
 	assert.NotEmpty(t, clipboard.String())
 	before := append([]byte(nil), m.viewer.subagentBytes("xyz")...)
 	m = openRaw(t, m)

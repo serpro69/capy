@@ -155,6 +155,9 @@ type Model struct {
 	// os.Stderr in production, checked independently of stdout by requestCopy.
 	// Tests can inject an in-memory writer.
 	clipOut io.Writer
+	// copyRequest numbers the copy requests sent to clipOut. A write failure
+	// that arrives late is reported only while its request is still the latest.
+	copyRequest uint64
 	// action is the deferred CLI intent (restore/resume) recorded when the user
 	// presses r/R; Run returns it after the program exits so the CLI performs the
 	// exec with a restored terminal. ActionNone until requested.
@@ -454,6 +457,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateRaw(msg)
 		}
 	case clipboardWriteFailedMsg:
+		if msg.request != m.copyRequest {
+			return m, nil // a newer copy request owns the status
+		}
 		return m.withError("clipboard write failed"), nil
 	case findResultMsg:
 		m.viewer = m.viewer.applyFindResult(msg, m.mode == modeView && !m.quitting)

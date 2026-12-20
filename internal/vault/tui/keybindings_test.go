@@ -353,6 +353,42 @@ func TestClipboardWriteFailure(t *testing.T) {
 	require.Equal(t, "clipboard write failed", next.(Model).status)
 }
 
+func TestClipboardFailureCannotReplaceNewerStatus(t *testing.T) {
+	m, _ := newTestApp(t, Options{})
+	m = press(t, m, "enter")
+	m.clipOut = frameWriterFunc(func([]byte) (int, error) { return 0, nil })
+	first, cmd := m.Update(keyMsg("c"))
+	failure := cmd()
+	require.NotNil(t, failure)
+
+	m = first.(Model)
+	m.clipOut = &bytes.Buffer{}
+	second, cmd := m.Update(keyMsg("c"))
+	require.Empty(t, runCmds(cmd))
+	after, _ := second.Update(failure)
+	require.Equal(t, second.(Model).status, after.(Model).status)
+	require.False(t, after.(Model).statusErr)
+}
+
+func TestClipboardFailureSurvivesOtherKeys(t *testing.T) {
+	m, _ := newTestApp(t, Options{})
+	m = press(t, m, "enter")
+	m.clipOut = frameWriterFunc(func([]byte) (int, error) { return 0, errors.New("failed") })
+	next, cmd := m.Update(keyMsg("c"))
+	failure := cmd()
+	require.NotNil(t, failure)
+
+	scrolled := press(t, next.(Model), "j")
+	require.Empty(t, scrolled.status)
+	after, _ := scrolled.Update(failure)
+	require.Equal(t, "clipboard write failed", after.(Model).status)
+
+	back := press(t, next.(Model), "q")
+	require.Equal(t, modeList, back.mode)
+	after, _ = back.Update(failure)
+	require.Equal(t, "clipboard write failed", after.(Model).status)
+}
+
 func TestViewer_CurrentMessage(t *testing.T) {
 	v := loadedViewer(t)
 	msg, ok := v.currentMessage()
