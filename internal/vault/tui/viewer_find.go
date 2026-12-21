@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/serpro69/capy/internal/vault"
@@ -30,7 +29,6 @@ type findViewState struct {
 	fuzzy           bool // accepted line: hits are its individual rune spans
 
 	normal      renderedTranscript
-	normalVP    viewport.Model
 	normalWidth int
 }
 
@@ -142,7 +140,7 @@ func (m viewerModel) startFind() viewerModel {
 	}
 	snapshot := m.targetSnapshot()
 	if !m.find.view.plain {
-		m.find.view.normal, m.find.view.normalVP = m.active, m.vp
+		m.find.view.normal = m.active
 		m.find.view.normalWidth = snapshot.frame.wrapWidth
 		// First entry needs a normal-render restoration source too.
 		snapshot.frame.find.view = m.find.view
@@ -242,14 +240,10 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 		if f.normalWidth != r.width {
 			f.normal = renderTranscript(r.platform, f.normal.messages, r.styles, r.width)
 			f.normalWidth = r.width
-			f.normalVP = viewport.New(r.width, 1)
-			f.normalVP.SetContent(f.normal.content())
 		}
 		f.query, f.hits, f.selected, f.plain = "", nil, -1, false
 		f.fuzzy = false
-		if r.anchor.message < len(f.normal.msgRowStart) {
-			result.offset = f.normal.msgRowStart[r.anchor.message]
-		}
+		result.offset = f.normal.rowForMessage(r.anchor.message)
 		result.err = ctx.Err()
 		return result
 	}
@@ -362,18 +356,9 @@ func (m viewerModel) applyFindResult(result findResultMsg, apply bool) viewerMod
 func (m viewerModel) showFindView(offset int) viewerModel {
 	f := m.find.view
 	if f.plain {
-		m.active, m.vp = f.projection.transcript, f.projection.viewport
-	} else {
-		m.active, m.vp = f.normal, f.normalVP
+		return m.withLayout(f.projection.transcript, f.projection.width, offset)
 	}
-	if f.plain {
-		m.wrapWidth = f.projection.width
-	} else {
-		m.wrapWidth = f.normalWidth
-	}
-	m.vp.Width, m.vp.Height = m.width, m.viewportHeight()
-	m.vp.SetYOffset(offset)
-	return m
+	return m.withLayout(f.normal, f.normalWidth, offset)
 }
 
 func (m viewerModel) invalidateFind() viewerModel {
@@ -403,8 +388,7 @@ func (m viewerModel) cancelFind() viewerModel {
 	m.find = controller
 	m.find.view = snapshot.frame.find.view
 	m.find.wrapped = snapshot.frame.find.wrapped
-	m.vp.Width, m.vp.Height = m.width, m.viewportHeight()
-	m.vp.SetYOffset(m.vp.YOffset)
+	m.vp.resize(m.viewportHeight())
 	if snapshot.frame.wrapWidth == m.contentWidth() && !snapshot.normalRestore {
 		m.find.applied = m.find.id()
 		return m
@@ -446,12 +430,8 @@ func (m viewerModel) clearFindAt(anchor findPosition) viewerModel {
 		return m.queueFind("", anchor, anchor, false, true)
 	}
 	m.find.view.plain = false
-	offset := 0
-	if anchor.message < len(m.find.view.normal.msgRowStart) {
-		offset = m.find.view.normal.msgRowStart[anchor.message]
-	}
 	m.find.applied = m.find.id()
-	return m.showFindView(offset)
+	return m.showFindView(m.find.view.normal.rowForMessage(anchor.message))
 }
 
 func (m viewerModel) clearFind() viewerModel {

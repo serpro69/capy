@@ -131,6 +131,55 @@ func TestReaderFixture(t *testing.T) {
 }
 
 func TestReaderFocusLatency(t *testing.T) {
+	readerLatency(t, func(t *testing.T, m Model) {
+		layout := m.viewer.active
+		if len(layout.markers) < 100 {
+			t.Fatal("not enough focus targets")
+		}
+		pos := 0
+		measureFindLatency(t, "focus", func() time.Duration {
+			next, cmd := m.Update(keyMsg("]"))
+			if cmd != nil {
+				t.Fatal("focus scheduled unexpected work")
+			}
+			m = next.(Model)
+			screen := m.View()
+			row := layout.rowForMarker(pos)
+			want := strings.Replace(ansi.Strip(layout.rows[row]), "▸", "▶", 1)
+			if m.viewer.focusedMarker != pos || !m.viewer.focusedMarkerVisible() ||
+				!strings.Contains(ansi.Strip(strings.Split(screen, "\n")[1+row-m.viewer.vp.YOffset]), want) {
+				t.Fatalf("wrong focus or painted row for marker %d", pos)
+			}
+			pos++
+			return 0
+		})
+	})
+}
+
+func TestReaderScrollLatency(t *testing.T) {
+	readerLatency(t, func(t *testing.T, m Model) {
+		rows := m.viewer.active.rows
+		step := m.viewer.vp.Height / 2
+		top := 0
+		measureFindLatency(t, "scroll", func() time.Duration {
+			next, cmd := m.Update(keyMsg("pgdown"))
+			if cmd != nil {
+				t.Fatal("scroll scheduled unexpected work")
+			}
+			m = next.(Model)
+			screen := strings.Split(m.View(), "\n")
+			top += step
+			if m.viewer.vp.YOffset != top || m.viewer.focusedMarker != -1 ||
+				strings.TrimSpace(ansi.Strip(screen[1])) != strings.TrimSpace(ansi.Strip(rows[top])) {
+				t.Fatalf("wrong scroll position or painted row at %d", top)
+			}
+			return 0
+		})
+	})
+}
+
+func readerLatency(t *testing.T, measure func(*testing.T, Model)) {
+	t.Helper()
 	if os.Getenv("CAPY_FIND_BENCH") != "1" {
 		t.Skip("opt-in reference workload: CAPY_FIND_BENCH=1")
 	}
@@ -148,26 +197,7 @@ func TestReaderFocusLatency(t *testing.T) {
 			_ = m.View()
 			layout := m.viewer.active
 			t.Logf("rows=%d markers=%d", len(layout.rows), len(layout.markers))
-			if len(layout.markers) < 100 {
-				t.Fatal("not enough focus targets")
-			}
-			pos := 0
-			measureFindLatency(t, "focus", func() time.Duration {
-				next, cmd := m.Update(keyMsg("]"))
-				if cmd != nil {
-					t.Fatal("focus scheduled unexpected work")
-				}
-				m = next.(Model)
-				screen := m.View()
-				row := layout.rowForMarker(pos)
-				want := strings.Replace(ansi.Strip(layout.rows[row]), "▸", "▶", 1)
-				if m.viewer.focusedMarker != pos || !m.viewer.focusedMarkerVisible() ||
-					!strings.Contains(ansi.Strip(strings.Split(screen, "\n")[1+row-m.viewer.vp.YOffset]), want) {
-					t.Fatalf("wrong focus or painted row for marker %d", pos)
-				}
-				pos++
-				return 0
-			})
+			measure(t, m)
 		})
 	}
 }
