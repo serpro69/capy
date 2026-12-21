@@ -123,18 +123,29 @@ func (m viewerModel) setActive(rt renderedTranscript, yOffset int) viewerModel {
 	m.active = rt
 	m.wrapWidth = m.contentWidth()
 	m.focusedMarker = -1
-	m.vp.SetContent(m.viewportContent())
+	m.vp.SetContent(rt.content())
 	m.vp.SetYOffset(yOffset)
 	return m
 }
 
-// viewportContent is the active transcript's content with the focused marker row
-// (if any) re-styled as focused. Computing the focus overlay at content time —
-// rather than mutating the rows slice — avoids aliasing the backing array shared
-// between active and suspended frames. The per-keystroke copy is cheap (a slice of string
-// headers).
-func (m viewerModel) viewportContent() string {
-	return m.active.focusedContent(m.styles, m.focusedMarker)
+// normalViewport paints the current window without modifying the prepared
+// rows shared with suspended frames. The viewport still owns scroll bounds.
+func (m viewerModel) normalViewport() string {
+	focus := m.active.rowForMarker(m.focusedMarker)
+	rows := make([]string, m.vp.Height)
+	for i := range rows {
+		row := m.vp.YOffset + i
+		if row >= len(m.active.rows) {
+			break
+		}
+		line := m.active.rows[row]
+		if row == focus {
+			line = m.active.focusedRows[m.focusedMarker]
+		}
+		// Preserve the viewport's tab expansion before clipping rich text.
+		rows[i] = fitRow(line, m.width)
+	}
+	return strings.Join(rows, "\n")
 }
 
 func (m viewerModel) setSize(width, height int) viewerModel {
@@ -163,7 +174,7 @@ func (m viewerModel) setSize(width, height int) viewerModel {
 	anchor := m.findReadingAnchor()
 	m.active = renderTranscript(m.activePlatform(), m.active.messages, m.styles, m.contentWidth())
 	m.wrapWidth = m.contentWidth()
-	m.vp.SetContent(m.viewportContent())
+	m.vp.SetContent(m.active.content())
 	m.vp.SetYOffset(m.rowForMessage(anchor.message))
 	return m
 }
@@ -277,12 +288,6 @@ func (m viewerModel) focusMarker(delta int) viewerModel {
 		next = m.active.markerFromViewport(m.vp.YOffset, delta)
 	}
 	m.focusedMarker = next
-	// Re-render so the newly-focused marker is highlighted (not just scrolled into
-	// view). Then scroll only if it's off-screen — focusedMarkerVisible now reports
-	// on `next`, since m.focusedMarker == next.
-	if !m.find.view.plain {
-		m.vp.SetContent(m.viewportContent())
-	}
 	if !m.focusedMarkerVisible() {
 		if row := m.active.rowForMarker(next); row >= 0 {
 			m.vp.SetYOffset(row)
@@ -347,7 +352,7 @@ func (m viewerModel) View() string {
 	if m.hasOriginalPath() {
 		rows = append(rows, fitRow(m.styles.StatusBar.Render("Original path: "+displayPath(m.sess.ProjectPath)), m.width))
 	}
-	return strings.Join(append(rows, m.vp.View(), m.helpLine()), "\n")
+	return strings.Join(append(rows, m.normalViewport(), m.helpLine()), "\n")
 }
 
 func (m viewerModel) hasOriginalPath() bool {

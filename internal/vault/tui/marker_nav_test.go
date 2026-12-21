@@ -50,6 +50,69 @@ func multiMarkerSession(t *testing.T) vault.Session {
 	return vault.Session{UUID: "multimark0000000", Title: "multi marker nav", RawJSONL: jsonlLines(t, lines...)}
 }
 
+func TestViewer_FocusAfterTabbedProse(t *testing.T) {
+	v := findTestViewer(t, []vault.TranscriptMessage{
+		{Role: vault.RoleAssistant, Body: "this\tthat"},
+		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "next"},
+	}, 30, 12).focusMarker(1)
+
+	screen := v.View()
+	assert.NotContains(t, screen, "\t")
+	assert.Contains(t, screen, "this    that")
+	rows := strings.Split(screen, "\n")
+	require.Len(t, rows, v.height)
+	for _, row := range rows {
+		assert.LessOrEqual(t, displayWidth(row), v.width)
+	}
+	assert.Contains(t, rows[1+v.active.rowForMarker(0)], "▶ next")
+}
+
+func TestViewer_FocusPaintsOnlyVisibleRows(t *testing.T) {
+	v := findTestViewer(t, []vault.TranscriptMessage{
+		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "first", Body: "a\nb"},
+		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "second", Body: "c"},
+		{Role: vault.RoleTool, Body: strings.Repeat("filler\n", 10)},
+		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "last", Body: "d"},
+	}, 60, 7)
+	base := v.active.content()
+	// In the pinned viewport, ScrollDown returns a slice of the installed
+	// lines. Probe a fixed line on a copy. Even an identical SetContent
+	// replaces that backing array, without needing a production test hook.
+	installed := func(v viewerModel) *string {
+		v.vp.GotoTop()
+		return &v.vp.ScrollDown(1)[0]
+	}
+	previous := installed(v)
+	replacements := 0
+	step := func(key, label string, offset int) {
+		t.Helper()
+		v, _, _ = v.Update(keyMsg(key))
+		screen := v.View()
+		if current := installed(v); current != previous {
+			replacements++
+			previous = current
+		}
+		assert.Equal(t, offset, v.vp.YOffset)
+		assert.Equal(t, base, v.active.content())
+		assert.Equal(t, v.vp.Height+viewerChromeRows, strings.Count(screen, "\n")+1)
+		if label == "" {
+			assert.NotContains(t, screen, "▶")
+			return
+		}
+		assert.Equal(t, 1, strings.Count(screen, "▶"))
+		assert.Contains(t, screen, "▶ "+label)
+	}
+	bottom := len(v.active.rows) - v.vp.Height
+	step("]", "first  ⋯ 2 line(s)", 0)
+	step("]", "second", 0)
+	step("G", "", bottom)
+	step("g", "second", 0)
+	step("]", "last", bottom)
+	step("]", "first", 0)
+	step("[", "last", bottom)
+	assert.Zero(t, replacements, "focus must reuse the installed document")
+}
+
 // TestViewer_FocusMarkerResolvesFromViewport is the core A4 behavior: once the
 // focused marker has scrolled out of view, ]/[ pick the next/prev marker relative
 // to the current viewport — not by replaying from a stale focusedMarker±1.

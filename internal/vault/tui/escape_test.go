@@ -49,7 +49,7 @@ func TestTranscriptRowsEscapeControlSequences(t *testing.T) {
 		rt := renderTranscript(vault.PlatformClaudeCode, messages, DefaultStyles(), width)
 		requireInert(t, "transcript rows", rt.content())
 		for focused := range rt.markers {
-			requireInert(t, "focused marker", rt.focusedContent(DefaultStyles(), focused))
+			requireInert(t, "focused marker", rt.focusedRows[focused])
 		}
 		if !strings.Contains(rt.content(), `\x1b]52;c;ZXZpbA==\a`) {
 			t.Errorf("width %d: the sequence should stay readable as text:\n%s", width, rt.content())

@@ -101,7 +101,9 @@ func TestMarkerRow_ChildUUIDLabel(t *testing.T) {
 	row := st.markerRow(child, false)
 	assert.Contains(t, row, "subagent "+shortID(codexChildID)+": review")
 	assert.Contains(t, row, "(enter to open)")
-	assert.Equal(t, row, st.markerRowFor(child, false), "the focus-overlay dispatch renders the same label")
+	rt := renderTranscript(vault.PlatformCodex, []vault.TranscriptMessage{child}, st, 80)
+	assert.Equal(t, row, rt.rows[0])
+	assert.Equal(t, st.markerRow(child, true), rt.focusedRows[0])
 
 	claude := vault.TranscriptMessage{Role: vault.RoleSubagent, Body: "explore", AgentID: "agent-xyz", Openable: true}
 	assert.Contains(t, st.markerRow(claude, false), "subagent "+shortID("agent-xyz")+": explore",

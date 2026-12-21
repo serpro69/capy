@@ -40,7 +40,8 @@ type renderedTranscript struct {
 	messages    []vault.TranscriptMessage
 	rows        []string // display rows; one line each (see INVARIANT) — join with "\n" for the viewport
 	msgRowStart []int    // msgRowStart[i] = first row index of messages[i]
-	markers     []int    // indices into messages that are openable RoleSubagent markers
+	markers     []int    // message indices of openable markers
+	focusedRows []string // normal layout only, indexed by marker position
 }
 
 // renderTranscript styles parsed messages into wrapped display rows for a
@@ -56,6 +57,7 @@ func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st S
 		if m.Role == vault.RoleSubagent {
 			if m.Openable {
 				out.markers = append(out.markers, i)
+				out.focusedRows = append(out.focusedRows, st.markerRow(m, true))
 			}
 			out.rows = append(out.rows, st.markerRow(m, false))
 			continue
@@ -65,7 +67,9 @@ func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st S
 		// (viewer.openInlineContent).
 		if m.Role == vault.RoleTool && m.Collapsed {
 			out.markers = append(out.markers, i)
-			out.rows = append(out.rows, st.toolMarkerRow(m, false))
+			label := toolMarkerLabel(m) // count the body once for both styles
+			out.rows = append(out.rows, st.MarkerOpenable.Render("▸ "+label))
+			out.focusedRows = append(out.focusedRows, st.MarkerFocused.Render("▶ "+label))
 			continue
 		}
 		out.rows = append(out.rows, st.transcriptMessageHeader(m, p))
@@ -85,24 +89,6 @@ func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st S
 // content joins the rows into a single string for viewport.SetContent.
 func (r renderedTranscript) content() string {
 	return strings.Join(r.rows, "\n")
-}
-
-// focusedContent overlays marker focus without changing immutable base rows.
-// Search restoration also calls this in its worker when focus changed while the
-// normal viewport was suspended.
-func (r renderedTranscript) focusedContent(st Styles, focused int) string {
-	if focused < 0 || focused >= len(r.markers) {
-		return r.content()
-	}
-	mi := r.markers[focused]
-	row := r.msgRowStart[mi]
-	if row < 0 || row >= len(r.rows) {
-		return r.content()
-	}
-	rows := make([]string, len(r.rows))
-	copy(rows, r.rows)
-	rows[row] = st.markerRowFor(r.messages[mi], true)
-	return strings.Join(rows, "\n")
 }
 
 // rowForLine maps a source JSONL line index to the row to scroll to: the start
@@ -238,25 +224,9 @@ func (s Styles) markerRow(m vault.TranscriptMessage, focused bool) string {
 	}
 }
 
-// markerRowFor renders an openable marker for either kind: a subagent launch
-// point or a collapsed tool_result (A1). The dispatch keeps viewportContent's
-// focus-overlay agnostic to which kind a focused marker is. renderTranscript
-// builds the initial (unfocused) rows by calling markerRow/toolMarkerRow directly
-// — it already branches on role there — so this helper only handles the focused
-// re-render (viewportContent passes focused=true).
-func (s Styles) markerRowFor(m vault.TranscriptMessage, focused bool) string {
-	if m.Role == vault.RoleTool {
-		return s.toolMarkerRow(m, focused)
-	}
-	return s.markerRow(m, focused)
-}
-
-// toolMarkerRow renders a collapsed tool_result as an openable marker, styled like
-// an openable subagent marker so the same focus/open affordances apply. The full
-// body lives on the message (TranscriptMessage.Body) for the open target
-// (viewer.openInlineContent). A diff marker (A3) shows the "(+a −b)" stat already
-// baked into ToolSummary; any other collapsed result shows the omitted line count.
-func (s Styles) toolMarkerRow(m vault.TranscriptMessage, focused bool) string {
+// toolMarkerLabel keeps the full result behind the marker. Diff summaries
+// already include their stats, other results show the omitted line count.
+func toolMarkerLabel(m vault.TranscriptMessage) string {
 	label := singleLine(m.ToolSummary)
 	if label == "" {
 		label = "tool result"
@@ -264,10 +234,7 @@ func (s Styles) toolMarkerRow(m vault.TranscriptMessage, focused bool) string {
 	if !m.Diff {
 		label = fmt.Sprintf("%s  ⋯ %d line(s)", label, strings.Count(m.Body, "\n")+1)
 	}
-	if focused {
-		return s.MarkerFocused.Render("▶ " + label + "  (enter to expand)")
-	}
-	return s.MarkerOpenable.Render("▸ " + label + "  (enter to expand)")
+	return label + "  (enter to expand)"
 }
 
 // renderDiffBody styles reconstructed unified-diff text (A3) line by line: added
@@ -340,7 +307,7 @@ func wrapBody(body string, style lipgloss.Style, width int) []string {
 // spaces) untouched. When a line break *is* present, strings.Fields additionally
 // tidies those other whitespace runs as a side effect.
 //
-// renderTranscript appends each marker (markerRow/toolMarkerRow) as a single
+// renderTranscript appends each marker (markerRow/toolMarkerLabel) as a single
 // out.rows entry, and the scroll math throughout the viewer — msgRowStart,
 // rowForMarker, rowForLine/lineForRow, and viewer.focusMarker's SetYOffset — treats
 // row index and viewport line as interchangeable. A subagent launch label falls

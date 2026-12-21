@@ -257,12 +257,14 @@ func TestViewer_FocusHighlightsMarker(t *testing.T) {
 	v := loadedViewer(t)
 	require.Len(t, v.active.markers, 1)
 
-	assert.Equal(t, v.active.content(), v.viewportContent(), "no focus → plain content")
+	before := v.View()
+	assert.NotContains(t, before, "▶")
 
 	v = v.focusMarker(1)
 	require.Equal(t, 0, v.focusedMarker)
-	assert.NotEqual(t, v.active.content(), v.viewportContent(),
-		"a focused marker re-styles its row, so content differs from the unfocused render")
+	assert.Contains(t, v.View(), "▶ subagent")
+	assert.NotEqual(t, before, v.View())
+	assert.NotContains(t, v.active.content(), "▶")
 }
 
 // TestViewer_ScrollSurvivesResizeAcrossSubagent exercises logical parent restoration:

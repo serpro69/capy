@@ -4,29 +4,63 @@
 >
 > Implementation: [implementation.md](implementation.md)
 >
-> Status: pending
+> Status: in-progress
 >
 > Created: 2026-12-20
 >
-> Feature base: <full commit SHA recorded by `$kk:implement` at implementation start>
+> Feature base: 301ff39c7556ea31643319952827e20a5189a4a1
 >
 > Not Doing: persistent preferences, archive or index changes, CLI export or MCP format changes, exact agent UI replication, external rendering or network services
 
-[Review decisions](review-resolution.md) explain the revised ordering. Tasks 1–18 deliver the keyboard reader. The complete mouse increment can follow separately. Task 18 verifies the keyboard release. Tasks 19–24 enable mouse capture only when complete. All tasks describe future work. The [two existing fixes](review-resolution.md#verification-of-the-two-live-fixes) and the [stale clipboard error guard](review-resolution.md#implementation-readiness) must remain in place.
+[Review decisions](review-resolution.md) explain the revised ordering. Tasks 1–18 deliver the keyboard reader. The complete mouse increment can follow separately. Task 18 verifies the keyboard release. Tasks 19–24 enable mouse capture only when complete. The [two existing fixes](review-resolution.md#verification-of-the-two-live-fixes) and the [stale clipboard error guard](review-resolution.md#implementation-readiness) must remain in place.
 
 Use the [implementation roadmap](implementation.md) and [dependency graph](#dependency-graph) to choose work. TUI paths are relative to `internal/vault/tui/`. Each task includes its behavioral checks. Add timings in `reader_bench_test.go` as each interaction lands. Dependencies list direct prerequisites. Coordinate edits to shared files even for independent tasks.
 
 ## Task 1. Paint marker focus on visible rows
 
-- **Status:** pending
+- **Status:** done
 - **Depends on:** —
 - **Size:** M
 - **Can run in parallel with:** Task 4
 - **Docs:** [Paint marker focus on visible rows](implementation.md#1-paint-marker-focus-on-visible-rows)
 
-- [ ] 1.1 Freeze raw Claude and Codex fixture bytes and counts in `reader_bench_test.go`. Record the focus baseline on the pre-implementation revision using the [measurement protocol](implementation.md#performance-and-evidence).
-- [ ] 1.2 Change `render.go` and `viewer.go` to paint focus in the visible window and avoid recounting long bodies.
-- [ ] 1.3 Verify visible and off-screen focus, wraparound and zero whole-content replacements in `marker_nav_test.go`.
+- [x] 1.1 Freeze raw Claude and Codex fixture bytes and counts in `reader_bench_test.go`. Record the focus baseline on the pre-implementation revision using the [measurement protocol](implementation.md#performance-and-evidence).
+- [x] 1.2 Change `render.go` and `viewer.go` to paint focus in the visible window and avoid recounting long bodies.
+- [x] 1.3 Verify visible and off-screen focus, wraparound and zero whole-content replacements in `marker_nav_test.go`.
+
+### Execution context
+
+2026-12-21 · Started at `301ff39c7556ea31643319952827e20a5189a4a1` with no staged, unstaged or untracked changes. No reader tasks had started. Task 1 keeps viewport installation on load and rewrap for scroll bounds. Normal painting uses the live focus, including during find restoration. Task 2 owns the remaining full installations.
+
+**Observed on 2026-12-21.** Ran `CAPY_FIND_BENCH=1 go test -tags fts5 -count=1 -run '^TestReader(Fixture|FocusLatency)$' -v ./internal/vault/tui` before changing production code and again with the same harness on the candidate. Linux amd64, Intel i7-11800H, Go 1.27.2, CGO enabled, synthetic knowledge and vault keys, GOMAXPROCS=2, 100×30. The initial fixture calibration reported both digests before they were pinned. Each raw input contains 10,000 logical payload lines. The counts below matched across all three runs.
+
+| Input | JSONL records | Bytes | SHA-256 | Decoded bodies / summaries | Display rows / markers |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Claude | 700 | 526300 | `1f2f41a49d79dd5d6765d2403377a1aafc6d79ba1985c97022777a4a62f2d51b` | 700 / 200 | 8400 / 200 |
+| Codex | 801 | 518823 | `5ed582bd47eb0c36e0c9506e3214ae5b166bb4d7702ac0f0e43e0e6466fa329d` | 600 / 300 | 7700 / 300 |
+
+Each run measured 100 successive `]` keys from root Update through View and checked the focused marker and its displayed row. All maxima met the 100 ms limit. Allocations include the harness and exclude initial layout. These measurements cover the open reader on Linux only.
+
+| Input | Revision | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude | Feature base | 2.381 | 2.950 | 4.307 | 1290598 |
+| Claude | Initial change | 0.073 | 0.504 | 1.907 | 204730 |
+| Claude | After tab fix | 0.096 | 0.428 | 1.819 | 209067 |
+| Codex | Feature base | 2.269 | 2.943 | 4.559 | 1238616 |
+| Codex | Initial change | 0.073 | 0.455 | 1.797 | 205390 |
+| Codex | After tab fix | 0.096 | 0.546 | 1.726 | 210068 |
+
+**Verification on 2026-12-21.** The new viewport replacement probe failed on the base and passed with zero replacements after the change. `go test -count=1` and `go vet` passed for `./internal/vault/tui` with both `-tags fts5` and `-tags fts5,glamour`. The tagged race run passed for `Test(ReaderFixture|Viewer_Focus|ViewerFind.*Marker|RenderTranscript|TranscriptRowsEscape|MarkerRow|ViewerCodex)`. Same-width find clear and a focus change during a pending width restore both checked the painted marker and Enter target.
+
+**Isolated reviews on 2026-12-21.** The user accepted fresh agents with role-level read restrictions because the launcher lacks filesystem confinement. The three Codex roles reviewed checked copies of the Task 1 Go changes against the feature base, including the new benchmark. Each requested changes for the same P2 issue. A 30×12 tagged test confirmed that bypassing the viewport let literal tabs reach the terminal. Using `fitRow` restores four-space expansion before clipping. The regression test failed before the correction and passed afterward. Both suites, vet, focused race checks and timings were repeated on the corrected code.
+
+| Review | Final verdict | Checked scope |
+| --- | --- | --- |
+| Code quality | APPROVE | Immutable rows, focus cost, viewport reuse and worker handoff |
+| Behavior | APPROVE | Visible and off-screen navigation, wraparound, find restoration, Enter targets and row geometry |
+| Security and privacy | APPROVE | Terminal escaping and clipping, exact identity on open and transcript destinations |
+
+PAL had no API provider. Claude was the only eligible clink client and lacked the approved read restrictions, so no external review ran. Codex shared the authoring provider, agy was unavailable and Gemini was retired. No outstanding findings. Release checks remain with the later milestones.
 
 ## Task 2. Scroll and restore prepared rows
 

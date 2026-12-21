@@ -140,7 +140,7 @@ func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 	}
 	m.active = renderTranscript(m.activePlatform(), m.active.messages, m.styles, m.contentWidth())
 	m.wrapWidth = m.contentWidth()
-	m.vp.SetContent(m.viewportContent())
+	m.vp.SetContent(m.active.content())
 	m.vp.SetYOffset(m.rowForMessage(saved.anchor.message))
 	return m
 }
