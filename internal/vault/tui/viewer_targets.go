@@ -139,11 +139,25 @@ func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 	return m.rewrap(saved.anchor)
 }
 
-func (r renderedTranscript) rowForMessage(message int) int {
-	if message >= 0 && message < len(r.msgRowStart) {
+func (r renderedTranscript) rowForAnchor(anchor findPosition) int {
+	message := anchor.message
+	if message < 0 || message >= len(r.msgRowStart) {
+		return 0
+	}
+	m := r.messages[message]
+	if anchor.field != findBody || len(m.Parts) <= 1 {
 		return r.msgRowStart[message]
 	}
-	return 0
+	for _, e := range r.elements {
+		if e.message != message {
+			continue
+		}
+		start, end := e.span(m)
+		if start <= anchor.offset && anchor.offset <= end {
+			return e.row
+		}
+	}
+	return r.msgRowStart[message]
 }
 
 // jumpTo preserves global FTS's transcript/SourceLine contract. Global entry

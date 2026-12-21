@@ -34,6 +34,174 @@ func codeInputViewer(t *testing.T) (viewerModel, string) {
 	return newViewerModel(DefaultStyles(), 80, 10).loadSession(sess, nil), code
 }
 
+func TestReaderMixedCopy(t *testing.T) {
+	m, _ := newTestApp(t, Options{Mode: "view", SessionID: "abcdef01"})
+	raw := jsonlLines(t, assistantLine("mixed", []map[string]any{
+		textBlock("→ literal 界"), textBlock("Second paragraph"),
+		{"type": "tool_use", "id": "same", "name": "Bash", "input": map[string]any{"command": "echo **raw**"}},
+		textBlock("Last paragraph"),
+	}), userLine(strings.Repeat("tail\n\n", 30)))
+	m.viewer = m.viewer.loadSession(vault.Session{RawJSONL: raw}, nil)
+	const prose = "→ literal 界\n\nSecond paragraph\n\nLast paragraph"
+	const canonical = "→ literal 界\nSecond paragraph\n→ Bash echo **raw**\nLast paragraph"
+	require.Equal(t, canonical, m.viewer.active.messages[0].Body)
+	var clipboard bytes.Buffer
+	m.clipOut = &clipboard
+	copyRow := func(v viewerModel, text, want string) {
+		t.Helper()
+		for i, row := range v.active.rows {
+			if strings.Contains(ansi.Strip(row), text) {
+				v.vp.SetYOffset(i)
+				require.Equal(t, i, v.vp.YOffset)
+				m.viewer = v
+				clipboard.Reset()
+				_, cmd := m.Update(keyMsg("c"))
+				runCmds(cmd)
+				assert.Equal(t, osc52Sequence(want), clipboard.String(), "row %q", text)
+				return
+			}
+		}
+		t.Fatalf("missing row %q", text)
+	}
+	for _, v := range []viewerModel{m.viewer, searchViewer(t, m.viewer, "Last paragraph")} {
+		copyRow(v, "▌ Claude", prose)
+		copyRow(v, "→ literal", prose)
+		copyRow(v, "echo **raw**", "Bash echo **raw**")
+		copyRow(v, "Last paragraph", prose)
+	}
+	pos := selectedFindPosition(t, m.viewer)
+	assert.Equal(t, findPosition{message: 0, field: findBody, offset: strings.Index(canonical, "Last paragraph")}, pos)
+}
+
+func TestReaderPhysicalCalls(t *testing.T) {
+	event := codexEnv("event_msg", map[string]any{"type": "patch_apply_end", "call_id": "edit",
+		"success": true, "status": "completed", "changes": map[string]any{"a": map[string]any{"type": "add", "content": "added\n"}}})
+	for _, kind := range []string{"function_call", "custom_tool_call"} {
+		t.Run(kind, func(t *testing.T) {
+			call := func(label string) map[string]any {
+				if kind == "function_call" {
+					return codexEnv("response_item", map[string]any{"type": kind, "name": "exec_command", "arguments": fmt.Sprintf(`{"cmd":%q}`, label)})
+				}
+				return codexEnv("response_item", map[string]any{"type": kind, "name": "exec", "input": label})
+			}
+			v := newViewerModel(DefaultStyles(), 80, 16).loadSession(codexSession(t, codexParentID, "", "",
+				call("before-edit"), event, call("after-edit")), nil)
+			screen := ansi.Strip(v.View())
+			a, edit, b := strings.Index(screen, "before-edit"), strings.Index(screen, "1 file changed"), strings.Index(screen, "after-edit")
+			require.True(t, a >= 0 && a < edit && edit < b, "%s", screen)
+			require.Len(t, v.active.messages, 2)
+			assert.Contains(t, v.active.messages[0].Body, "after-edit")
+			v = searchViewer(t, v.setSize(80, 3), "after-edit")
+			assert.Greater(t, v.vp.YOffset, v.active.rowForMarker(0))
+			// The structural separator after B still belongs to B when a
+			// resized find draft restores the committed presentation.
+			saved := findKey(t, v, "j")
+			require.Empty(t, saved.active.rows[saved.vp.YOffset])
+			saved = resizeTargetViewer(t, findKey(t, saved, "/"), 47)
+			saved = findKey(t, saved, "esc")
+			text, ok := saved.copyText()
+			require.True(t, ok)
+			assert.Contains(t, text, "after-edit")
+			v = findKey(t, v, "esc")
+			assert.Contains(t, ansi.Strip(v.View()), "after-edit")
+			v = v.setSize(45, 3)
+			assert.Contains(t, ansi.Strip(v.View()), "after-edit")
+		})
+	}
+}
+
+func TestReaderLinkedInputs(t *testing.T) {
+	for _, id := range []string{"duplicate", ""} {
+		t.Run("id="+id, func(t *testing.T) {
+			input := func(text string) map[string]any {
+				return codexEnv("response_item", map[string]any{"type": "custom_tool_call", "call_id": id, "name": "exec", "input": text})
+			}
+			a, b := strings.Repeat("a\n", 21), strings.Repeat("b\n", 21)
+			event := codexEnv("event_msg", map[string]any{"type": "patch_apply_end", "call_id": "edit",
+				"success": false, "status": "failed", "changes": map[string]any{}})
+			v := newViewerModel(DefaultStyles(), 80, 3).loadSession(codexSession(t, codexParentID, "", "",
+				input(a), event, input(b)), nil)
+			require.Equal(t, []int{1, 3, 2}, v.active.markers)
+			for _, view := range []viewerModel{v, searchViewer(t, v, "exec")} {
+				for i, want := range []string{a, v.active.messages[3].Body, b} {
+					view.vp.SetYOffset(view.active.rowForMarker(i))
+					text, ok := view.copyText()
+					require.True(t, ok)
+					assert.Equal(t, want, text)
+					view.focusedMarker = i
+					detail, _ := view.openFocusedMarker()
+					text, ok = detail.copyText()
+					require.True(t, ok)
+					assert.Equal(t, want, text)
+				}
+				n := 0
+				for row, line := range view.active.rows {
+					if strings.Contains(line, "→ exec · input") {
+						view.vp.SetYOffset(row)
+						text, ok := view.copyText()
+						require.True(t, ok)
+						assert.Equal(t, []string{a, b}[n], text)
+						n++
+					}
+				}
+				assert.Equal(t, 2, n)
+			}
+		})
+	}
+}
+
+func TestReaderLaunchOnly(t *testing.T) {
+	lines := codexSpawnLines("first", codexChildID)
+	other := codexSpawnLines("second", codexGrandchildID)
+	event := codexEnv("event_msg", map[string]any{"type": "patch_apply_end", "call_id": "edit",
+		"success": false, "status": "failed", "changes": map[string]any{}})
+	v := newViewerModel(DefaultStyles(), 80, 12).loadSession(codexSession(t, codexParentID, "", "",
+		lines[0], event, other[0], lines[1], other[1]), nil)
+	require.Equal(t, []int{0, 2, 1}, v.active.markers)
+	assert.NotContains(t, v.active.content(), "▌ Codex")
+	v.focusedMarker = 2
+	_, action := v.openFocusedMarker()
+	assert.Equal(t, openChildAction(codexGrandchildID), action)
+}
+
+func TestReaderProseAfterCall(t *testing.T) {
+	raw := jsonlLines(t, assistantLine("m", []map[string]any{
+		bashUse("before", "echo **literal**"), textBlock("**answer**"), bashUse("after", "ls"),
+	}))
+	v := newViewerModel(DefaultStyles(), 80, 10).loadSession(vault.Session{RawJSONL: raw}, nil)
+	assert.Contains(t, v.active.content(), "echo **literal**")
+	want := renderBody(vault.RoleAssistant, "**answer**", v.styles, v.contentWidth())
+	assert.Contains(t, v.active.content(), strings.Join(want, "\n"))
+}
+
+func TestReaderProse(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		parts []string
+		want  string
+	}{
+		{"paragraphs", []string{"one\ncontinued", "two"}, "one\ncontinued\n\ntwo"},
+		{"list", []string{"- first", "- second", "continuation"}, "- first\n- second\ncontinuation"},
+		{"tab list", []string{"-\tfirst", "continued"}, "-\tfirst\ncontinued"},
+		{"ordered list", []string{"1)\tfirst", "continued"}, "1)\tfirst\ncontinued"},
+		{"table", []string{"a | b", "--- | ---", "1 | 2"}, "a | b\n--- | ---\n1 | 2"},
+		{"fence", []string{"````go", "first", "```", "second", "````"}, "````go\nfirst\n```\nsecond\n````"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var blocks []map[string]any
+			for _, text := range tc.parts {
+				blocks = append(blocks, textBlock(text))
+			}
+			v := newViewerModel(DefaultStyles(), 80, 12).loadSession(vault.Session{RawJSONL: jsonlLines(t, assistantLine("m", blocks))}, nil)
+			text, ok := v.copyText()
+			require.True(t, ok)
+			assert.Equal(t, tc.want, text)
+			assert.Equal(t, strings.Join(tc.parts, "\n"), v.active.messages[0].Body)
+			assert.Equal(t, renderBody(vault.RoleAssistant, tc.want, v.styles, v.contentWidth()), v.active.rows[1:len(v.active.rows)-1])
+		})
+	}
+}
+
 func TestViewerCodeInputSourceJump(t *testing.T) {
 	v, _ := codeInputViewer(t)
 	require.Len(t, v.active.markers, 2)

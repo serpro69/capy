@@ -35,22 +35,22 @@ import (
 // singleLine (labels can carry newlines). Any new rows producer must do the same.
 type renderedTranscript struct {
 	messages    []vault.TranscriptMessage
-	rows        []string // display rows, one line each (see INVARIANT)
-	msgRowStart []int    // msgRowStart[i] = first row index of messages[i]
-	markers     []int    // message indices of openable markers
-	focusedRows []string // normal layout only, indexed by marker position
+	elements    []displayElement // physical display order, independent of canonical message order
+	rows        []string         // display rows, one line each (see INVARIANT)
+	msgRowStart []int            // first row of each canonical message, not necessarily sorted
+	markers     []int            // message indices of openable markers in display order
+	focusedRows []string         // normal layout only, indexed by marker position
 }
 
 // renderTranscript styles parsed messages into wrapped display rows for a
-// viewport of the given content width. width <= 0 disables wrapping. p is the
-// session's platform: it selects the assistant header label (roleLabel) and
-// nothing else — rows, markers and anchors are platform-blind.
+// viewport of the given content width. width <= 0 disables wrapping. The
+// platform selects the assistant label and the order of display elements.
 func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int) renderedTranscript {
-	out := renderedTranscript{messages: messages}
-	out.msgRowStart = make([]int, len(messages))
-
-	for i, m := range messages {
-		out.msgRowStart[i] = len(out.rows)
+	out := newTranscriptLayout(p, messages)
+	for ei, element := range out.elements {
+		i := element.message
+		m := messages[i]
+		first := out.begin(ei)
 		if m.Role == vault.RoleSubagent {
 			if m.Openable {
 				out.markers = append(out.markers, i)
@@ -69,8 +69,15 @@ func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st S
 			out.focusedRows = append(out.focusedRows, st.MarkerFocused.Render("▶ "+label))
 			continue
 		}
-		out.rows = append(out.rows, st.transcriptMessageHeader(m, p))
-		if m.Role == vault.RoleTool && m.Diff {
+		if first {
+			out.rows = append(out.rows, st.transcriptMessageHeader(m, p))
+		}
+		if element.limit != 0 {
+			out.rows = append(out.rows, element.renderBody(m, st, width)...)
+			if m.Parts[element.limit-1].End < len(m.Body) {
+				continue
+			}
+		} else if m.Role == vault.RoleTool && m.Diff {
 			// An expanded Edit/Write diff (A3): color by unified-diff prefix instead
 			// of word-wrapping as plain text (and never route through glamour, which
 			// would mangle the diff — renderDiffBody bypasses the renderBody seam).
@@ -107,21 +114,13 @@ func (r renderedTranscript) rowForLine(line int) int {
 	return row
 }
 
-// lineForRow is the inverse of rowForLine: the source JSONL line of the message
-// rendered at display row. Used to keep the scroll position stable across a
-// re-wrap (terminal resize) — capture the top line before re-rendering, then
-// restore the offset via rowForLine afterward. Returns 0 when row precedes the
-// first message.
+// lineForRow returns the canonical source line, including for a call displayed
+// after an intervening edit. Several display elements may share that line.
 func (r renderedTranscript) lineForRow(row int) int {
-	line := 0
-	for i, start := range r.msgRowStart {
-		if start <= row {
-			line = r.messages[i].SourceLine
-		} else {
-			break
-		}
+	if e, ok := r.elementAt(row); ok {
+		return r.messages[e.message].SourceLine
 	}
-	return line
+	return 0
 }
 
 // rowForMarker returns the start row of an openable marker by its position in
@@ -137,8 +136,8 @@ func (r renderedTranscript) rowForMarker(markerPos int) int {
 // (yOffset): for a forward delta the first marker at or below the top, otherwise
 // the last marker at or above it. Bounds are inclusive so a marker sitting exactly
 // at the top is selected (it then becomes the focused marker for sequential
-// stepping — see focusMarker). Marker rows are strictly increasing (msgRowStart
-// is), so the first/last match is unambiguous. Navigation wraps (first↔last) so it
+// stepping — see focusMarker). Markers are in display order, even when their
+// message ordinals are not. Navigation wraps (first↔last) so it
 // never dead-ends. Returns -1 only when there are no openable markers.
 //
 // delta carries direction only — callers pass ±1 (next/prev). A non-positive delta

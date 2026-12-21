@@ -130,8 +130,7 @@ func (m viewerModel) findReadingAnchor() findPosition {
 	if f := m.find.view; f.plain && f.projection != nil {
 		return f.projection.positionForRow(f.corpus, m.vp.YOffset)
 	}
-	mi := max(0, sort.Search(len(m.active.msgRowStart), func(i int) bool { return m.active.msgRowStart[i] > m.vp.YOffset })-1)
-	return findPosition{message: mi}
+	return m.active.anchorAt(m.vp.YOffset)
 }
 
 func (m viewerModel) startFind() viewerModel {
@@ -243,7 +242,7 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 		}
 		f.query, f.hits, f.selected, f.plain = "", nil, -1, false
 		f.fuzzy = false
-		result.offset = f.normal.rowForMessage(r.anchor.message)
+		result.offset = f.normal.rowForAnchor(r.anchor)
 		result.err = ctx.Err()
 		return result
 	}
@@ -431,7 +430,7 @@ func (m viewerModel) clearFindAt(anchor findPosition) viewerModel {
 	}
 	m.find.view.plain = false
 	m.find.applied = m.find.id()
-	return m.showFindView(m.find.view.normal.rowForMessage(anchor.message))
+	return m.showFindView(m.find.view.normal.rowForAnchor(anchor))
 }
 
 func (m viewerModel) clearFind() viewerModel {

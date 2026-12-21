@@ -106,16 +106,58 @@ The reviewers inspected source and attributed test results to the implementation
 
 ## Task 3. Keep assistant prose and calls distinct
 
-- **Status:** pending
+- **Status:** done
 - **Depends on:** —
 - **Size:** M
 - **Can run in parallel with:** —
 - **Docs:** [Keep assistant prose and calls distinct](implementation.md#3-keep-assistant-prose-and-calls-distinct)
 
-- [ ] 3.1 Extend `internal/vault/transcript_inputs.go` and `internal/vault/transcript.go` with ordered part spans and linked detail identities. Preserve canonical search fields and existing child mappings.
-- [ ] 3.2 Record physical call lines at Codex `attachCall` and derive the ordered display index. Check calls around an intervening edit while scanner and export outputs remain identical.
-- [ ] 3.3 Resolve top-row copy by source identity in `viewer.go` and `app.go`. Separate ordinary prose parts with a blank line. Preserve continuous constructs and omit injected summaries from prose.
-- [ ] 3.4 Test text → call → text, literal arrows, launch-only entries, duplicate IDs, linked inputs and unchanged canonical field offsets.
+- [x] 3.1 Extend `internal/vault/transcript_inputs.go` and `internal/vault/transcript.go` with ordered part spans and linked detail identities. Preserve canonical search fields and existing child mappings.
+- [x] 3.2 Record physical call lines at Codex `attachCall` and derive the ordered display index. Check calls around an intervening edit while scanner and export outputs remain identical.
+- [x] 3.3 Resolve top-row copy by source identity in `viewer.go` and `app.go`. Separate ordinary prose parts with a blank line. Preserve continuous constructs and omit injected summaries from prose.
+- [x] 3.4 Test text → call → text, literal arrows, launch-only entries, duplicate IDs, linked inputs and unchanged canonical field offsets.
+
+### Execution context
+
+2026-12-21 · Started at `79af322bd3a80f304e7c1da13a8673afc6b60c27` with Tasks 1–2 complete and no staged, unstaged or untracked changes. The Codex decoder keeps the assistant slot open across edit events. Task 3 preserves that behavior and the scanner, export and search fields. The viewer needs separate display order and copy ownership because several parts and appended details may share an anchor. Filtering and hidden-hit projection remain with Task 5.
+
+**Observed on 2026-12-21.** The first mixed-copy test reproduced the injected command on the clipboard for both prose and call rows. The candidate keeps the canonical assistant body and its appended details. Normal and plain find now use the same physical display order so switching views preserves marker targets. This brings the unfiltered row mapping forward from Task 5. No new visibility controls are enabled.
+
+**Verification on 2026-12-21.** Cancelled an initial broad run to isolate home-directory discovery. With a temporary home, synthetic keys, CGO and GOMAXPROCS=2, patch `b6562032` passed `go test -count=1` and `go vet` for `./internal/vault ./internal/vault/tui` with `-tags fts5`, and for the TUI with `-tags fts5,glamour`. Both packages passed the tagged race run restricted to `Test(Transcript|Golden|Codex(FileChange|Consumers|Decoder)|Reader|Viewer|AppFind|App_Copy)`. The new scanner, text and Markdown comparison uses synthetic Codex calls with and without the intervening edit. No archive migration or indexing changes.
+
+**Timings on 2026-12-21.** Ran `CAPY_FIND_BENCH=1 go test -tags fts5 -count=1 -run '^Test(Reader(Fixture|FocusLatency|ScrollLatency)|Find(ReferenceFixture|Latency|Lifecycle))$' -v ./internal/vault/tui` on the same Linux host and settings as Task 2. The frozen fixture digests, counts and 100 ms checks passed. Each row below represents 100 samples on the initial patch.
+
+| Input and action | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Claude focus | 0.104 | 0.356 | 0.676 | 209066 |
+| Codex focus | 0.099 | 0.313 | 0.630 | 209592 |
+| Claude scroll | 0.101 | 0.335 | 0.719 | 209850 |
+| Codex scroll | 0.098 | 0.318 | 0.648 | 210128 |
+| Find cold projection | 11.154 | 12.026 | 18.288 | 5418519 |
+| Find selected resize | 10.889 | 11.689 | 11.887 | 4603824 |
+
+**Corrections on 2026-12-21.** On the initial patch isolated code review requested changes, behavior returned COMMENT and security approved. Code and behavior both traced loss of Markdown after a leading call and loss of call B’s identity on restoration from its trailing separator. Code review also identified tab-delimited list continuations and a new allocation for single-part bodies. The tagged regression run reproduced the jump back to A and extra list breaks. Both layouts now use the same structural anchor. Intact prose keeps its renderer after leading activity, tab-delimited items retain continuations, and canonical composition again reuses a sole string. Interrupted Markdown uses literal fragments. The tests cover resized draft cancellation and the reviewers traced the same anchor through raw return.
+
+The corrected patch repeated the timing run with unchanged inputs and passed the 100 ms checks.
+
+| Input and action | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Claude focus | 0.093 | 0.289 | 0.569 | 209067 |
+| Codex focus | 0.091 | 0.281 | 0.512 | 209589 |
+| Claude scroll | 0.090 | 0.311 | 0.580 | 209850 |
+| Codex scroll | 0.089 | 0.265 | 0.530 | 210122 |
+| Find cold projection | 11.269 | 12.531 | 16.736 | 5418530 |
+| Find selected resize | 10.593 | 12.175 | 14.117 | 4603832 |
+
+**Final checks on 2026-12-21.** On patch `74cefef5`, repeated both full TUI suites, both vet checks and the same tagged race selection successfully. Rechecked the affected vault consumers with `go test -tags fts5 -count=1 -run 'Test(Transcript|Golden|ParseTranscript|Codex(Consumers|FileChange|Decoder|Parity_)|ClaudeDecoder|ScanSession|Render)' ./internal/vault`. Formatting and diff checks passed. The implementation run supplied test results to the isolated Codex reviewers, who traced the 13 Go files against the task start and rechecked the five corrected files.
+
+| Isolated review | Verdict | Scope |
+| --- | --- | --- |
+| Code quality | APPROVE | Canonical spans, occurrence links, body reuse and row ownership |
+| Behavior | APPROVE | Physical ordering, Markdown, search restoration, copy and scanner/export compatibility |
+| Security and privacy | APPROVE | Terminal escaping, clipboard destination and exact child identity |
+
+No open findings. PAL had no API provider. Under default provider mappings, Codex shared the authoring provider, agy was unavailable and Gemini was retired. No patch was sent to Claude through clink because external sharing lacked explicit authorization. These Linux checks cover local behavior. Actual clipboard delivery and release verification remain with the planned milestones.
 
 ## Task 4. Recognize all edit outcomes
 

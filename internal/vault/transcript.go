@@ -54,6 +54,11 @@ const (
 // Openable are set only on RoleSubagent markers; Collapsed/ToolSummary only on
 // RoleTool messages.
 type TranscriptMessage struct {
+	// Parts describes the original assistant body without changing its search
+	// bytes. A launch with no assistant body carries its own physical line.
+	Parts      []TranscriptPart `json:"-"`
+	LaunchLine *int             `json:"-"`
+
 	Role       string
 	Body       string
 	SourceLine int
@@ -190,9 +195,9 @@ func transcriptMessages(t *Transcript, subagentIDs []string) []TranscriptMessage
 			}
 
 		case EntryAssistant:
-			body, details, sourceAnchor := assistantBodyAndDetails(e.Parts)
-			if body != "" {
-				msgs = append(msgs, TranscriptMessage{Role: RoleAssistant, Body: body, SourceLine: e.LineIndex, SourceAnchor: sourceAnchor})
+			assistant, details := assistantBodyAndDetails(e)
+			if assistant.Body != "" {
+				msgs = append(msgs, assistant)
 			}
 			for _, detail := range details {
 				detail.SourceLine = e.LineIndex
