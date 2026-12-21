@@ -417,8 +417,8 @@ func TestViewerFindClearMarkerFocus(t *testing.T) {
 	v = findKey(t, v, "]")
 	require.Equal(t, 1, v.focusedMarker)
 	v = findKey(t, v, "esc")
-	assert.Contains(t, ansi.Strip(v.vp.View()), "▶ second")
-	assert.NotContains(t, ansi.Strip(v.vp.View()), "▶ first")
+	assert.Contains(t, ansi.Strip(v.View()), "▶ second")
+	assert.NotContains(t, ansi.Strip(v.View()), "▶ first")
 	v, _, _ = v.Update(keyMsg("enter"))
 	assert.Contains(t, v.View(), "second body")
 }
@@ -431,13 +431,14 @@ func TestViewerFindMarkerChangeDuringRestore(t *testing.T) {
 	v = v.focusMarker(1)
 	v = searchViewer(t, v, "missing")
 	v = findKey(t, v, "]")
+	v = resizeTargetViewer(t, v, 60) // force a normal rewrap even with focus painted live
 	v, restore, _ := v.Update(keyMsg("esc"))
 	require.NotNil(t, restore)
 	v, _, _ = v.Update(keyMsg("]"))
 	require.Equal(t, 0, v.focusedMarker)
 	v = settleViewerFind(t, v, restore)
-	assert.Contains(t, ansi.Strip(v.vp.View()), "▶ first")
-	assert.NotContains(t, ansi.Strip(v.vp.View()), "▶ second")
+	assert.Contains(t, ansi.Strip(v.View()), "▶ first")
+	assert.NotContains(t, ansi.Strip(v.View()), "▶ second")
 	v, _, _ = v.Update(keyMsg("enter"))
 	assert.Contains(t, v.View(), "first body")
 }

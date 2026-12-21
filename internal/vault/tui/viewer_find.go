@@ -32,7 +32,6 @@ type findViewState struct {
 	normal      renderedTranscript
 	normalVP    viewport.Model
 	normalWidth int
-	normalFocus int
 }
 
 type findSnapshot struct {
@@ -56,7 +55,6 @@ type findRequest struct {
 	keepSelection bool
 	normal        bool
 	restoreAnchor bool
-	focusedMarker int
 	toolDetail    bool
 	target        viewerTarget // fallback/restore presentation
 	owner         viewerTarget // query/corpus scope
@@ -146,7 +144,6 @@ func (m viewerModel) startFind() viewerModel {
 	if !m.find.view.plain {
 		m.find.view.normal, m.find.view.normalVP = m.active, m.vp
 		m.find.view.normalWidth = snapshot.frame.wrapWidth
-		m.find.view.normalFocus = m.focusedMarker
 		// First entry needs a normal-render restoration source too.
 		snapshot.frame.find.view = m.find.view
 	}
@@ -189,8 +186,8 @@ func (m viewerModel) queueFind(query string, anchor, fallback findPosition, keep
 		id: m.find.id(), view: m.find.view, query: query, scope: owner.scope,
 		platform: m.activePlatform(), styles: m.styles, width: m.contentWidth(),
 		anchor: anchor, fallback: fallback, keepSelection: keepSelection, normal: normal,
-		focusedMarker: m.focusedMarker, toolDetail: owner.kind == viewerTargetTool,
-		target: target, owner: owner,
+		toolDetail: owner.kind == viewerTargetTool,
+		target:     target, owner: owner,
 		picker: m.find.picking, pickerResults: m.find.picker.results,
 	}
 	m.find.pending = &r
@@ -242,15 +239,11 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 		return result
 	}
 	if r.normal {
-		rewrap := f.normalWidth != r.width
-		if rewrap {
+		if f.normalWidth != r.width {
 			f.normal = renderTranscript(r.platform, f.normal.messages, r.styles, r.width)
 			f.normalWidth = r.width
-		}
-		if rewrap || f.normalFocus != r.focusedMarker {
 			f.normalVP = viewport.New(r.width, 1)
-			f.normalVP.SetContent(f.normal.focusedContent(r.styles, r.focusedMarker))
-			f.normalFocus = r.focusedMarker
+			f.normalVP.SetContent(f.normal.content())
 		}
 		f.query, f.hits, f.selected, f.plain = "", nil, -1, false
 		f.fuzzy = false
@@ -351,12 +344,6 @@ func (m viewerModel) applyFindResult(result findResultMsg, apply bool) viewerMod
 		m.find.applied, m.find.latest = result.id, nil
 		return m.sizeFindInput()
 	}
-	if !result.view.plain && result.view.normalFocus != m.focusedMarker {
-		// Marker keys remain live while normal rendering is prepared. Never
-		// install an overlay that disagrees with the target Enter would open.
-		desired := m.find.latest
-		return m.queueFind("", desired.anchor, desired.fallback, true, true)
-	}
 	m = m.showFindTarget(result.target)
 	if result.view.fuzzy {
 		m = m.clearFindOwner()
@@ -448,14 +435,14 @@ func (m viewerModel) clearFindAt(anchor findPosition) viewerModel {
 		// This becomes an ordinary manually scoped detail. Normal rendering is
 		// prepared off Update; the old corpus remains only for the pending view.
 		m.find.view.normal = renderedTranscript{messages: m.active.messages}
-		m.find.view.normalWidth, m.find.view.normalFocus = 0, -1
+		m.find.view.normalWidth = 0
 		anchor.message = 0
 	}
 	m = m.invalidateFind()
 	m.find.editing, m.find.snapshot, m.find.err = false, nil, ""
 	m.find.view.query, m.find.view.hits, m.find.view.selected = "", nil, -1
 	m.find.view.fuzzy = false
-	if m.find.view.normalWidth != m.contentWidth() || m.find.view.normalFocus != m.focusedMarker {
+	if m.find.view.normalWidth != m.contentWidth() {
 		return m.queueFind("", anchor, anchor, false, true)
 	}
 	m.find.view.plain = false
@@ -680,9 +667,11 @@ func (m viewerModel) findView() string {
 	if height == 2 {
 		return header + "\n" + footer
 	}
-	body := m.vp.View()
+	var body string
 	if m.find.view.plain && m.find.view.projection != nil {
 		body = m.findViewport()
+	} else {
+		body = m.normalViewport()
 	}
 	// Search gives the footer priority at small sizes. It deliberately omits
 	// the optional original-project metadata row while input owns the screen.
