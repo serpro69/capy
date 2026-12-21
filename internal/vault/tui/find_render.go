@@ -110,8 +110,7 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 		msg.Collapsed = false
 		messages = []vault.TranscriptMessage{msg}
 	}
-	p.transcript.messages = messages
-	p.transcript.msgRowStart = make([]int, len(messages))
+	p.transcript = newTranscriptLayout(platform, messages)
 	for i := range p.lineRows {
 		p.lineRows[i] = -1
 	}
@@ -119,12 +118,13 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 		p.transcript.rows = append(p.transcript.rows, ansi.Truncate(text, max(1, width), ""))
 		p.rows = append(p.rows, findRow{line: -1})
 	}
-	li := sort.Search(len(c.lines), func(i int) bool { return c.lines[i].position.message >= p.messageOffset })
-	for mi, msg := range messages {
+	for ei, element := range p.transcript.elements {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		p.transcript.msgRowStart[mi] = len(p.rows)
+		mi := element.message
+		msg := messages[mi]
+		first := p.transcript.begin(ei)
 		switch {
 		case msg.Collapsed:
 			p.transcript.markers = append(p.transcript.markers, mi)
@@ -134,11 +134,22 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 				p.transcript.markers = append(p.transcript.markers, mi)
 			}
 			structural(st.MarkerOpenable.Render("▸ subagent"))
-		default:
+		case first:
 			structural(st.transcriptMessageHeader(msg, platform))
 		}
-		for li < len(c.lines) && c.lines[li].position.message == mi+p.messageOffset {
+		// Parts start at canonical line boundaries. Only the corpus is
+		// ordinal-sorted, so seek there even when a later call follows an edit.
+		start, end := element.span(msg)
+		pos := findPosition{message: mi + p.messageOffset}
+		if element.limit != 0 {
+			pos.field, pos.offset = findBody, start
+		}
+		li := sort.Search(len(c.lines), func(i int) bool { return !c.lines[i].position.before(pos) })
+		for li < len(c.lines) && c.lines[li].position.message == pos.message {
 			line := c.lines[li]
+			if element.limit != 0 && line.position.offset > end {
+				break
+			}
 			if !line.hidden || p.detail {
 				p.lineRows[li] = len(p.rows)
 				err := wrapFindLine(ctx, line, max(1, width-2), func(start, end int, text string) {
@@ -151,7 +162,9 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 			}
 			li++
 		}
-		structural("")
+		if end == len(msg.Body) {
+			structural("")
+		}
 	}
 	return p, ctx.Err()
 }
@@ -202,8 +215,9 @@ func (p *findProjection) positionForRow(c *findCorpus, row int) findPosition {
 			return pos
 		}
 	}
-	mi := max(0, sort.Search(len(p.transcript.msgRowStart), func(i int) bool { return p.transcript.msgRowStart[i] > row })-1)
-	return findPosition{message: mi + p.messageOffset}
+	pos := p.transcript.anchorAt(row)
+	pos.message += p.messageOffset
+	return pos
 }
 
 func findLineStyle(st Styles, msg vault.TranscriptMessage, line string) lipgloss.Style {

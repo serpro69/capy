@@ -199,7 +199,7 @@ func (m viewerModel) setSize(width, height int) viewerModel {
 func (m viewerModel) rewrap(anchor findPosition) viewerModel {
 	width := m.contentWidth()
 	rt := renderTranscript(m.activePlatform(), m.active.messages, m.styles, width)
-	return m.withLayout(rt, width, rt.rowForMessage(anchor.message))
+	return m.withLayout(rt, width, rt.rowForAnchor(anchor))
 }
 
 func (m viewerModel) Update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
@@ -398,23 +398,29 @@ func (m viewerModel) viewportHeight() int {
 	return max(1, m.height-rows)
 }
 
-// currentMessage returns the transcript message rendered at the top of the
-// viewport — what the `c` (copy) key acts on. It is the last message whose
-// rendered rows start at or before the current scroll offset (the message the
-// user is reading). Returns false for an unloaded or empty transcript.
+// currentMessage resolves the canonical source of the top display element.
 func (m viewerModel) currentMessage() (vault.TranscriptMessage, bool) {
-	if !m.ready || len(m.active.messages) == 0 {
+	e, ok := m.active.elementAt(m.vp.YOffset)
+	if !m.ready || !ok {
 		return vault.TranscriptMessage{}, false
 	}
-	idx := 0
-	for i, start := range m.active.msgRowStart {
-		if start <= m.vp.YOffset {
-			idx = i
-		} else {
-			break
-		}
+	return m.active.messages[e.message], true
+}
+
+func (m viewerModel) copyText() (string, bool) {
+	msg, ok := m.currentMessage()
+	if !ok || len(msg.Parts) == 0 {
+		return msg.Body, ok
 	}
-	return m.active.messages[idx], true
+	e, _ := m.active.elementAt(m.vp.YOffset)
+	part := msg.Parts[e.first]
+	if part.Call {
+		if part.Detail != 0 {
+			return m.active.messages[e.message+part.Detail].Body, true
+		}
+		return part.Summary, true
+	}
+	return assistantProse(msg.Body, msg.Parts), true
 }
 
 // setSessionMeta refreshes the loaded session's metadata (title/project state)

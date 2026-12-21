@@ -204,6 +204,10 @@ func (p Part) IsCall() bool { return p.Call != nil }
 
 // ToolCall is a tool invocation inside an assistant message.
 type ToolCall struct {
+	// PhysicalLine lets the viewer interleave Codex calls with recorded edits.
+	// Nil uses the merged entry's line (Claude). Line zero is a real record.
+	PhysicalLine *int `json:"-"`
+
 	// ID is the platform's call id (Claude tool_use.id, Codex call_id). May be
 	// empty; only non-empty ids participate in result correlation.
 	ID string

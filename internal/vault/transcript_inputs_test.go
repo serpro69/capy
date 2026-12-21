@@ -93,10 +93,47 @@ func TestTranscriptCodeInput_OrderedDetails(t *testing.T) {
 	assert.Equal(t, codeB, msgs[3].Body)
 	assert.Equal(t, "child-id", msgs[4].ChildUUID)
 	assert.True(t, msgs[4].Openable)
+	require.Len(t, msgs[0].Parts, 8)
+	for i, want := range []string{"before", "→ exec · input", "between", "", "→ exec short", "→ exec · input", "", "after"} {
+		part := msgs[0].Parts[i]
+		assert.Equal(t, want, msgs[0].Body[part.Start:part.End])
+		assert.Equal(t, []int{0, 1, 0, 2, 0, 3, 4, 0}[i], part.Detail)
+		assert.Equal(t, 7, part.Line)
+	}
 	for i, msg := range msgs {
 		assert.Equal(t, 7, msg.SourceLine)
 		assert.Equal(t, i == 0, msg.SourceAnchor)
 	}
+}
+
+func TestTranscriptCallLines(t *testing.T) {
+	a := codexCustomToolCallLine(at(0), "same", "exec", "text(1)")
+	b := codexFunctionCallLine(t, at(2), "same", "exec_command", map[string]any{"cmd": "echo two"})
+	web := codexWebSearchCallLine(at(3), map[string]any{"type": "search", "query": "three"})
+	event := legacyChangeEvent(at(1), "event", true, "completed")
+	raw := codexRollout(t, codexLegacy, a, event, b, web)
+	tr := decodeCodexRaw(t, raw)
+	require.Len(t, tr.Entries, 2)
+	require.Len(t, tr.Entries[0].Parts, 3)
+	msgs := transcriptMessages(tr, nil)
+	require.Len(t, msgs, 2)
+	require.Len(t, msgs[0].Parts, 3)
+	for i, line := range []int{0, 2, 3} {
+		call := tr.Entries[0].Parts[i].Call
+		require.NotNil(t, call.PhysicalLine)
+		assert.Equal(t, line, *call.PhysicalLine)
+		part := msgs[0].Parts[i]
+		assert.Equal(t, line, part.Line)
+		assert.Equal(t, call.Name, part.Name)
+		assert.Equal(t, call.ID, part.ID)
+		assert.Equal(t, "→ "+call.Summary, msgs[0].Body[part.Start:part.End])
+	}
+	assert.Equal(t, 0, msgs[0].SourceLine)
+	assert.Equal(t, 1, msgs[1].SourceLine)
+	assert.NotContains(t, string(marshalGolden(t, msgs)), "Parts")
+	assert.NotContains(t, string(marshalGolden(t, tr)), "PhysicalLine")
+	without := codexRollout(t, codexLegacy, a, b, web)
+	assert.Equal(t, codexCompatibilityOutputs(t, without), codexCompatibilityOutputs(t, raw))
 }
 
 func TestTranscriptCodeInput_OutputAliases(t *testing.T) {

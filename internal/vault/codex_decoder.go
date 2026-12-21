@@ -134,6 +134,8 @@ func (d codexDecoder) Decode(r io.Reader) (*Transcript, error) {
 	// attachCall adds a ToolCall part to the most recent assistant entry not yet
 	// followed by a result or human entry, else opens a new one at this line.
 	attachCall := func(ts time.Time, call *ToolCall) {
+		line := lineIndex
+		call.PhysicalLine = &line
 		idx := openAsst
 		if idx < 0 {
 			idx = newAssistant(ts)
