@@ -75,20 +75,15 @@ func TestViewer_FocusPaintsOnlyVisibleRows(t *testing.T) {
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "last", Body: "d"},
 	}, 60, 7)
 	base := v.active.content()
-	// In the pinned viewport, ScrollDown returns a slice of the installed
-	// lines. Probe a fixed line on a copy. Even an identical SetContent
-	// replaces that backing array, without needing a production test hook.
-	installed := func(v viewerModel) *string {
-		v.vp.GotoTop()
-		return &v.vp.ScrollDown(1)[0]
-	}
-	previous := installed(v)
+	// The prepared rows are now the only installed document. Even a
+	// byte-identical re-render would replace their backing array.
+	previous := &v.active.rows[0]
 	replacements := 0
 	step := func(key, label string, offset int) {
 		t.Helper()
 		v, _, _ = v.Update(keyMsg(key))
 		screen := v.View()
-		if current := installed(v); current != previous {
+		if current := &v.active.rows[0]; current != previous {
 			replacements++
 			previous = current
 		}
@@ -307,8 +302,7 @@ func TestRenderTranscript_MarkerRowsAreSingleLine(t *testing.T) {
 	}
 	rt := renderTranscript(vault.PlatformCodex, msgs, DefaultStyles(), 80)
 
-	// No rendered row may contain an embedded newline — the viewport splits content
-	// on "\n", so a multi-line row would desync the row index from the line index.
+	// An embedded newline would move later markers below their recorded rows.
 	for i, row := range rt.rows {
 		assert.NotContains(t, row, "\n", "row %d must be a single line", i)
 	}

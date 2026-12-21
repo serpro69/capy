@@ -27,18 +27,15 @@ import (
 // deferred performance optimization — see the tasks.md follow-up. Revisit if
 // profiling shows lag on multi-MB sessions.
 //
-// INVARIANT — one rows element == one viewport line. content() joins rows with
-// "\n" and the bubbletea viewport (SetContent) splits that string back on "\n", so
-// the whole scroll/anchor layer (msgRowStart, rowForMarker, rowForLine/lineForRow,
-// focusedMarkerVisible, and viewer.focusMarker's SetYOffset) is correct ONLY while
-// no rows element contains an embedded newline. A single multi-line row silently
+// INVARIANT — one rows element == one viewport line. Scroll bounds and marker
+// positions count prepared rows directly. A single multi-line row silently
 // shifts every later row's true line below its recorded msgRowStart — e.g. ]/[
 // navigation scrolls the focused marker off-screen. Body rows uphold this because
 // wrapBody/renderDiffBody split per-line; marker rows must be flattened with
 // singleLine (labels can carry newlines). Any new rows producer must do the same.
 type renderedTranscript struct {
 	messages    []vault.TranscriptMessage
-	rows        []string // display rows; one line each (see INVARIANT) — join with "\n" for the viewport
+	rows        []string // display rows, one line each (see INVARIANT)
 	msgRowStart []int    // msgRowStart[i] = first row index of messages[i]
 	markers     []int    // message indices of openable markers
 	focusedRows []string // normal layout only, indexed by marker position
@@ -84,11 +81,6 @@ func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st S
 		out.rows = append(out.rows, "") // blank separator between messages
 	}
 	return out
-}
-
-// content joins the rows into a single string for viewport.SetContent.
-func (r renderedTranscript) content() string {
-	return strings.Join(r.rows, "\n")
 }
 
 // rowForLine maps a source JSONL line index to the row to scroll to: the start
@@ -302,10 +294,8 @@ func wrapBody(body string, style lipgloss.Style, width int) []string {
 // the viewer's core invariant that one rendered marker is exactly one out.rows
 // element AND one viewport line.
 //
-// Only "\n"/"\r" threaten that invariant — they are what the viewport splits on, so
-// the fast-path keys on them alone and leaves newline-free labels (tabs, repeated
-// spaces) untouched. When a line break *is* present, strings.Fields additionally
-// tidies those other whitespace runs as a side effect.
+// Only collapse whitespace when the label includes a line break. Preserve
+// repeated spaces in single-line labels.
 //
 // renderTranscript appends each marker (markerRow/toolMarkerLabel) as a single
 // out.rows entry, and the scroll math throughout the viewer — msgRowStart,

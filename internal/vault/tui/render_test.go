@@ -47,6 +47,11 @@ func TestRenderTranscript_RowForLine(t *testing.T) {
 	assert.GreaterOrEqual(t, rt.rowForLine(9999), rt.msgRowStart[len(msgs)-1])
 }
 
+// content lets tests inspect the entire layout, including off-screen rows.
+func (r renderedTranscript) content() string {
+	return strings.Join(r.rows, "\n")
+}
+
 func TestRenderTranscript_ContentJoinsRows(t *testing.T) {
 	rt := renderedTranscript{rows: []string{"a", "b", "c"}}
 	assert.Equal(t, "a\nb\nc", rt.content())

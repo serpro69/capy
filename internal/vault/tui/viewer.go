@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/serpro69/capy/internal/vault"
@@ -50,6 +49,32 @@ func openChildAction(uuid string) viewerAction {
 // project path adds one more row (see viewportHeight).
 const viewerChromeRows = 2
 
+// readerViewport is copied with the frame. Only the prepared layout owns text.
+type readerViewport struct {
+	Height, YOffset int
+	total           int
+}
+
+func (v readerViewport) TotalLineCount() int { return v.total }
+
+func (v readerViewport) maxOffset() int { return max(0, v.total-v.Height) }
+
+func (v *readerViewport) SetYOffset(row int) {
+	v.YOffset = min(max(0, row), v.maxOffset())
+}
+
+func (v *readerViewport) resize(height int) {
+	v.Height = height
+	v.SetYOffset(v.YOffset)
+}
+
+func (v readerViewport) ScrollPercent() float64 {
+	if bottom := v.maxOffset(); bottom > 0 {
+		return float64(v.YOffset) / float64(bottom)
+	}
+	return 1
+}
+
 // viewerModel renders a session transcript and nested local detail frames. It owns no store handle: the app fetches the session +
 // sidecars and hands them in via loadSession, and the viewer keeps the sidecar
 // File set so it can open a subagent's transcript (search-jump or marker) without
@@ -82,7 +107,7 @@ func newViewerModel(styles Styles, width, height int) viewerModel {
 		height: height,
 		viewerTargetFrame: viewerTargetFrame{
 			focusedMarker: -1,
-			vp:            viewport.New(width, max(1, height-viewerChromeRows)),
+			vp:            readerViewport{Height: max(1, height-viewerChromeRows)},
 			find:          findController{ctx: context.Background()},
 		},
 	}
@@ -94,7 +119,6 @@ func newViewerModel(styles Styles, width, height int) viewerModel {
 func (m viewerModel) loadSession(sess vault.Session, files []vault.File) viewerModel {
 	m = m.resetFind()
 	m.sess = sess
-	m.vp.Height = m.viewportHeight()
 	m.files = files
 	m.subIDs = sortedSubagentIDs(files)
 	m.parents = nil
@@ -120,16 +144,21 @@ func (m viewerModel) platform() vault.Platform { return m.sess.Platform.OrClaude
 // value-model convention) — every viewerModel method passes/returns by value.
 func (m viewerModel) setActive(rt renderedTranscript, yOffset int) viewerModel {
 	m = m.resetFind()
-	m.active = rt
-	m.wrapWidth = m.contentWidth()
 	m.focusedMarker = -1
-	m.vp.SetContent(rt.content())
+	return m.withLayout(rt, m.contentWidth(), yOffset)
+}
+
+// Install rows and bounds together. Plain find supplies its own transcript,
+// whose structural and wrapped rows can differ from the normal presentation.
+func (m viewerModel) withLayout(rt renderedTranscript, width, yOffset int) viewerModel {
+	m.active, m.wrapWidth = rt, width
+	m.vp = readerViewport{Height: m.viewportHeight(), total: len(rt.rows)}
 	m.vp.SetYOffset(yOffset)
 	return m
 }
 
 // normalViewport paints the current window without modifying the prepared
-// rows shared with suspended frames. The viewport still owns scroll bounds.
+// rows shared with suspended frames.
 func (m viewerModel) normalViewport() string {
 	focus := m.active.rowForMarker(m.focusedMarker)
 	rows := make([]string, m.vp.Height)
@@ -152,31 +181,25 @@ func (m viewerModel) setSize(width, height int) viewerModel {
 	widthChanged := width != m.width
 	m.width = width
 	m.height = height
-	m.vp.Width = width
-	m.vp.Height = m.viewportHeight()
-	if !m.ready {
-		return m
-	}
 	if m.find.editing || m.find.view.plain || m.find.latest != nil {
 		m = m.sizeFindInput()
 		if widthChanged {
-			return m.resizeFind()
+			m = m.resizeFind()
 		}
+	} else if m.ready && widthChanged {
+		// Use the message ordinal. SourceLine can span several messages.
+		return m.rewrap(m.findReadingAnchor())
 	}
-	if !widthChanged {
-		// Editor/status rows change only the height. Preserve an offset within a
-		// long message instead of snapping back to that message's source line.
-		m.vp.SetYOffset(m.vp.YOffset)
-		return m
-	}
-	// Normal rendering promises message-level restoration after a re-wrap.
-	// Use the message ordinal: SourceLine is not unique across display messages.
-	anchor := m.findReadingAnchor()
-	m.active = renderTranscript(m.activePlatform(), m.active.messages, m.styles, m.contentWidth())
-	m.wrapWidth = m.contentWidth()
-	m.vp.SetContent(m.active.content())
-	m.vp.SetYOffset(m.rowForMessage(anchor.message))
+	// Keep the exact reading offset on height changes. A pending find resize
+	// has already captured its anchor from the previous window.
+	m.vp.resize(m.viewportHeight())
 	return m
+}
+
+func (m viewerModel) rewrap(anchor findPosition) viewerModel {
+	width := m.contentWidth()
+	rt := renderTranscript(m.activePlatform(), m.active.messages, m.styles, width)
+	return m.withLayout(rt, width, rt.rowForMessage(anchor.message))
 }
 
 func (m viewerModel) Update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
@@ -196,9 +219,17 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 	}
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
-		var cmd tea.Cmd
-		m.vp, cmd = m.vp.Update(msg)
-		return m, cmd, viewerNone
+		// Preserve the former viewport's vertical wheel step if an event
+		// arrives. This does not enable terminal mouse reporting.
+		if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionPress && !mouse.Shift {
+			switch mouse.Button {
+			case tea.MouseButtonWheelUp:
+				m.vp.SetYOffset(m.vp.YOffset - 3)
+			case tea.MouseButtonWheelDown:
+				m.vp.SetYOffset(m.vp.YOffset + 3)
+			}
+		}
+		return m, nil, viewerNone
 	}
 
 	switch key.String() {
@@ -222,17 +253,17 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 		}
 		return m, nil, viewerBack
 	case "j", "down":
-		m.vp.ScrollDown(1)
+		m.vp.SetYOffset(m.vp.YOffset + 1)
 	case "k", "up":
-		m.vp.ScrollUp(1)
+		m.vp.SetYOffset(m.vp.YOffset - 1)
 	case "g", "home":
-		m.vp.GotoTop()
+		m.vp.SetYOffset(0)
 	case "G", "end":
-		m.vp.GotoBottom()
+		m.vp.SetYOffset(m.vp.maxOffset())
 	case "ctrl+d", "pgdown", " ":
-		m.vp.HalfPageDown()
+		m.vp.SetYOffset(m.vp.YOffset + m.vp.Height/2)
 	case "ctrl+u", "pgup", "b":
-		m.vp.HalfPageUp()
+		m.vp.SetYOffset(m.vp.YOffset - m.vp.Height/2)
 	case "n":
 		if m.exactFindActive() {
 			m = m.stepFind(1)
@@ -397,7 +428,8 @@ func (m viewerModel) setSessionMeta(sess vault.Session) viewerModel {
 	}
 	sess.RawJSONL = m.sess.RawJSONL
 	m.sess = sess
-	m.vp.Height = m.viewportHeight()
+	// handleRenameResult lays out the status and header together. Clamping
+	// here would lose a row when the status replaces the original path.
 	return m
 }
 

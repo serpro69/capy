@@ -64,14 +64,45 @@ PAL had no API provider. Claude was the only eligible clink client and lacked th
 
 ## Task 2. Scroll and restore prepared rows
 
-- **Status:** pending
+- **Status:** done
 - **Depends on:** Task 1
 - **Size:** M
 - **Can run in parallel with:** Task 4
 - **Docs:** [Scroll and restore prepared rows](implementation.md#2-scroll-and-restore-prepared-rows)
 
-- [ ] 2.1 Use explicit normal layout bounds in `viewer.go`, `viewer_targets.go` and `viewer_find.go` for pages, markers, returns and bottom clamping.
-- [ ] 2.2 Check raw, child, sidecar, plain find and same-width returns at a clamped final page.
+- [x] 2.1 Use explicit normal layout bounds in `viewer.go`, `viewer_targets.go` and `viewer_find.go` for pages, markers, returns and bottom clamping.
+- [x] 2.2 Check raw, child, sidecar, plain find and same-width returns at a clamped final page.
+
+### Execution context
+
+2026-12-21 · Started at `d6c8795781e9584a066956a409890f7023120058` with Task 1 complete and no staged, unstaged or untracked changes. The viewer still installs full documents on load, rewrap and find restoration. Task 2 uses prepared row bounds for normal and plain find frames and preserves the separate raw viewport, exact session lookup and search selection. Header progress display belongs to Task 15.
+
+**Observed on 2026-12-21.** Before the change, `TestViewerPreparedScrollBounds` found that an empty transcript installed one line for zero prepared rows. Normal and plain find now install only their own row count, height and offset alongside the immutable layout. The full join helper lives in tests. The final-page tests compare the restored offset, backing array and screen after child, raw, draft cancel and sidecar returns. The initial Glamour run folded the sidecar fixture's soft breaks onto one page. Paragraph breaks made it span multiple pages in both builds without changing the clamping assertion.
+
+**Timings on 2026-12-21.** Ran `CAPY_FIND_BENCH=1 go test -tags fts5 -count=1 -run '^TestReaderScrollLatency$' -v ./internal/vault/tui` with the same harness at the detached feature base and Task 1, then included `TestReaderFocusLatency` on Task 2. Same synthetic keys, host, Go version, CGO, GOMAXPROCS=2, 100×30 and fixture digests as Task 1. Each scroll run checked 100 successive PgDown actions through root Update and View, including the top displayed row, offset and focus. Allocation figures exclude initial layout and include the harness.
+
+| Input | Revision and action | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude | Feature base scroll | 0.135 | 0.334 | 0.645 | 250028 |
+| Claude | Task 1 scroll | 0.094 | 0.294 | 0.591 | 209850 |
+| Claude | Task 2 scroll | 0.089 | 0.275 | 0.600 | 209858 |
+| Claude | Task 2 focus | 0.089 | 0.291 | 0.808 | 209071 |
+| Codex | Feature base scroll | 0.134 | 0.309 | 0.854 | 250602 |
+| Codex | Task 1 scroll | 0.093 | 0.244 | 0.762 | 210034 |
+| Codex | Task 2 scroll | 0.091 | 0.290 | 0.538 | 210038 |
+| Codex | Task 2 focus | 0.091 | 0.303 | 0.563 | 210078 |
+
+**Verification on 2026-12-21.** For `./internal/vault/tui`, `go test -count=1` and `go vet` passed with both `-tags fts5` and `-tags fts5,glamour`. The latter also passed `go test -race -count=1 -run 'Test(Viewer|AppFind|App_Raw|App_OpenChild|ReaderFixture)'`. With `CAPY_FIND_BENCH=1`, the FTS5 run of `TestFind(ReferenceFixture|Latency|Lifecycle)` passed, including resize and return. The largest measured find sample was 42.007 ms. These are Linux in-process results. Release and terminal checks remain with the planned milestones.
+
+**Review and correction on 2026-12-21.** Three isolated Codex roles reviewed the nine Go files against the task start. On the first patch (`22095347`), code review returned COMMENT for a P2 in `setSessionMeta`. Behavior and security approved their inspected paths. A root-model test reproduced the offset dropping from 33 to 32 and the focused final marker disappearing when clearing a custom project. The temporary extra row triggered a clamp before the save status occupied that row. The corrected viewer lets the root lay out the status and header together. `TestViewerFinalPageAfterProjectClear` passed in both builds. Both TUI suites and vet passed again, as did the tagged race run extended with `App_Project`. The correction did not touch the timed paths.
+
+| Isolated review | Final patch `823ec730` | Coverage |
+| --- | --- | --- |
+| Code quality | APPROVE | Prepared bounds, immutable rows, restoration and metadata relayout |
+| Behavior | APPROVE | Pinned viewport comparison, keys, wheel steps, marker focus, find and final-page returns |
+| Security and privacy | APPROVE | Frame ownership, exact session identity, terminal safeguards and explicit clipboard delivery |
+
+The reviewers inspected source and attributed test results to the implementation run. No outstanding findings. No external review ran. PAL had no API provider. Under the default provider mappings, Codex shared the authoring provider, agy was unavailable and Gemini was retired. Sending the patch to Claude through clink had no explicit authorization.
 
 ## Task 3. Keep assistant prose and calls distinct
 

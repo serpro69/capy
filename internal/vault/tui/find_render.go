@@ -8,7 +8,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/serpro69/capy/internal/vault"
@@ -27,7 +26,6 @@ type findProjection struct {
 	transcript renderedTranscript
 	rows       []findRow
 	lineRows   []int
-	viewport   viewport.Model // immutable prepared content; copy before scrolling
 	// Detail rows retain the owner's corpus ordinals while their displayed
 	// transcript contains just one message (for copy and marker consumers).
 	messageOffset int
@@ -155,9 +153,6 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 		}
 		structural("")
 	}
-	// SetContent measures every row; do this once per scope/width, off Update.
-	p.viewport = viewport.New(max(1, width), 1)
-	p.viewport.SetContent(p.transcript.content())
 	return p, ctx.Err()
 }
 

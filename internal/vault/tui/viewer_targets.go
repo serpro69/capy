@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 
-	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/serpro69/capy/internal/vault"
 )
 
@@ -44,7 +43,7 @@ type viewerTarget struct {
 type viewerTargetFrame struct {
 	target        viewerTarget
 	active        renderedTranscript
-	vp            viewport.Model
+	vp            readerViewport
 	focusedMarker int
 	find          findController
 	wrapWidth     int
@@ -123,8 +122,7 @@ func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 	m.viewerTargetFrame = saved.clone()
 	m.find.epoch, m.find.ctx = epoch, ctx
 	m.find.applied = m.find.id()
-	m.vp.Width, m.vp.Height = m.width, m.viewportHeight()
-	m.vp.SetYOffset(m.vp.YOffset)
+	m.vp.resize(m.viewportHeight())
 	if desired := saved.find.latest; desired != nil && desired.normal {
 		m = m.queueFind("", saved.anchor, saved.anchor, true, true)
 		m.find.latest.restoreAnchor = true
@@ -138,16 +136,12 @@ func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 		m.find.latest.restoreAnchor = true
 		return m
 	}
-	m.active = renderTranscript(m.activePlatform(), m.active.messages, m.styles, m.contentWidth())
-	m.wrapWidth = m.contentWidth()
-	m.vp.SetContent(m.active.content())
-	m.vp.SetYOffset(m.rowForMessage(saved.anchor.message))
-	return m
+	return m.rewrap(saved.anchor)
 }
 
-func (m viewerModel) rowForMessage(message int) int {
-	if message >= 0 && message < len(m.active.msgRowStart) {
-		return m.active.msgRowStart[message]
+func (r renderedTranscript) rowForMessage(message int) int {
+	if message >= 0 && message < len(r.msgRowStart) {
+		return r.msgRowStart[message]
 	}
 	return 0
 }
