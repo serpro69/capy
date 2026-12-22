@@ -626,6 +626,25 @@ func (m viewerModel) findViewport() string {
 	return strings.Join(rows, "\n")
 }
 
+// findShown reports whether the find presentation owns the screen: a draft, a
+// committed plain view or a find error.
+func (m viewerModel) findShown() bool {
+	return m.find.editing || m.find.view.plain || m.find.err != ""
+}
+
+// showsTranscript reports whether the terminal shows at least one transcript
+// row, so that a copy never acts on a row the reader cannot see. findView
+// gives its header and footer the screen below three rows. The normal view
+// always emits its header, a row and the help line, and the renderer keeps the
+// bottom of a frame that does not fit, so its row survives from two rows up.
+func (m viewerModel) showsTranscript() bool {
+	rows := 2
+	if m.findShown() {
+		rows = 3
+	}
+	return m.ready && m.height >= rows
+}
+
 func (m viewerModel) findView() string {
 	if m.find.picking {
 		return m.findPickerView()

@@ -913,6 +913,10 @@ func (m Model) updateView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// detail view — a detail is still part of the same archived session.
 		return m.startRename(m.viewer.sess.UUID, m.viewer.sess.EffectiveTitle())
 	case "c":
+		// The view is empty once quitting, whatever the viewer would paint.
+		if m.quitting || !m.viewer.showsTranscript() {
+			return m.withStatus("no transcript row is visible to copy"), nil
+		}
 		text, ok := m.viewer.copyText()
 		if !ok {
 			return m.withStatus("nothing to copy"), nil
