@@ -211,9 +211,9 @@ The Claude approvals are retained for `f66a3dad`. The delta moves one condition 
 
 **Known limits and follow-up, 2026-12-22.**
 
-- **Fence heuristics.** A line scan cannot resolve list structure. Two inherited cases still promote inside code: an opener indented four or more columns at the top level followed by a real fence, and a nested opener closed at a shallower indent. Neither has observed input. Owner: unassigned. Next action: when Task 17 links the Markdown parser by default, decide paragraph boundaries from its block structure or keep the scan. Verified by a `TestProseBoundary` case for each.
+- **Fence heuristics.** Moved to [Task 17](#task-17-ship-markdown-by-default) on 2026-12-22.
 - **One terminal row.** The root model shows no status there, so the copy refusal is silent. Existing policy, covered by `TestAppFindStatusAtOneRow`.
-- **For Task 8.** Decide whether a summary-less call counts as an invocation. It has no row in any mode today. A group or copy target must never start on one, because `CallText` then returns an empty string. Owner: whoever implements Task 8. Verified by its grouping tests.
+- **For Task 8.** Moved to [Task 8](#task-8-expand-a-group) on 2026-12-22.
 
 ## Task 4. Recognize all edit outcomes
 
@@ -263,9 +263,9 @@ No open findings and nothing to index. The reviewers inspected source and attrib
 
 **Follow-up recorded on 2026-12-22.**
 
-- **Unresolved, inferred.** A Claude `Write` that creates a file is expected to carry an empty `structuredPatch`. `diffBodyFromToolResult` then returns no diff, so under the [design rule](design.md#transcript-and-identity) the result is tool activity, not an edit. Once Task 7 hides tools by default, such a creation would leave the default view while a Codex addition stays visible. No fixture or synthetic archive in the repository records the real shape, and private archives were not consulted. Owner: the maintainer decides. Reason: changing which evidence counts as an edit changes an accepted requirement. Next action: before Task 7, confirm the recorded shape with a synthetic Claude session and either accept the gap or amend the design and the decoder rule in `claude_decoder.go`. Verified when a create-only `Write` has an explicit expected classification in `transcript_edit_test.go`.
-- **For Tasks 9 and 15.** An opened detail has `Edit` set and `Collapsed` cleared. The `d` filter must keep an explicitly opened detail visible and edit jumps must skip tool-only detail frames. Owner: whoever implements those tasks. Verified by their own detail-frame tests.
-- **For Task 15.** `TestReaderFixture` counts `Diff`. Every edit in the frozen fixture carries hunks, so the count equals the edit count today. Count `Edit` alongside it if a hunkless outcome joins the fixture.
+- **Unresolved, inferred.** Moved to [Task 7](#task-7-read-without-commands) on 2026-12-22.
+- **For Tasks 9 and 15.** Moved to [Task 9](#task-9-filter-edits-independently) and [Task 15](#task-15-jump-by-turn-and-edit) on 2026-12-22.
+- **For Task 15.** Moved to [Task 15](#task-15-jump-by-turn-and-edit) on 2026-12-22.
 
 **External review on 2026-12-22.** The Codex review recorded under Task 3 covered this task as part of the cumulative diff, independently of its author. It reported no Task 4 finding.
 
@@ -345,9 +345,9 @@ A first reveal took 1.461 ms (FTS5) and 1.108 ms (Glamour) for the filter, and 1
 **Known limits and follow-up, 2026-12-22.**
 
 - **For Task 6.** Explicit jump provenance and the exact-line reveal are done, line zero included. Still open: opening a collapsed exact source group as a detail and same-line anchors. `jumpTo` assumes a freshly loaded frame with no search, which holds for its only caller. Its loop over parent frames cannot run there. Owner: whoever implements Task 6. Verified by its tests.
-- **For Task 7.** Visibility is decided per canonical message: `skip`, the header reuse in `refiltered` and `reveal` all assume it. Marker focus stays a position index, which holds only while no marker can be hidden. A tool detail and the detail projection are laid out under the preferences, so an opened detail would lose its rows once tools can be hidden. Owner: whoever implements Task 7. Verified by extending `TestRefilteredMatchesFreshLayout` and by its detail tests.
-- **For Task 11.** During a committed search the filtered rows come from the worker, so the previous rows stay painted and copyable until the result applies. `refilter` renders newly shown messages on Update, which is cheap for system text only. Owner: whoever implements Task 11. Verified by its held-worker tests.
-- **For Task 18.** `docs/reference/vault.md` does not yet describe `s`, the hidden default or the reveal. Describe `s` as a reading filter: hidden text stays in search, the raw view and exports.
+- **For Task 7.** Moved to [Task 7](#task-7-read-without-commands) on 2026-12-22.
+- **For Task 11.** Moved to [Task 11](#task-11-reflow-without-blocking-navigation) on 2026-12-22.
+- **For Task 18.** Moved to [Task 18](#task-18-verify-the-keyboard-reader) on 2026-12-22.
 - **Inherited, not changed.** The fuzzy picker header prints the scope, built from the session ID and sidecar path, without `terminal.EscapeField` (`find_picker.go`, `findPickerView`). A merged session ID cannot carry control characters, because `validatePathComponent` rejects them. Sidecar paths were not checked. Plain find, the picker and the raw view also escape with their own code. Owner: unassigned. Next action: escape the displayed scope and decide whether to share one escaping policy. Verified by a hostile scope in `escape_test.go`.
 
 ## Task 6. Open hidden global results
@@ -409,16 +409,16 @@ The existing checks ran in the same runs with unchanged fixture digests and pass
 
 The corrections are test-only and were verified directly by the runs above. No review was repeated and nothing qualified for indexing as a review finding.
 
-**Open decision, 2026-12-22.** Owner: the maintainer. One Claude user record can carry several `tool_result` blocks, and the index has one row per block on the same line. A result that matched an earlier block opens the last block's detail when that block is collapsed, which does not contain the match. Both Claude reviewers noted it. It follows the plan as written ("open the chosen collapsed message") and `TestViewerJumpSameLineAnchors` pins it. Before this task the result landed on the last block's marker with the earlier blocks above the window. Hypothetical: no archive was checked for such a record. Smallest alternative: open the detail only when the collapsed message is alone on its line, and otherwise scroll as before. Next action: decide before Task 18 documents the behavior. Verified by the two-result cases in that test.
+**Open decision, deferred on 2026-12-22 (maintainer, in session).** A result on a record with several tool results opens the last one's detail. The maintainer keeps this open for final verification. Moved to [Open decisions](#open-decisions) under Task 24. Follow-up for later tasks is recorded in those tasks.
 
 **Known limits and follow-up, 2026-12-22.**
 
-- **For Task 7.** A group reveal becomes reachable once calls can be hidden. The jump lands on the standing message, so hidden members recorded before an unanchored one are revealed above the window. A result on a hidden collapsed message will both reveal it in the parent and open its detail, while a local hit opens the detail without a reveal. `retireLeftReveal` scans every element once per group member on each scroll. Owner: whoever implements Task 7. Next action: decide the landing row and one rule for both searches, bound that scan and extend `TestRefilteredMatchesFreshLayout` with a group reveal. Verified by decoded group cases beside the hand-built one.
-- **For Task 8.** The saved frame focuses the marker by its position, which is none when the standing message sits inside a collapsed group. Focus must land on the group header. Owner: whoever implements Task 8. Verified by its grouping tests.
-- **For Task 11.** Opening lays the session out on Update: about 20 ms in the FTS5 build and 90–114 ms in the Glamour build on the 10,000-line fixture, from the list and from a result alike. An asynchronous opening must resolve the requested jump, its reveal and its detail against the first prepared layout. Owner: whoever implements Task 11. Verified by rerunning `TestReaderJumpLatency` and by its held-worker tests.
-- **For Task 15.** A result on an edit's line opens the diff detail, because an edit is a collapsed tool message. Edit jumps focus the marker instead. No test pins the global case. Owner: whoever implements Task 15.
-- **For Task 18.** Document that a global result on a collapsed result opens its detail and that back returns to its marker.
-- **Source order.** A group is a consecutive run only while canonical messages keep their source-line order, as `sourceMessage` already assumed. `TestSourceGroup` checks it on the two frozen fixtures only. Owner: unassigned. Next action: check the Codex decoder's entry order when an assistant slot spans an edit event, before a group reveal is reachable.
+- **For Task 7.** Moved to [Task 7](#task-7-read-without-commands) on 2026-12-22.
+- **For Task 8.** Moved to [Task 8](#task-8-expand-a-group) on 2026-12-22.
+- **For Task 11.** Moved to [Task 11](#task-11-reflow-without-blocking-navigation) on 2026-12-22.
+- **For Task 15.** Moved to [Task 15](#task-15-jump-by-turn-and-edit) on 2026-12-22.
+- **For Task 18.** Moved to [Task 18](#task-18-verify-the-keyboard-reader) on 2026-12-22.
+- **Source order.** Moved to [Task 7](#task-7-read-without-commands) on 2026-12-22.
 - **Inherited, not changed.** `jumpTo` still returns through parent frames first, which only tests reach.
 
 ## Task 7. Read without commands
@@ -434,6 +434,13 @@ The corrections are test-only and were verified directly by the runs above. No r
 - [ ] 7.3 Test both platforms with split fences and references, tool-only sessions, multiple elements on one line and visibility changes during navigation. Retain existing full-mode assertions.
 - [ ] 7.4 Verify visible calls bypass Markdown and that find and `t` remain usable in an empty tools-only view.
 
+### Carried from earlier tasks
+
+- **From Task 4, 2026-12-22. Unresolved, inferred.** A Claude `Write` that creates a file is expected to carry an empty `structuredPatch`. `diffBodyFromToolResult` then returns no diff, so under the [design rule](design.md#transcript-and-identity) the result is tool activity, not an edit. Once Task 7 hides tools by default, such a creation would leave the default view while a Codex addition stays visible. No fixture or synthetic archive in the repository records the real shape, and private archives were not consulted. Owner: the maintainer decides. Reason: changing which evidence counts as an edit changes an accepted requirement. Next action: before Task 7, confirm the recorded shape with a synthetic Claude session and either accept the gap or amend the design and the decoder rule in `claude_decoder.go`. Verified when a create-only `Write` has an explicit expected classification in `transcript_edit_test.go`.
+- **From Task 5, 2026-12-22.** Visibility is decided per canonical message: `skip`, the header reuse in `refiltered` and `reveal` all assume it. Marker focus stays a position index, which holds only while no marker can be hidden. A tool detail and the detail projection are laid out under the preferences, so an opened detail would lose its rows once tools can be hidden. Owner: whoever implements Task 7. Verified by extending `TestRefilteredMatchesFreshLayout` and by its detail tests.
+- **From Task 6, 2026-12-22.** A group reveal becomes reachable once calls can be hidden. The jump lands on the standing message, so hidden members recorded before an unanchored one are revealed above the window. A result on a hidden collapsed message will both reveal it in the parent and open its detail, while a local hit opens the detail without a reveal. `retireLeftReveal` scans every element once per group member on each scroll. Owner: whoever implements Task 7. Next action: decide the landing row and one rule for both searches, bound that scan and extend `TestRefilteredMatchesFreshLayout` with a group reveal. Verified by decoded group cases beside the hand-built one.
+- **From Task 6, 2026-12-22. Source order.** A group is a consecutive run only while canonical messages keep their source-line order, as `sourceMessage` already assumed. `TestSourceGroup` checks it on the two frozen fixtures only. Owner: unassigned. Next action: check the Codex decoder's entry order when an assistant slot spans an edit event, before a group reveal is reachable.
+
 ## Task 8. Expand a group
 
 - **Status:** pending
@@ -447,6 +454,11 @@ The corrections are test-only and were verified directly by the runs above. No r
 - [ ] 8.3 Test hidden → grouped → full cycling, two groups, unknown tools, hidden boundaries and search through a collapsed group.
 - [ ] 8.4 Reproduce the ordering in `internal/vault/codex_changes_legacy_test.go` through the TUI. Check two groups around an edit, a hidden system boundary, and shell commands without inference from arguments. Task 17 checks `d` and `p` together.
 
+### Carried from earlier tasks
+
+- **From Task 3, 2026-12-22.** Decide whether a summary-less call counts as an invocation. It has no row in any mode today. A group or copy target must never start on one, because `CallText` then returns an empty string. Owner: whoever implements Task 8. Verified by its grouping tests.
+- **From Task 6, 2026-12-22.** The saved frame focuses the marker by its position, which is none when the standing message sits inside a collapsed group. Focus must land on the group header. Owner: whoever implements Task 8. Verified by its grouping tests.
+
 ## Task 9. Filter edits independently
 
 - **Status:** pending
@@ -457,6 +469,10 @@ The corrections are test-only and were verified directly by the runs above. No r
 
 - [ ] 9.1 Add `d` with an immediate hint for edit visibility. Preserve detail access.
 - [ ] 9.2 Exercise eventless Codex success and each structured outcome under `d` and hidden search. Task 17 covers the full visibility matrix.
+
+### Carried from earlier tasks
+
+- **From Task 4, 2026-12-22.** An opened detail has `Edit` set and `Collapsed` cleared. The `d` filter must keep an explicitly opened detail visible and edit jumps must skip tool-only detail frames. Owner: whoever implements those tasks. Verified by their own detail-frame tests.
 
 ## Task 10. Style and filter progress and times
 
@@ -481,6 +497,11 @@ The corrections are test-only and were verified directly by the runs above. No r
 
 - [ ] 11.1 Use `viewer_find.go` scheduling and immutable target snapshots for initial enrichment and width reflow. Filter the first frame before display. Keep clipped rows during reflow and remove hidden content immediately.
 - [ ] 11.2 Apply only current results in `viewer.go` at the live anchor. Exercise rapid resizes, stale results, search, return, quit and errors.
+
+### Carried from earlier tasks
+
+- **From Task 5, 2026-12-22.** During a committed search the filtered rows come from the worker, so the previous rows stay painted and copyable until the result applies. `refilter` renders newly shown messages on Update, which is cheap for system text only. Owner: whoever implements Task 11. Verified by its held-worker tests.
+- **From Task 6, 2026-12-22.** Opening lays the session out on Update: about 20 ms in the FTS5 build and 90–114 ms in the Glamour build on the 10,000-line fixture, from the list and from a result alike. An asynchronous opening must resolve the requested jump, its reveal and its detail against the first prepared layout. Owner: whoever implements Task 11. Verified by rerunning `TestReaderJumpLatency` and by its held-worker tests.
 
 ## Task 12. Reuse layouts when switching modes
 
@@ -530,6 +551,12 @@ The corrections are test-only and were verified directly by the runs above. No r
 - [ ] 15.2 Show current turn and scroll progress in the header. Indicate a clamped jump target, focus an edit for Enter and prevent pending find clear from overriding a jump.
 - [ ] 15.3 Test duplicate and queued prompts, preamble, no targets, last-page wrapping and return from a child. Include eventless Codex edits with `d` off.
 
+### Carried from earlier tasks
+
+- **From Task 4, 2026-12-22.** An opened detail has `Edit` set and `Collapsed` cleared. The `d` filter must keep an explicitly opened detail visible and edit jumps must skip tool-only detail frames. Owner: whoever implements those tasks. Verified by their own detail-frame tests.
+- **From Task 4, 2026-12-22.** `TestReaderFixture` counts `Diff`. Every edit in the frozen fixture carries hunks, so the count equals the edit count today. Count `Edit` alongside it if a hunkless outcome joins the fixture.
+- **From Task 6, 2026-12-22.** A result on an edit's line opens the diff detail, because an edit is a collapsed tool message. Edit jumps focus the marker instead. No test pins the global case. Owner: whoever implements Task 15.
+
 ## Task 16. Browse prompts and help
 
 - **Status:** pending
@@ -555,6 +582,10 @@ The corrections are test-only and were verified directly by the runs above. No r
 - [ ] 17.3 Verify the issue's table, Mermaid source and heading plus a list in the release binary. Check role exclusions, fallback, terminal escaping and `m`.
 - [ ] 17.4 Cross all tool modes with `d` and `p`. Check grouped calls around hidden edits, search and jumps to hidden outcomes, manual expansions and same-width returns.
 
+### Carried from earlier tasks
+
+- **From Task 3, 2026-12-22. Fence heuristics.** A line scan cannot resolve list structure. Two inherited cases still promote inside code: an opener indented four or more columns at the top level followed by a real fence, and a nested opener closed at a shallower indent. Neither has observed input. Owner: unassigned. Next action: when Task 17 links the Markdown parser by default, decide paragraph boundaries from its block structure or keep the scan. Verified by a `TestProseBoundary` case for each.
+
 ## Task 18. Verify the keyboard reader
 
 - **Status:** pending
@@ -566,6 +597,11 @@ The corrections are test-only and were verified directly by the runs above. No r
 - [ ] 18.1 Run the keyboard classes and compare the release candidate to the retained baseline. Record interaction, first-frame, live resize, allocation, startup and suite results.
 - [ ] 18.2 Update build and keyboard documentation. Confirm the keyboard reader works with native selection and mouse capture off.
 - [ ] 18.3 If shipping the keyboard reader independently, follow [24.1–24.7](#task-24-final-verification) for the keyboard scope only. Review Tasks 1–17 while Task 18 is in progress and record the results here. Keep Task 24 pending and the feature in WIP until the mouse milestone is complete.
+
+### Carried from earlier tasks
+
+- **From Task 5, 2026-12-22.** `docs/reference/vault.md` does not yet describe `s`, the hidden default or the reveal. Describe `s` as a reading filter: hidden text stays in search, the raw view and exports.
+- **From Task 6, 2026-12-22.** Document that a global result on a collapsed result opens its detail and that back returns to its marker. Describe the behavior as implemented. The multi-result case stays an [open decision](#open-decisions) until Task 24.
 
 ## Task 19. Route wheel events
 
@@ -647,6 +683,10 @@ The corrections are test-only and were verified directly by the runs above. No r
 - [ ] 24.8 Once verification is complete, move the feature documents to `docs/feat/done/` and repair Markdown references.
 
 Record commands, all results, matched baseline comparisons and Linux and macOS terminal observations. Reuse evidence from Tasks 18 and 23 where it still applies to the candidate. A pseudo-terminal can show that a copy was requested. Actual clipboard delivery needs a real terminal check. Distinguish missing evidence from failed checks and leave unverified requirements open. Treat the [review record](review-resolution.md) as historical evidence and recheck baseline failures against the feature base.
+
+### Open decisions
+
+- [ ] **From Task 6, 2026-12-22. Several tool results on one line.** Owner: the maintainer. One Claude user record can carry several `tool_result` blocks, and the index has one row per block on the same line. A result that matched an earlier block opens the last block's detail when that block is collapsed, which does not contain the match. Both Claude reviewers noted it. It follows the plan as written ("open the chosen collapsed message") and `TestViewerJumpSameLineAnchors` pins it. Before this task the result landed on the last block's marker with the earlier blocks above the window. Hypothetical: no archive was checked for such a record. Smallest alternative: open the detail only when the collapsed message is alone on its line, and otherwise scroll as before. Next action: decide during final verification, with the review findings (24.7). Verified by the two-result cases in that test.
 
 ## Dependency Graph
 
