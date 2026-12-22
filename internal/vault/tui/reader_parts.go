@@ -41,7 +41,8 @@ func newTranscriptLayout(platform vault.Platform, messages []vault.TranscriptMes
 		for i := 0; i < len(m.Parts); {
 			part := m.Parts[i]
 			end := i + 1
-			for !part.Call && end < len(m.Parts) && !m.Parts[end].Call {
+			// A silent call keeps its place without interrupting the prose.
+			for !part.Call && end < len(m.Parts) && (!m.Parts[end].Call || m.Parts[end].Silent()) {
 				end++
 			}
 			if part.Start < part.End {

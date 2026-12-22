@@ -25,17 +25,32 @@ func collapsedExecutableInput(call *ToolCall) bool {
 }
 
 // TranscriptPart spans [Start, End) in the canonical assistant Body, including
-// the arrow on a call. A launch has no body bytes. Detail is the positive
-// distance to the appended marker in the canonical slice, or zero for none.
-// It identifies a specific occurrence even when call IDs repeat or are empty.
+// the arrow on a call. A launch has no body bytes, and neither does a call
+// without a summary. Detail is the positive distance to the appended marker in
+// the canonical slice, or zero for none. It identifies a specific occurrence
+// even when call IDs repeat or are empty.
 type TranscriptPart struct {
 	Start, End int
 	Line       int
 	Call       bool
 	Name, ID   string
-	Summary    string
 	Detail     int
 	Paragraph  bool // promote the preceding prose separator for display and copy
+}
+
+// callArrow precedes a call's decoded summary in the canonical body.
+const callArrow = "→ "
+
+// Silent reports a call that has neither body bytes nor a detail: one without
+// a summary. It paints no row and does not interrupt the prose around it.
+func (p TranscriptPart) Silent() bool {
+	return p.Call && p.Start == p.End && p.Detail == 0
+}
+
+// CallText returns a call's decoded summary from the canonical body it
+// belongs to, which holds the same bytes after the arrow. Only for a call part.
+func (p TranscriptPart) CallText(body string) string {
+	return strings.TrimPrefix(body[p.Start:p.End], callArrow)
 }
 
 // Keep the canonical field and detail order independent of display order.
@@ -71,11 +86,11 @@ func assistantBodyAndDetails(e Entry) (TranscriptMessage, []TranscriptMessage) {
 			part.Detail = len(details)
 			m.SourceAnchor = true
 		case p.Call != nil:
-			if p.Call.Summary == "" {
-				continue
+			// Without a summary the call keeps its place and identity only.
+			text = ""
+			if p.Call.Summary != "" {
+				text = callArrow + p.Call.Summary
 			}
-			part.Summary = p.Call.Summary
-			text = "→ " + part.Summary
 		case text == "":
 			continue
 		default:
@@ -100,29 +115,54 @@ func assistantBodyAndDetails(e Entry) (TranscriptMessage, []TranscriptMessage) {
 // Track Markdown continuity across text parts, ignoring intervening calls.
 // Promote only ordinary paragraph boundaries. Keep uncertain continuations
 // (including lazy list/quote lines and table delimiters) single-spaced.
+//
+// Inline constructs are not tracked: a link, emphasis or code span split
+// across two text parts gets a blank line. No such message was found in local
+// archives, where every assistant message carried at most one text part.
 type proseBoundary struct {
-	fence string
-	block bool
-	seen  bool
+	fence       string // opening delimiter run while inside a fenced block
+	fenceIndent int
+	block       bool
+	uncertain   bool // fence structure the line scan cannot resolve; stop promoting after it
+	seen        bool
 }
 
 func (b *proseBoundary) add(text string) bool {
-	paragraph := b.seen && b.fence == "" && !b.block
+	// Decide the boundary before this part from what precedes it and from its
+	// first line. Uncertainty found further down only affects later boundaries.
+	paragraph := b.seen && b.fence == "" && !b.block && !b.uncertain
 	b.seen = true
 	first := true
 	for line := range strings.SplitSeq(text, "\n") {
-		trimmed := strings.TrimSpace(line)
+		// Only spaces and tabs indent a fence. Other Unicode spaces are text.
+		content := strings.TrimRight(strings.TrimLeft(line, " \t"), " \t\r")
+		indent := indentWidth(line)
 		switch {
 		case b.fence != "":
-			if strings.HasPrefix(trimmed, b.fence) && strings.Trim(trimmed, b.fence[:1]) == "" {
-				b.fence = ""
+			if !strings.HasPrefix(content, b.fence) || strings.Trim(content, b.fence[:1]) != "" {
+				break
 			}
-		case trimmed == "":
+			// A closing fence is indented no deeper than its opener, or three
+			// columns at the top level. Four columns past the opener is code.
+			// In between, a list item's content column decides, which a line
+			// scan cannot know.
+			switch {
+			case indent <= max(3, b.fenceIndent):
+				b.fence = ""
+			case indent <= b.fenceIndent+3:
+				b.uncertain = true
+			}
+		case content == "":
 			b.block = false
-		case strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~"):
-			b.fence = trimmed[:len(trimmed)-len(strings.TrimLeft(trimmed, trimmed[:1]))]
-		case strings.HasPrefix(line, "    "), strings.HasPrefix(line, "\t"), proseBlockLine(trimmed):
+		case strings.HasPrefix(content, "```") || strings.HasPrefix(content, "~~~"):
+			b.fence = content[:len(content)-len(strings.TrimLeft(content, content[:1]))]
+			b.fenceIndent = indent
+		case indent >= 4 || proseBlockLine(content):
 			b.block = true
+			// A fence can open after a list or quote marker on the same line.
+			if strings.Contains(content, "```") || strings.Contains(content, "~~~") {
+				b.uncertain = true
+			}
 		}
 		if first {
 			paragraph = paragraph && !b.block && b.fence == ""
@@ -130,6 +170,22 @@ func (b *proseBoundary) add(text string) bool {
 		}
 	}
 	return paragraph
+}
+
+// indentWidth counts leading columns, with tab stops every four.
+func indentWidth(line string) int {
+	width := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case ' ':
+			width++
+		case '\t':
+			width += 4 - width%4
+		default:
+			return width
+		}
+	}
+	return width
 }
 
 func proseBlockLine(line string) bool {

@@ -418,7 +418,7 @@ func (m viewerModel) copyText() (string, bool) {
 		if part.Detail != 0 {
 			return m.active.messages[e.message+part.Detail].Body, true
 		}
-		return part.Summary, true
+		return part.CallText(msg.Body), true
 	}
 	return assistantProse(msg.Body, msg.Parts), true
 }
