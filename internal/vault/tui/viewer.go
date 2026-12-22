@@ -376,7 +376,7 @@ func (m viewerModel) View() string {
 	if !m.ready {
 		return "no session loaded"
 	}
-	if m.find.editing || m.find.view.plain || m.find.err != "" {
+	if m.findShown() {
 		return m.findView()
 	}
 	rows := []string{m.header()}

@@ -104,6 +104,8 @@ PAL had no API provider. Claude was the only eligible clink client and no extern
 
 The reviewers inspected source and attributed test results to the implementation run. No outstanding findings. No external review ran. PAL had no API provider. Under the default provider mappings, Codex shared the authoring provider, agy was unavailable and Gemini was retired. No Claude review ran through clink. Corrected on 2026-12-22 on the maintainer's word: a skill defect stopped that dispatch.
 
+**Follow-up on 2026-12-22.** A later Codex review found that a return after a height-only change moved a visible find selection to the top. The restoration logic predates this task. Task 3 records the fix.
+
 ## Task 3. Keep assistant prose and calls distinct
 
 - **Status:** done
@@ -159,6 +161,60 @@ The corrected patch repeated the timing run with unchanged inputs and passed the
 
 No open findings. PAL had no API provider. Under default provider mappings, Codex shared the authoring provider, agy was unavailable and Gemini was retired. No patch was sent to Claude through clink. Corrected on 2026-12-22 on the maintainer's word: a skill defect stopped that dispatch. These Linux checks cover local behavior. Actual clipboard delivery and release verification remain with the planned milestones.
 
+**Codex review on 2026-12-22.** Three fresh Codex conversations through clink reviewed the cumulative Tasks 1–4 diff from `301ff39` to `0032fdb` (28 Go files, patch `9dd7197c`): quality REQUEST_CHANGES, behavior REQUEST_CHANGES, security COMMENT. Each read its criteria, the patch and every listed file, as its command trace shows. Codex authored Tasks 1–3, so only the Task 4 coverage is independent of the author. The implementing agent checked each finding against source and ran the prose-boundary cases.
+
+| # | Finding | Origin | Disposition |
+| --- | --- | --- | --- |
+| 1 | A fence-like line indented four columns inside a fenced block ended the fence, so the next text part got a blank line inside code | Task 3 | Fixed |
+| 2 | A link, emphasis or code span split across two text parts gets a blank line | Task 3 | Accepted exception, below |
+| 3 | Codex joins several `output_text` blocks with one newline before the viewer sees them | Decoder, inherited | Not changed, below |
+| 4 | Two `spawn_agent` calls reusing a call ID bind to one child | Decoder, inherited | [Issue #179](https://github.com/serpro69/capy/issues/179) |
+| 5 | A call without a summary was dropped from the part descriptors | Task 3 | Fixed |
+| 6 | Returning from raw or a child after a height change moved a visible find selection to the top | Inherited | Fixed |
+| 7 | The part descriptor kept the call summary beside the canonical body | Task 3 | Fixed |
+| 8 | `c` could copy a row that no view painted, including a full linked input | Inherited, larger since Task 3 | Fixed |
+
+**Observed on 2026-12-22.** Counts-only scans of the maintainer's local archives found no assistant message with more than one non-empty text part. Claude: 2,017 session files and 47,488 messages merged by message ID, each with zero or one text part. Codex: 3,000 rollouts and 32,864 messages, each with exactly one, and the decoder gives every message its own entry. The same Codex scan found 1,508 `spawn_agent` calls with no repeated ID. The paragraph join from Task 3 therefore has no observed real input. No content was copied.
+
+**Accepted on 2026-12-22 (maintainer, in session).** Drop the inline-construct check for finding 2 and keep the block rules. Source: the corpus counts above and the first correction attempt, whose delimiter scanner removed paragraph breaks from ordinary prose with nested emphasis, a closing underscore before an em dash or an unmatched `*`. Finding 3 stays unchanged for the same reason. [Implementation plan §3](implementation.md#3-keep-assistant-prose-and-calls-distinct) records the exception.
+
+**Corrections on 2026-12-22.** Started at `84bae6978e402c265a4875d5c7f160baa8452124` with no staged, unstaged or untracked changes.
+
+- A closing fence must be indented no deeper than its opener, or three columns at the top level. Only spaces and tabs count as indentation, with tab stops of four. A closer-like line between the two rules, or a fence run on a list, quote or indented line, marks the rest of the message uncertain and stops promotion after it.
+- A summary-less call stays in `Parts` with a zero-length span. The layout treats it as transparent, so the prose around it remains one run and no row appears. A call-only entry without a summary still produces no message. `TranscriptPart.Silent` and `CallText` keep that encoding beside the composer.
+- `TranscriptPart.Summary` is gone. A call row copies its summary from the canonical body.
+- `resumeViewer` keeps the saved offset after a height-only change while the selection is still on screen. It follows the selection only when rows rewrap or the terminal shrank past it.
+- `c` sends nothing when no transcript row is shown: a find view below three rows, the normal view at one row, or while quitting. The pinned Bubble Tea 1.3.10 renderer drops rows from the top of a frame that is too tall, so the normal view keeps its row at two.
+
+Before the production changes the new tests failed: the indented and tab-indented fence cases, `TestTranscriptSilentCall`, three layout elements instead of two, an offset of 7 instead of 5 after both kept-offset height changes, and an OSC-52 write at find heights 1 and 2. The later uncertainty and quitting cases failed against the second candidate.
+
+**Verification on 2026-12-22.** Same host, Go version and synthetic settings as Task 4. On the final patch `f66a3dad`, `go test -count=1` and `go vet` passed for `./internal/vault ./internal/vault/tui` with `-tags fts5` and for the TUI with `-tags fts5,glamour`. Both packages passed `go test -race -count=1 -tags fts5,glamour -run 'Test(Prose|Transcript|Golden|ParseTranscript|Display|Codex(FileChange|Consumers|Decoder)|Reader|Viewer|AppFind|AppCopy|App_Copy)'`. The opt-in latency checks passed with unchanged fixture digests and a largest sample of 45.721 ms. The host ran slower than in the morning. Alternating runs of the base and the first candidate under the same conditions were equivalent, with identical allocations: find cold projection medians of 13.702 and 12.334 ms at the base against 12.365 and 14.061 ms, and focus medians of 0.121–0.145 ms against 0.118–0.136 ms. The full repository suite, macOS and a real terminal were not run.
+
+| Input and action on `f66a3dad` | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Claude focus | 0.119 | 0.713 | 1.767 | 209066 |
+| Codex focus | 0.138 | 0.718 | 1.678 | 209588 |
+| Claude scroll | 0.126 | 0.738 | 1.521 | 209859 |
+| Codex scroll | 0.133 | 0.837 | 1.942 | 210129 |
+| Find cold projection | 12.874 | 14.727 | 17.150 | 5418492 |
+| Find selected resize | 12.953 | 14.638 | 17.874 | 4603840 |
+
+**Reviews of the corrections on 2026-12-22.** Each review ran an isolated Claude role and a fresh Codex conversation through clink on the same checked evidence. Claude authored the corrections, so Codex is independent of the author here. On the first candidate `319d7324` the Codex quality and behavior reviewers requested changes and the other four commented. The quality and behavior reviewers traced wrong results in the inline scanner, which the accepted decision then removed. Both security reviewers also reported that the normal view could still copy an unpainted row at one row. On the second candidate `19dbebc2` the three Claude roles approved. Codex found that uncertainty discovered late in a part cancelled the boundary before it, and kept the quitting case open. The third candidate fixes both.
+
+| Review | Claude role | Codex | Coverage |
+| --- | --- | --- | --- |
+| Code quality | APPROVE on `19dbebc2` | APPROVE on `f66a3dad` | Fence rules, part helpers, layout over silent calls, restoration conditions and the copy guard |
+| Behavior | APPROVE on `19dbebc2` | APPROVE on `f66a3dad` | Fence and block scenarios, silent calls at every position, call and linked-input copy, raw and child returns after size changes, `c` in each view and height |
+| Security and privacy | APPROVE on `19dbebc2` | APPROVE on `f66a3dad` | Copy ownership and visibility, scanner bounds, unchanged escaping and Markdown validation, stderr-only clipboard requests |
+
+The Claude approvals are retained for `f66a3dad`. The delta moves one condition in `proseBoundary.add`, adds the quitting guard and a comment. No open findings and nothing to index. Reviewers read source and attributed every test result to the implementation run.
+
+**Known limits and follow-up, 2026-12-22.**
+
+- **Fence heuristics.** A line scan cannot resolve list structure. Two inherited cases still promote inside code: an opener indented four or more columns at the top level followed by a real fence, and a nested opener closed at a shallower indent. Neither has observed input. Owner: unassigned. Next action: when Task 17 links the Markdown parser by default, decide paragraph boundaries from its block structure or keep the scan. Verified by a `TestProseBoundary` case for each.
+- **One terminal row.** The root model shows no status there, so the copy refusal is silent. Existing policy, covered by `TestAppFindStatusAtOneRow`.
+- **For Task 8.** Decide whether a summary-less call counts as an invocation. It has no row in any mode today. A group or copy target must never start on one, because `CallText` then returns an empty string. Owner: whoever implements Task 8. Verified by its grouping tests.
+
 ## Task 4. Recognize all edit outcomes
 
 - **Status:** done
@@ -210,6 +266,8 @@ No open findings and nothing to index. The reviewers inspected source and attrib
 - **Unresolved, inferred.** A Claude `Write` that creates a file is expected to carry an empty `structuredPatch`. `diffBodyFromToolResult` then returns no diff, so under the [design rule](design.md#transcript-and-identity) the result is tool activity, not an edit. Once Task 7 hides tools by default, such a creation would leave the default view while a Codex addition stays visible. No fixture or synthetic archive in the repository records the real shape, and private archives were not consulted. Owner: the maintainer decides. Reason: changing which evidence counts as an edit changes an accepted requirement. Next action: before Task 7, confirm the recorded shape with a synthetic Claude session and either accept the gap or amend the design and the decoder rule in `claude_decoder.go`. Verified when a create-only `Write` has an explicit expected classification in `transcript_edit_test.go`.
 - **For Tasks 9 and 15.** An opened detail has `Edit` set and `Collapsed` cleared. The `d` filter must keep an explicitly opened detail visible and edit jumps must skip tool-only detail frames. Owner: whoever implements those tasks. Verified by their own detail-frame tests.
 - **For Task 15.** `TestReaderFixture` counts `Diff`. Every edit in the frozen fixture carries hunks, so the count equals the edit count today. Count `Edit` alongside it if a hunkless outcome joins the fixture.
+
+**External review on 2026-12-22.** The Codex review recorded under Task 3 covered this task as part of the cumulative diff, independently of its author. It reported no Task 4 finding.
 
 ## Task 5. Hide system text and reveal local hits
 

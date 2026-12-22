@@ -273,6 +273,52 @@ func TestAppFindReturnAfterHeightChange(t *testing.T) {
 	}
 }
 
+// A copy needs a transcript row on screen. A find view paints only its own
+// chrome below three rows. The normal view keeps its row down to two, where
+// the terminal drops the header.
+func TestAppCopyNeedsVisibleRow(t *testing.T) {
+	for _, tc := range []struct {
+		find     bool
+		height   int
+		quitting bool
+		copied   bool
+	}{
+		{true, 1, false, false}, {true, 2, false, false}, {true, 3, false, true},
+		{false, 1, false, false}, {false, 2, false, true}, {false, 12, true, false},
+	} {
+		t.Run(fmt.Sprintf("find=%v/height=%d/quitting=%v", tc.find, tc.height, tc.quitting), func(t *testing.T) {
+			m, _ := findFamilyApp(t)
+			if !tc.find {
+				m = appFindKey(t, m, "esc")
+			}
+			var clipboard bytes.Buffer
+			m.clipOut = &clipboard
+			m = appFindResize(t, m, m.width, tc.height)
+			require.Equal(t, tc.find, m.viewer.find.view.plain)
+			require.Equal(t, tc.height, m.viewer.height)
+			want, ok := m.viewer.copyText()
+			require.True(t, ok)
+			// The first transcript row follows one header row in both views,
+			// and the terminal drops rows from the top of a frame that is too tall.
+			frame := strings.Split(m.viewer.View(), "\n")
+			dropped := max(0, len(frame)-tc.height)
+			require.Equal(t, tc.copied || tc.quitting, len(frame) > 2 && dropped <= 1, "frame of %d rows", len(frame))
+			if m.quitting = tc.quitting; tc.quitting {
+				require.Empty(t, m.View(), "nothing is painted once quitting")
+			}
+			next, cmd := m.Update(keyMsg("c"))
+			runCmds(cmd)
+			m = next.(Model)
+			if tc.copied {
+				assert.Equal(t, osc52Sequence(want), clipboard.String())
+				return
+			}
+			assert.Empty(t, clipboard.String())
+			assert.Equal(t, "no transcript row is visible to copy", m.status)
+		})
+	}
+}
+
 func TestAppFindSuspensionPending(t *testing.T) {
 	for _, destination := range []string{"raw", "child"} {
 		for _, operation := range []string{"navigation", "resize", "clear"} {
