@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/serpro69/capy/internal/terminal"
 	"github.com/serpro69/capy/internal/vault"
 )
 
@@ -247,7 +248,8 @@ func (m viewerModel) findPickerView() string {
 	if height == 1 {
 		return input
 	}
-	header := ansi.Truncate("fuzzy lines · "+m.findOwnerTarget().scope, width, "")
+	// The scope holds the session ID and a sidecar path, which a merged vault supplies.
+	header := ansi.Truncate("fuzzy lines · "+terminal.EscapeField(m.findOwnerTarget().scope), width, "")
 	rows := []string{header, input}
 	if height == 2 {
 		return strings.Join(rows, "\n")
