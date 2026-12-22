@@ -13,17 +13,18 @@ func (p readerPrefs) shows(m vault.TranscriptMessage) bool {
 	return p.system || m.Role != vault.RoleSystem
 }
 
-// jumpReveal is the reveal for a global result's source line: the hidden
-// message recorded on exactly that line. A line whose record the viewer does
-// not show resolves to an earlier message, which is not exposed. Only a jump
-// calls it, so an ordinary opening reveals nothing even though it also starts
-// at line zero.
-func (p readerPrefs) jumpReveal(messages []vault.TranscriptMessage, line int) reveal {
-	i := sourceMessage(messages, line)
-	if i < 0 || messages[i].SourceLine != line {
-		return reveal{}
+// jumpReveal is the reveal for a global result's source group: all of it when
+// the preferences hide any of it, because the line alone does not say which of
+// its messages the result matched. An empty group, for a line whose record the
+// viewer does not show, reveals nothing. Only a jump calls it, so an ordinary
+// opening reveals nothing even though it also starts at line zero.
+func (p readerPrefs) jumpReveal(messages []vault.TranscriptMessage, g sourceGroup) reveal {
+	for i := g.first; i < g.limit; i++ {
+		if !p.shows(messages[i]) {
+			return reveal{message: g.first, more: g.limit - g.first - 1, active: true}
+		}
 	}
-	return p.revealFor(messages, i)
+	return reveal{}
 }
 
 // revealFor is the reveal that keeps canonical message i readable under these
@@ -35,12 +36,22 @@ func (p readerPrefs) revealFor(messages []vault.TranscriptMessage, i int) reveal
 	return reveal{message: i, active: true}
 }
 
-// A reveal shows one canonical message that the preferences hide, in its
-// place, for a search hit inside it. It never changes a preference. A frame
-// has at most one. The zero value reveals nothing.
+// A reveal shows canonical messages that the preferences hide, in their place:
+// one message for a search hit inside it, or a global result's source group.
+// It never changes a preference. A frame has at most one. The zero value
+// reveals nothing.
 type reveal struct {
 	message int
-	active  bool
+	// more counts the messages after message that are revealed with it. A
+	// source group is consecutive in the canonical slice.
+	more   int
+	active bool
+}
+
+func (r reveal) last() int { return r.message + r.more }
+
+func (r reveal) covers(i int) bool {
+	return r.active && r.message <= i && i <= r.last()
 }
 
 // visibility is the filter one layout was built with. A layout serves only the
@@ -51,7 +62,7 @@ type visibility struct {
 }
 
 func (v visibility) shows(i int, m vault.TranscriptMessage) bool {
-	return v.prefs.shows(m) || v.reveal.active && v.reveal.message == i
+	return v.prefs.shows(m) || v.reveal.covers(i)
 }
 
 // wanted is the visibility of the active frame's normal layout.
@@ -114,13 +125,19 @@ func (m viewerModel) refilter() viewerModel {
 	return m
 }
 
-// retireShownReveal drops a reveal that the preferences now show anyway, so a
-// later change of preference hides that message with the rest.
+// retireShownReveal drops a reveal that the preferences now show anyway, all
+// of it, so a later change of preference hides those messages with the rest.
 func (m viewerModel) retireShownReveal() viewerModel {
-	messages := m.canonicalMessages()
-	if r := m.reveal; r.active && (r.message >= len(messages) || m.prefs.shows(messages[r.message])) {
-		m.reveal = reveal{}
+	if !m.reveal.active {
+		return m
 	}
+	messages := m.canonicalMessages()
+	for i := m.reveal.message; i <= m.reveal.last() && i < len(messages); i++ {
+		if !m.prefs.shows(messages[i]) {
+			return m
+		}
+	}
+	m.reveal = reveal{}
 	return m
 }
 
@@ -134,8 +151,10 @@ func (m viewerModel) retireLeftReveal() viewerModel {
 	if !m.reveal.active || m.findShown() || m.find.latest != nil || m.active.shown.reveal != m.reveal {
 		return m
 	}
-	if m.active.onScreen(m.reveal.message, m.vp.YOffset, m.vp.Height) {
-		return m
+	for i := m.reveal.message; i <= m.reveal.last(); i++ {
+		if m.active.onScreen(i, m.vp.YOffset, m.vp.Height) {
+			return m
+		}
 	}
 	m.reveal = reveal{}
 	return m.refilter()

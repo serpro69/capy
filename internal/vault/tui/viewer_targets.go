@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/serpro69/capy/internal/vault"
 )
@@ -45,9 +46,10 @@ type viewerTargetFrame struct {
 	active        renderedTranscript
 	vp            readerViewport
 	focusedMarker int
-	// reveal is the one message this frame shows against the preferences. It
-	// follows each applied layout: a selected occurrence replaces it, a draft
-	// without one keeps it, and a cleared search leaves its message revealed.
+	// reveal is what this frame shows against the preferences: one message, or
+	// a global result's source group. It follows each applied layout: a
+	// selected occurrence replaces it, a draft without one keeps it, and a
+	// cleared search leaves its message revealed.
 	reveal    reveal
 	find      findController
 	wrapWidth int
@@ -183,9 +185,37 @@ func (r renderedTranscript) rowForAnchor(anchor findPosition) int {
 	return r.msgRowStart[message]
 }
 
+// sourceGroup is the run of canonical messages recorded on one source line,
+// which is all a global result names. chosen stands for the line wherever one
+// message must: its SourceAnchor, or else its last message (sourceMessage).
+// The zero value is empty.
+type sourceGroup struct {
+	first, limit int // canonical messages [first, limit)
+	chosen       int
+}
+
+// sourceGroupAt returns the group recorded on exactly this line. A line whose
+// record the viewer does not show has none. It still scrolls to an earlier
+// group (rowForLine), which a result on that line neither reveals nor opens.
+func sourceGroupAt(messages []vault.TranscriptMessage, line int) (sourceGroup, bool) {
+	chosen := sourceMessage(messages, line)
+	if chosen < 0 || messages[chosen].SourceLine != line {
+		return sourceGroup{}, false
+	}
+	g := sourceGroup{first: chosen, limit: chosen + 1, chosen: chosen}
+	for g.first > 0 && messages[g.first-1].SourceLine == line {
+		g.first--
+	}
+	for g.limit < len(messages) && messages[g.limit].SourceLine == line {
+		g.limit++
+	}
+	return g, true
+}
+
 // jumpTo preserves global FTS's transcript/SourceLine contract. Global entry
 // returns through the main frame, independently of any local nested detail.
-// The result's own message is shown even when the preferences hide it. The
+// The result's own source group is shown even when the preferences hide it,
+// and a collapsed message that stands for the line opens as its detail. The
 // root calls it on a freshly loaded session, so no search is active.
 func (m viewerModel) jumpTo(subagentID string, line int) viewerModel {
 	if subagentID != "" && m.subagentBytes(subagentID) == nil {
@@ -195,12 +225,30 @@ func (m viewerModel) jumpTo(subagentID string, line int) viewerModel {
 		m = m.returnToParent()
 	}
 	if subagentID != "" {
-		return m.openSidecar(subagentID, line, true)
+		m = m.openSidecar(subagentID, line, true)
+	} else {
+		g, _ := sourceGroupAt(m.active.messages, line)
+		m.reveal = m.prefs.jumpReveal(m.active.messages, g)
+		m = m.refilter()
+		m.vp.SetYOffset(m.active.rowForLine(line))
 	}
-	m.reveal = m.prefs.jumpReveal(m.active.messages, line)
-	m = m.refilter()
-	m.vp.SetYOffset(m.active.rowForLine(line))
-	return m
+	return m.openSourceDetail(line)
+}
+
+// openSourceDetail opens the detail behind a global result whose line a
+// collapsed message of the active frame stands for, as enter on its marker
+// would: the marker row shows a summary, not the text the result matched. The
+// frame is saved on that marker.
+func (m viewerModel) openSourceDetail(line int) viewerModel {
+	g, ok := sourceGroupAt(m.active.messages, line)
+	if !ok {
+		return m
+	}
+	if msg := m.active.messages[g.chosen]; msg.Role != vault.RoleTool || !msg.Collapsed {
+		return m
+	}
+	m.focusedMarker = slices.Index(m.active.markers, g.chosen)
+	return m.openInlineContent(g.chosen)
 }
 
 // openSubagent opens a sidecar as its marker does: at a line, revealing nothing.
@@ -220,7 +268,8 @@ func (m viewerModel) openSidecar(id string, line int, jump bool) viewerModel {
 	messages := vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil)
 	var shown reveal
 	if jump {
-		shown = m.prefs.jumpReveal(messages, line)
+		g, _ := sourceGroupAt(messages, line)
+		shown = m.prefs.jumpReveal(messages, g)
 	}
 	return m.pushTarget(target, messages, line, shown)
 }

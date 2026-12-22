@@ -224,6 +224,15 @@ func stepFindLatency(t *testing.T, m Model, msg tea.Msg) Model {
 
 func measureFindLatency(t *testing.T, name string, operation func() time.Duration) {
 	t.Helper()
+	if slowest := observeLatency(t, name, operation); slowest > 100*time.Millisecond {
+		t.Errorf("%s exceeded the 100 ms gate: %v", name, slowest)
+	}
+}
+
+// observeLatency logs 100 samples of an operation and returns the slowest. It
+// applies no limit: measureFindLatency does that for an interaction.
+func observeLatency(t *testing.T, name string, operation func() time.Duration) time.Duration {
+	t.Helper()
 	timings := make([]time.Duration, 100)
 	var allocated uint64
 	for i := range timings {
@@ -242,9 +251,7 @@ func measureFindLatency(t *testing.T, name string, operation func() time.Duratio
 	t.Logf("%-22s n=100 median=%8.3fms p95=%8.3fms max=%8.3fms bytes/op=%d", name,
 		float64(timings[49])/float64(time.Millisecond), float64(timings[94])/float64(time.Millisecond),
 		float64(timings[99])/float64(time.Millisecond), allocated/100)
-	if timings[99] > 100*time.Millisecond {
-		t.Errorf("%s exceeded the 100 ms gate: %v", name, timings[99])
-	}
+	return timings[99]
 }
 
 func TestFindLatency(t *testing.T) {
