@@ -34,7 +34,7 @@ func BenchmarkReaderMarkdownLayout(b *testing.B) {
 				b.ReportAllocs()
 				var rt renderedTranscript
 				for b.Loop() {
-					rt = renderTranscript(vault.PlatformCodex, msgs, st, width)
+					rt = renderTranscript(vault.PlatformCodex, msgs, st, width, visibility{})
 				}
 				var size int
 				for _, row := range rt.rows {

@@ -150,6 +150,9 @@ type Model struct {
 	// suspended frame can hold the edited session.
 	viewerStack []viewerFrame
 	findEpoch   uint64 // root-issued identity; never reused after reopening a session
+	// prefs is the one preference set of this invocation. It follows the reader
+	// across sessions, children and returns: every viewer gets a copy.
+	prefs readerPrefs
 
 	// clipOut is where the OSC-52 clipboard escape is written for the `c` key —
 	// os.Stderr in production, checked independently of stdout by requestCopy.
@@ -278,7 +281,7 @@ func newModel(ctx context.Context, st dataStore, opts Options) (Model, error) {
 		if err != nil {
 			return Model{}, fmt.Errorf("opening session %s: %w", opts.SessionID, err)
 		}
-		loaded, err := m.showSession(sess, modeList, "", 0)
+		loaded, err := m.showSession(sess, modeList, nil)
 		if err != nil {
 			return Model{}, err
 		}
@@ -591,7 +594,7 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
-		loaded, err := m.openSession(sess.UUID, modeList, "", 0)
+		loaded, err := m.openSession(sess.UUID, modeList, nil)
 		if err != nil {
 			return m.withError(err.Error()), nil
 		}
@@ -912,6 +915,10 @@ func (m Model) updateView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Renames the session owning the viewer, even from a subagent/inline
 		// detail view — a detail is still part of the same archived session.
 		return m.startRename(m.viewer.sess.UUID, m.viewer.sess.EffectiveTitle())
+	case "s":
+		m.prefs.system = !m.prefs.system
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
 	case "c":
 		// The view is empty once quitting, whatever the viewer would paint.
 		if m.quitting || !m.viewer.showsTranscript() {
@@ -989,6 +996,7 @@ func (m Model) popViewer() Model {
 	}
 	// Leaving the chain releases its corpus, projections and local return stack.
 	m.viewer = newViewerModel(m.styles, m.width, m.bodyHeight())
+	m.viewer.prefs = m.prefs
 	m.mode = m.prevMode
 	return m
 }
@@ -1007,6 +1015,8 @@ func (m Model) resumeViewer() Model {
 	selectedRow := -1
 	sizeChanged := m.viewer.width != m.width || m.viewer.height != m.bodyHeight()
 	m.viewer.width, m.viewer.height = m.width, m.bodyHeight()
+	// A parent suspended before a preference changed still holds the old one.
+	m.viewer.prefs = m.prefs
 	// A resize may have updated desired dimensions before its rows applied.
 	if sizeChanged || saved.wrapWidth != m.viewer.contentWidth() {
 		f := saved.find.view
@@ -1054,7 +1064,7 @@ func (m Model) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
-		loaded, err := m.openSession(r.SessionUUID, modeSearch, r.SubagentID, r.LineIndex)
+		loaded, err := m.openSession(r.SessionUUID, modeSearch, &searchJump{subagent: r.SubagentID, line: r.LineIndex})
 		if err != nil {
 			return m.withError(err.Error()), nil
 		}
@@ -1087,32 +1097,41 @@ func getSession(ctx context.Context, store dataStore, uuid string) (*vault.Sessi
 	return sess, nil
 }
 
+// searchJump is the place a global search result names inside its session: a
+// sidecar, or the main transcript when subagent is empty, and a source line.
+// An ordinary opening has none, which is what tells it from a result on line
+// zero.
+type searchJump struct {
+	subagent string
+	line     int
+}
+
 // openSession loads the session with exactly this full ID (from the list or a
-// search hit) into the viewer and switches to view mode. After loading it jumps
-// to (subagentID, line) so a search hit lands on its match; pass "" / 0 to open
-// at the top. returnTo is the mode the viewer's back key returns to. Value
-// receiver returning the model (the bubbletea value-model convention —
-// consistent with Update/View); on error the model is returned unchanged
-// (mutations happen only after both lookups succeed).
-func (m Model) openSession(sessionID string, returnTo mode, subagentID string, line int) (Model, error) {
+// search hit) into the viewer and switches to view mode. After loading it
+// follows jump so a search hit lands on its match; pass nil to open at the
+// top. returnTo is the mode the viewer's back key returns to. Value receiver
+// returning the model (the bubbletea value-model convention — consistent with
+// Update/View); on error the model is returned unchanged (mutations happen
+// only after both lookups succeed).
+func (m Model) openSession(sessionID string, returnTo mode, jump *searchJump) (Model, error) {
 	sess, err := getSession(m.ctx, m.store, sessionID)
 	if err != nil {
 		return m, fmt.Errorf("opening session %s: %w", sessionID, err)
 	}
-	return m.showSession(sess, returnTo, subagentID, line)
+	return m.showSession(sess, returnTo, jump)
 }
 
 // showSession loads an already resolved session's files into the viewer and
 // switches to view mode (see openSession).
-func (m Model) showSession(sess *vault.Session, returnTo mode, subagentID string, line int) (Model, error) {
+func (m Model) showSession(sess *vault.Session, returnTo mode, jump *searchJump) (Model, error) {
 	files, err := m.store.GetFiles(m.ctx, sess.UUID)
 	if err != nil {
 		return m, fmt.Errorf("loading session files: %w", err)
 	}
 	m.viewer = m.viewer.loadSession(*sess, files)
 	m = m.assignFindEpoch()
-	if subagentID != "" || line > 0 {
-		m.viewer = m.viewer.jumpTo(subagentID, line)
+	if jump != nil {
+		m.viewer = m.viewer.jumpTo(jump.subagent, jump.line)
 	}
 	// A fresh open from list or search starts a new chain: any parents suspended
 	// by a previous child drill-down must not resurface behind this session.

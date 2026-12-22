@@ -271,7 +271,7 @@ func TestViewerCodeInputSourceTieFallback(t *testing.T) {
 		{Role: vault.RoleAssistant, SourceLine: 9, Body: "later"},
 		{Role: vault.RoleSubagent, SourceLine: 9, Body: "later launch"},
 	}
-	r := renderTranscript(vault.PlatformCodex, messages, DefaultStyles(), 80)
+	r := renderTranscript(vault.PlatformCodex, messages, DefaultStyles(), 80, visibility{})
 	for _, tc := range []struct{ line, message int }{{-1, 0}, {2, 1}, {4, 1}, {5, 2}, {8, 2}, {9, 6}, {99, 6}} {
 		t.Run(fmt.Sprint(tc.line), func(t *testing.T) {
 			assert.Equal(t, r.msgRowStart[tc.message], r.rowForLine(tc.line))

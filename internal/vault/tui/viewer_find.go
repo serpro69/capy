@@ -48,11 +48,17 @@ type findRequest struct {
 	platform      vault.Platform
 	styles        Styles
 	width         int
+	prefs         readerPrefs
+	reveal        reveal // the frame's current one, replaced by any selected occurrence
 	anchor        findPosition
 	fallback      findPosition
 	keepSelection bool
 	normal        bool
 	restoreAnchor bool
+	// keepPlace re-prepares the plain view the reader is looking at. Its
+	// result lands on the controller's place, which follows the reader until
+	// then, and not on a position fixed when the request was queued.
+	keepPlace     bool
 	toolDetail    bool
 	target        viewerTarget // fallback/restore presentation
 	owner         viewerTarget // query/corpus scope
@@ -63,13 +69,14 @@ type findRequest struct {
 }
 
 type findResultMsg struct {
-	id      findWorkID
-	view    findViewState
-	offset  int
-	err     error
-	target  viewerTarget
-	wrapped bool
-	picker  *findPickerResults
+	id        findWorkID
+	view      findViewState
+	offset    int
+	keepPlace bool
+	err       error
+	target    viewerTarget
+	wrapped   bool
+	picker    *findPickerResults
 }
 
 type findController struct {
@@ -93,8 +100,12 @@ type findController struct {
 	picker   findPicker
 	snapshot *findSnapshot
 	anchor   findPosition // fixed for an entire editing transaction
-	err      string
-	wrapped  bool
+	// place is where a pending keepPlace request will land. It is taken when
+	// the request is queued, replaced by the reader's own scrolling, and
+	// untouched by a resize, whose clamping is no decision of the reader's.
+	place   *findPlace
+	err     string
+	wrapped bool
 }
 
 func (f findController) id() findWorkID { return findWorkID{f.epoch, f.revision, f.layout} }
@@ -171,6 +182,7 @@ func (m viewerModel) queueFind(query string, anchor, fallback findPosition, keep
 	m.find.revision++
 	m.find.submit = 0
 	m.find.err = ""
+	m.find.place = nil
 	if m.find.cancel != nil {
 		m.find.cancel()
 	}
@@ -182,6 +194,7 @@ func (m viewerModel) queueFind(query string, anchor, fallback findPosition, keep
 	r := findRequest{
 		id: m.find.id(), view: m.find.view, query: query, scope: owner.scope,
 		platform: m.activePlatform(), styles: m.styles, width: m.contentWidth(),
+		prefs: m.prefs, reveal: m.reveal,
 		anchor: anchor, fallback: fallback, keepSelection: keepSelection, normal: normal,
 		toolDetail: owner.kind == viewerTargetTool,
 		target:     target, owner: owner,
@@ -229,16 +242,19 @@ func buildFindScopeCorpus(ctx context.Context, scope string, messages []vault.Tr
 }
 
 func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
-	result := findResultMsg{id: r.id, view: r.view, target: r.target, wrapped: r.wrapped}
+	result := findResultMsg{id: r.id, view: r.view, target: r.target, wrapped: r.wrapped, keepPlace: r.keepPlace}
 	f := &result.view
 	if err := ctx.Err(); err != nil {
 		result.err = err
 		return result
 	}
+	want := visibility{prefs: r.prefs, reveal: r.reveal}
 	if r.normal {
 		if f.normalWidth != r.width {
-			f.normal = renderTranscript(r.platform, f.normal.messages, r.styles, r.width)
+			f.normal = renderTranscript(r.platform, f.normal.messages, r.styles, r.width, want)
 			f.normalWidth = r.width
+		} else if f.normal.shown != want {
+			f.normal = f.normal.refiltered(r.styles, want)
 		}
 		f.query, f.hits, f.selected, f.plain = "", nil, -1, false
 		f.fuzzy = false
@@ -262,12 +278,6 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 		result.picker, result.err = prepareFindPicker(ctx, f.corpus, f.normal.messages, r.query, r.width, r.styles, r.pickerResults)
 		return result
 	}
-	if f.ownerProjection == nil || f.ownerProjection.width != r.width {
-		f.ownerProjection, result.err = buildFindProjection(ctx, f.corpus, f.normal.messages, r.platform, r.styles, r.width)
-		if result.err != nil {
-			return result
-		}
-	}
 	if !(r.keepSelection && f.fuzzy) && (!f.plain || f.query != r.query || f.fuzzy) {
 		f.fuzzy = false
 		f.hits, result.err = findExact(ctx, f.corpus, r.query)
@@ -285,19 +295,36 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 			}
 		}
 	}
-	if !r.restoreAnchor && f.selected >= 0 && f.selected < len(f.hits) {
+	// The occurrence is selected before any row is looked up: it decides both
+	// the target and which hidden message the rows must include. A collapsed
+	// message opens as a detail. Any other hidden owner is revealed in place,
+	// and a selection on a visible message leaves nothing revealed.
+	if f.selected >= 0 && f.selected < len(f.hits) {
 		position := f.corpus.position(f.hits[f.selected])
 		msg := f.normal.messages[position.message]
-		result.target = r.owner
-		if msg.Collapsed && !r.toolDetail {
-			result.target = toolViewerTarget(r.owner, msg, position)
-			result.target.searchSelected = true
+		detail := msg.Collapsed && !r.toolDetail
+		want.reveal = reveal{}
+		if !detail {
+			want.reveal = r.prefs.revealFor(f.normal.messages, position.message)
+		}
+		if !r.restoreAnchor {
+			result.target = r.owner
+			if detail {
+				result.target = toolViewerTarget(r.owner, msg, position)
+				result.target.searchSelected = true
+			}
+		}
+	}
+	if f.ownerProjection == nil || f.ownerProjection.width != r.width || f.ownerProjection.transcript.shown != want {
+		f.ownerProjection, result.err = buildFindProjection(ctx, f.corpus, f.normal.messages, r.platform, r.styles, r.width, want)
+		if result.err != nil {
+			return result
 		}
 	}
 	if result.target.searchSelected {
 		message := result.target.origin.message
 		if f.projection == nil || !f.projection.detail || f.projection.messageOffset != message || f.projection.width != r.width {
-			f.projection, result.err = buildFindTargetProjection(ctx, f.corpus, f.normal.messages, r.platform, r.styles, r.width, message)
+			f.projection, result.err = buildFindTargetProjection(ctx, f.corpus, f.normal.messages, r.platform, r.styles, r.width, message, visibility{prefs: r.prefs})
 			if result.err != nil {
 				return result
 			}
@@ -311,6 +338,59 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 	}
 	result.err = ctx.Err()
 	return result
+}
+
+// findPlace is where the reader is in an applied plain view: the source
+// position of the top row, how many rows the top row lies below that
+// position's own row (a separator has no source position, so it anchors to its
+// message), and whether the selected occurrence is on screen. It maps into
+// other rows of the same width only: a rewrap voids the row distance.
+type findPlace struct {
+	anchor findPosition
+	delta  int
+	follow bool
+	// restored marks the place of a frame brought back by a cancelled draft
+	// or a return, whose saved reading position outlives a later rewrap.
+	restored bool
+}
+
+func (m viewerModel) findPlace() findPlace {
+	f := m.find.view
+	place := findPlace{anchor: f.projection.positionForRow(f.corpus, m.vp.YOffset)}
+	place.delta = max(0, m.vp.YOffset-f.projection.rowForPosition(f.corpus, place.anchor))
+	if row, ok := f.selectedRow(); ok {
+		place.follow = row >= m.vp.YOffset && row < m.vp.YOffset+m.vp.Height
+	}
+	return place
+}
+
+// keepFindPlace makes the request just queued land on place.
+func (m viewerModel) keepFindPlace(place findPlace) viewerModel {
+	m.find.latest.restoreAnchor, m.find.latest.keepPlace = true, true
+	m.find.place = &place
+	return m
+}
+
+// selectedRow is the row of the selected occurrence in the shown projection.
+func (f findViewState) selectedRow() (int, bool) {
+	if f.selected < 0 || f.selected >= len(f.hits) || f.projection.lineRows[f.hits[f.selected].line] < 0 {
+		return 0, false
+	}
+	return f.projection.rowForHit(f.hits[f.selected]), true
+}
+
+// row maps the place into another projection of the same corpus, width and
+// target. The reading row comes first. The window then moves only as far as an
+// occurrence that was on screen needs to stay there.
+func (place findPlace) row(f findViewState, height int) int {
+	row := f.projection.rowForPosition(f.corpus, place.anchor)
+	if f.projection.transcript.showsMessage(place.anchor.message - f.projection.messageOffset) {
+		row += place.delta
+	}
+	if hit, ok := f.selectedRow(); ok && place.follow {
+		row = max(min(row, hit), hit-height+1)
+	}
+	return row
 }
 
 func (m viewerModel) applyFindResult(result findResultMsg, apply bool) viewerModel {
@@ -337,6 +417,10 @@ func (m viewerModel) applyFindResult(result findResultMsg, apply bool) viewerMod
 		m.find.applied, m.find.latest = result.id, nil
 		return m.sizeFindInput()
 	}
+	place := m.find.place
+	if !result.keepPlace || result.target != m.target || !result.view.plain {
+		place = nil
+	}
 	m = m.showFindTarget(result.target)
 	if result.view.fuzzy {
 		m = m.clearFindOwner()
@@ -344,8 +428,14 @@ func (m viewerModel) applyFindResult(result findResultMsg, apply bool) viewerMod
 	m.find.view = result.view
 	m.find.wrapped = result.wrapped
 	m.find.applied = result.id
-	m.find.latest = nil
+	m.find.latest, m.find.place = nil, nil
 	m = m.showFindView(result.offset)
+	if place != nil {
+		// The window may have changed height since the request was queued.
+		m.vp.SetYOffset(place.row(m.find.view, m.vp.Height))
+	}
+	// The applied rows decide the frame's reveal, a detail having none.
+	m.reveal = m.active.shown.reveal
 	if m.find.submit == result.id.revision {
 		m = m.commitFind()
 	}
@@ -364,6 +454,7 @@ func (m viewerModel) invalidateFind() viewerModel {
 	m.find.revision++
 	m.find.pending = nil
 	m.find.latest = nil
+	m.find.place = nil
 	m.find.submit = 0
 	if m.find.cancel != nil {
 		m.find.cancel()
@@ -387,16 +478,32 @@ func (m viewerModel) cancelFind() viewerModel {
 	m.find = controller
 	m.find.view = snapshot.frame.find.view
 	m.find.wrapped = snapshot.frame.find.wrapped
+	m.find.place = nil
+	rewrapped := snapshot.frame.wrapWidth != m.contentWidth()
+	normal := snapshot.normalRestore || !snapshot.frame.find.view.plain
+	var place *findPlace
+	if !rewrapped && !normal {
+		// Take the saved place before the window is fitted to rows that may
+		// be about to be replaced.
+		saved := m.findPlace()
+		saved.restored = true
+		place = &saved
+	}
 	m.vp.resize(m.viewportHeight())
-	if snapshot.frame.wrapWidth == m.contentWidth() && !snapshot.normalRestore {
+	// The draft took every key, so no preference changed during it. The
+	// snapshot itself can still predate one: its re-preparation was pending
+	// when the draft began and the draft superseded it.
+	if !rewrapped && !snapshot.normalRestore && m.appliedPrefs() == m.prefs {
 		m.find.applied = m.find.id()
 		return m
 	}
-	normal := snapshot.normalRestore || !snapshot.frame.find.view.plain
 	m = m.queueFind(m.find.view.query, snapshot.frame.anchor, snapshot.frame.anchor, true, normal)
 	// The occurrence counter and the reading position are independent after
 	// manual scrolling. Cancel restores both, rather than jumping to selection.
 	m.find.latest.restoreAnchor = true
+	if place != nil {
+		m = m.keepFindPlace(*place)
+	}
 	return m
 }
 
@@ -425,7 +532,15 @@ func (m viewerModel) clearFindAt(anchor findPosition) viewerModel {
 	m.find.editing, m.find.snapshot, m.find.err = false, nil, ""
 	m.find.view.query, m.find.view.hits, m.find.view.selected = "", nil, -1
 	m.find.view.fuzzy = false
-	if m.find.view.normalWidth != m.contentWidth() {
+	// The normal view lands on this message. If the rows on screen show it,
+	// keep it readable there even when the preferences hide it, until the
+	// reader leaves it (retireLeftReveal). An anchor taken from an empty view
+	// names no message the reader saw, so it reveals nothing.
+	m.reveal = reveal{}
+	if m.active.showsMessage(anchor.message) {
+		m.reveal = m.prefs.revealFor(m.find.view.normal.messages, anchor.message)
+	}
+	if m.find.view.normalWidth != m.contentWidth() || m.find.view.normal.shown != m.wanted() {
 		return m.queueFind("", anchor, anchor, false, true)
 	}
 	m.find.view.plain = false
@@ -477,10 +592,15 @@ func (m viewerModel) updateFindInput(msg tea.Msg) (viewerModel, tea.Cmd) {
 func (m viewerModel) stepFind(delta int) viewerModel {
 	view := m.find.view
 	if m.find.applied != m.find.id() {
-		if m.find.latest == nil || !m.find.latest.navigation {
+		switch desired := m.find.latest; {
+		case desired != nil && desired.navigation:
+			view = desired.view // repeated keys advance the latest requested hit
+		case desired != nil && desired.keepPlace && view.plain && desired.query == view.query:
+			// Only the rows of the committed view are being prepared again.
+			// Its occurrences stand, so the step supersedes that request.
+		default:
 			return m
 		}
-		view = m.find.latest.view // repeated keys advance the latest requested hit
 	}
 	n := len(view.hits)
 	if n == 0 {
@@ -511,7 +631,14 @@ func (m viewerModel) pendingFuzzySelection() bool {
 	return desired != nil && desired.navigation && desired.view.fuzzy
 }
 
-func (m viewerModel) resizeFind() viewerModel {
+// reissueFind prepares the desired presentation again under a new layout
+// identity, so a result for the previous width or preferences cannot apply. A
+// committed view then follows its selected occurrence. With keepReading, for a
+// change that leaves the rows on screen at their width, it keeps the reader's
+// place instead (findPlace). A width change voids a pending place: a restored
+// frame then resumes from its reading position alone, and a committed view
+// follows its occurrence like any resize.
+func (m viewerModel) reissueFind(keepReading bool) viewerModel {
 	m.find.layout++
 	if m.find.picking {
 		m.find.picker = m.find.picker.window(m.height - 3)
@@ -526,14 +653,27 @@ func (m viewerModel) resizeFind() viewerModel {
 	submit := m.find.submit != 0
 	keep := m.find.view.plain && query == m.find.view.query
 	normal := !m.find.view.plain && !m.find.editing
+	sameWidth := m.find.view.plain && m.find.view.projection.width == m.contentWidth()
+	place := m.find.place
 	restoreAnchor := false
+	switch {
+	case place != nil && !sameWidth:
+		if place.restored {
+			restoreAnchor, anchor = true, place.anchor
+		}
+		place = nil
+	case place == nil && keepReading && sameWidth && !m.find.editing:
+		live := m.findPlace()
+		place = &live
+	}
 	navigation := m.find.latest != nil && m.find.latest.navigation
 	requested := m.find.latest
-	if desired := m.find.latest; desired != nil && (desired.normal || desired.restoreAnchor) {
+	if desired := m.find.latest; desired != nil && (desired.normal || desired.restoreAnchor) && !desired.keepPlace {
 		// A restore can still be preparing while a different presentation is
 		// visible. Resizing follows the requested target, never that old view.
 		query, anchor = desired.query, desired.anchor
 		normal, restoreAnchor, keep = desired.normal, desired.restoreAnchor, true
+		place = nil
 	}
 	if navigation {
 		// An accepted picker row may still be preparing over normal rendering
@@ -541,9 +681,16 @@ func (m viewerModel) resizeFind() viewerModel {
 		// not just its hits; otherwise it can clear or rescan that selection.
 		query, anchor = requested.query, requested.anchor
 		normal, restoreAnchor, keep = false, false, true
+		place = nil
+	}
+	if place != nil {
+		anchor = place.anchor
 	}
 	m = m.queueFind(query, anchor, anchor, keep, normal)
 	m.find.latest.restoreAnchor = restoreAnchor
+	if place != nil {
+		m = m.keepFindPlace(*place)
+	}
 	if navigation {
 		// Width changes supersede prepared rows, not the requested occurrence.
 		m.find.latest.view = requested.view

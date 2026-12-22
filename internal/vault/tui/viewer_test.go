@@ -192,7 +192,7 @@ func TestViewer_ResizeInDetailRendersUnderRightPlatform(t *testing.T) {
 	v := newViewerModel(DefaultStyles(), 80, 24).loadSession(sess, nil)
 	v = v.setActive(renderTranscript(v.platform(), []vault.TranscriptMessage{
 		{Role: vault.RoleTool, Body: "tool body", ToolSummary: "exec_command ls", Collapsed: true},
-	}, v.styles, v.contentWidth()), 0)
+	}, v.styles, v.contentWidth(), visibility{}), 0)
 	v = v.openInlineContent(0)
 	require.True(t, v.target.kind == viewerTargetTool)
 	assert.Equal(t, vault.PlatformCodex, v.activePlatform())

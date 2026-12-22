@@ -23,7 +23,7 @@ func findLifecycleBase(t *testing.T, platform vault.Platform) Model {
 	m.viewer = findTestViewer(t, findReferenceMessages(), 100, 30)
 	m.viewer.sess.Platform = platform
 	m.viewer.target.source.platform = platform
-	m.viewer = m.viewer.setActive(renderTranscript(platform, m.viewer.active.messages, m.styles, m.viewer.contentWidth()), 0)
+	m.viewer = m.viewer.setActive(renderTranscript(platform, m.viewer.active.messages, m.styles, m.viewer.contentWidth(), visibility{}), 0)
 	return m.assignFindEpoch().layoutSubmodels()
 }
 
@@ -137,7 +137,7 @@ func measureFindLifecycle(t *testing.T, base Model, timed bool) {
 	side.viewer = side.viewer.pushTarget(viewerTarget{
 		kind: viewerTargetSidecar, scope: "find-test/side",
 		source: viewerTranscriptSource{session: side.viewer.sess.UUID, subagent: "side", platform: vault.PlatformClaudeCode},
-	}, base.viewer.active.messages, 0)
+	}, base.viewer.active.messages, 0, reveal{})
 	side = findLatencyQuery(t, side, "Markdown")
 	side = stepFindLatency(t, side, keyMsg("]"))
 	tool := stepFindLatency(t, side, keyMsg("enter"))
@@ -169,10 +169,10 @@ func measureFindLifecycle(t *testing.T, base Model, timed bool) {
 		codexChildSession(t, codexGrandchildID, codexChildID),
 	}}
 	child := parent.openChild(codexChildID)
-	child.viewer = child.viewer.setActive(renderTranscript(vault.PlatformCodex, base.viewer.active.messages, child.styles, child.viewer.contentWidth()), 0)
+	child.viewer = child.viewer.setActive(renderTranscript(vault.PlatformCodex, base.viewer.active.messages, child.styles, child.viewer.contentWidth(), visibility{}), 0)
 	child = findLatencyQuery(t, child, "needle08")
 	grandchild := child.openChild(codexGrandchildID)
-	grandchild.viewer = grandchild.viewer.setActive(renderTranscript(vault.PlatformCodex, base.viewer.active.messages, grandchild.styles, grandchild.viewer.contentWidth()), 0)
+	grandchild.viewer = grandchild.viewer.setActive(renderTranscript(vault.PlatformCodex, base.viewer.active.messages, grandchild.styles, grandchild.viewer.contentWidth(), visibility{}), 0)
 	grandchild = findLatencyQuery(t, grandchild, "Markdown")
 	for _, tc := range []struct {
 		name        string
@@ -268,7 +268,7 @@ func TestFindLifetimeStress(t *testing.T) {
 	for cycle := 1; cycle <= 20; cycle++ {
 		t.Run(fmt.Sprintf("open %d", cycle), func(t *testing.T) {
 			m = m.openChild(codexChildID)
-			m.viewer = m.viewer.setActive(renderTranscript(vault.PlatformCodex, findReferenceMessages(), m.styles, m.viewer.contentWidth()), 0)
+			m.viewer = m.viewer.setActive(renderTranscript(vault.PlatformCodex, findReferenceMessages(), m.styles, m.viewer.contentWidth(), visibility{}), 0)
 			m = findLatencyQuery(t, m, "needle08")
 			m = stepFindLatency(t, m, keyMsg("]"))
 			m = stepFindLatency(t, m, keyMsg("enter"))

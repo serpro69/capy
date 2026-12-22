@@ -45,9 +45,13 @@ type viewerTargetFrame struct {
 	active        renderedTranscript
 	vp            readerViewport
 	focusedMarker int
-	find          findController
-	wrapWidth     int
-	anchor        findPosition // captured when suspended; vp owns the live offset
+	// reveal is the one message this frame shows against the preferences. It
+	// follows each applied layout: a selected occurrence replaces it, a draft
+	// without one keeps it, and a cleared search leaves its message revealed.
+	reveal    reveal
+	find      findController
+	wrapWidth int
+	anchor    findPosition // captured when suspended; vp owns the live offset
 }
 
 func (f viewerTargetFrame) clone() viewerTargetFrame {
@@ -76,13 +80,15 @@ func (m viewerModel) targetSnapshot() findSnapshot {
 		f.wrapWidth = m.find.view.normalWidth
 	}
 	snapshot := findSnapshot{frame: f, parents: m.parents}
-	if desired := m.find.latest; desired != nil && (desired.normal || desired.restoreAnchor) {
+	// A pending restoration decides where the frame resumes. A keepPlace
+	// request has no position of its own: the reader's place is the live one.
+	if desired := m.find.latest; desired != nil && (desired.normal || desired.restoreAnchor) && !desired.keepPlace {
 		snapshot.normalRestore, snapshot.frame.anchor = desired.normal, desired.anchor
 	}
 	return snapshot
 }
 
-func (m viewerModel) pushTarget(target viewerTarget, messages []vault.TranscriptMessage, line int) viewerModel {
+func (m viewerModel) pushTarget(target viewerTarget, messages []vault.TranscriptMessage, line int, shown reveal) viewerModel {
 	if m.find.editing {
 		m = m.cancelFind()
 	}
@@ -97,7 +103,7 @@ func (m viewerModel) pushTarget(target viewerTarget, messages []vault.Transcript
 	m.parents = append(m.parents[:len(m.parents):len(m.parents)], saved.frame)
 	m = m.resetFind()
 	m.target = target
-	rt := renderTranscript(m.activePlatform(), messages, m.styles, m.contentWidth())
+	rt := renderTranscript(m.activePlatform(), messages, m.styles, m.contentWidth(), visibility{prefs: m.prefs, reveal: shown})
 	return m.setActive(rt, rt.rowForLine(line))
 }
 
@@ -116,27 +122,44 @@ func (m viewerModel) returnToParent() viewerModel {
 
 // restoreTarget resumes a detached frame under the caller's fresh execution
 // epoch. Local back, child return and raw return share the same position and
-// pending-clear contract. Set the viewer dimensions before calling.
+// pending-clear contract. Set the viewer dimensions and preferences before
+// calling: rows prepared under another width or other preferences are stale.
 func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 	epoch, ctx := m.find.epoch, m.find.ctx
 	m.viewerTargetFrame = saved.clone()
 	m.find.epoch, m.find.ctx = epoch, ctx
 	m.find.applied = m.find.id()
+	rewrapped := m.wrapWidth != m.contentWidth()
+	var place *findPlace
+	if m.find.view.plain && !rewrapped {
+		// Take the saved place before the window is fitted to rows that may
+		// be about to be replaced.
+		live := m.findPlace()
+		live.restored = true
+		place = &live
+	}
 	m.vp.resize(m.viewportHeight())
+	m = m.retireShownReveal()
 	if desired := saved.find.latest; desired != nil && desired.normal {
 		m = m.queueFind("", saved.anchor, saved.anchor, true, true)
 		m.find.latest.restoreAnchor = true
 		return m
 	}
-	if m.wrapWidth == m.contentWidth() {
-		return m
-	}
 	if m.find.view.plain {
+		if !rewrapped && m.appliedPrefs() == m.prefs {
+			return m
+		}
 		m = m.queueFind(m.find.view.query, saved.anchor, saved.anchor, true, false)
 		m.find.latest.restoreAnchor = true
+		if place != nil {
+			m = m.keepFindPlace(*place)
+		}
 		return m
 	}
-	return m.rewrap(saved.anchor)
+	if rewrapped {
+		return m.rewrap(saved.anchor)
+	}
+	return m.refilter()
 }
 
 func (r renderedTranscript) rowForAnchor(anchor findPosition) int {
@@ -162,6 +185,8 @@ func (r renderedTranscript) rowForAnchor(anchor findPosition) int {
 
 // jumpTo preserves global FTS's transcript/SourceLine contract. Global entry
 // returns through the main frame, independently of any local nested detail.
+// The result's own message is shown even when the preferences hide it. The
+// root calls it on a freshly loaded session, so no search is active.
 func (m viewerModel) jumpTo(subagentID string, line int) viewerModel {
 	if subagentID != "" && m.subagentBytes(subagentID) == nil {
 		return m
@@ -170,13 +195,20 @@ func (m viewerModel) jumpTo(subagentID string, line int) viewerModel {
 		m = m.returnToParent()
 	}
 	if subagentID != "" {
-		return m.openSubagent(subagentID, line)
+		return m.openSidecar(subagentID, line, true)
 	}
+	m.reveal = m.prefs.jumpReveal(m.active.messages, line)
+	m = m.refilter()
 	m.vp.SetYOffset(m.active.rowForLine(line))
 	return m
 }
 
+// openSubagent opens a sidecar as its marker does: at a line, revealing nothing.
 func (m viewerModel) openSubagent(id string, line int) viewerModel {
+	return m.openSidecar(id, line, false)
+}
+
+func (m viewerModel) openSidecar(id string, line int, jump bool) viewerModel {
 	raw := m.subagentBytes(id)
 	if raw == nil {
 		return m
@@ -185,7 +217,12 @@ func (m viewerModel) openSubagent(id string, line int) viewerModel {
 		kind: viewerTargetSidecar, scope: m.sess.UUID + "/" + vault.SubagentRelPath(id),
 		source: viewerTranscriptSource{session: m.sess.UUID, subagent: id, platform: vault.PlatformClaudeCode},
 	}
-	return m.pushTarget(target, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), line)
+	messages := vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil)
+	var shown reveal
+	if jump {
+		shown = m.prefs.jumpReveal(messages, line)
+	}
+	return m.pushTarget(target, messages, line, shown)
 }
 
 // Open by ordinal to keep exact provenance even for duplicate SourceLine/body
@@ -197,7 +234,7 @@ func (m viewerModel) openInlineContent(message int) viewerModel {
 	msg := m.active.messages[message]
 	target := toolViewerTarget(m.target, msg, findPosition{message: message, field: findBody})
 	msg.Collapsed = false
-	return m.pushTarget(target, []vault.TranscriptMessage{msg}, 0)
+	return m.pushTarget(target, []vault.TranscriptMessage{msg}, 0, reveal{})
 }
 
 func toolViewerTarget(owner viewerTarget, msg vault.TranscriptMessage, origin findPosition) viewerTarget {

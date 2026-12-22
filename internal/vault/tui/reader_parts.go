@@ -9,15 +9,22 @@ import (
 
 // A display element is a whole message (limit == 0), one call, or a run of
 // adjacent prose parts. Its row is assigned by the layout that owns the index.
+// A hidden element keeps its place in the order and paints no row. Its row is
+// then the last row of the nearest preceding visible element, or the first row.
 type displayElement struct {
 	message      int
 	first, limit int
 	line, row    int
+	hidden       bool
 }
 
-func newTranscriptLayout(platform vault.Platform, messages []vault.TranscriptMessage) renderedTranscript {
+// newTranscriptLayout orders every display element of the complete transcript
+// and marks those the visibility hides. The caller lays out the rest in order.
+func newTranscriptLayout(platform vault.Platform, messages []vault.TranscriptMessage, shown visibility) renderedTranscript {
 	r := renderedTranscript{
 		messages:    messages,
+		platform:    platform,
+		shown:       shown,
 		msgRowStart: make([]int, len(messages)),
 		elements:    make([]displayElement, 0, len(messages)),
 	}
@@ -59,6 +66,11 @@ func newTranscriptLayout(platform vault.Platform, messages []vault.TranscriptMes
 	if platform == vault.PlatformCodex {
 		sort.SliceStable(r.elements, func(i, j int) bool { return r.elements[i].line < r.elements[j].line })
 	}
+	for i := range r.elements {
+		e := &r.elements[i]
+		e.hidden = !shown.shows(e.message, messages[e.message])
+		r.hasSystem = r.hasSystem || messages[e.message].Role == vault.RoleSystem
+	}
 	return r
 }
 
@@ -74,12 +86,55 @@ func (r *renderedTranscript) begin(i int) bool {
 	return true
 }
 
+// skip places a hidden element on the nearest visible row. Visibility is
+// decided per message, so no later element of that message can begin it.
+func (r *renderedTranscript) skip(i int) {
+	e := &r.elements[i]
+	e.row = max(0, len(r.rows)-1)
+	if r.msgRowStart[e.message] < 0 {
+		r.msgRowStart[e.message] = e.row
+	}
+}
+
+// elementAt returns the visible element that owns a row.
 func (r renderedTranscript) elementAt(row int) (displayElement, bool) {
+	if row < 0 || row >= len(r.rows) {
+		return displayElement{}, false
+	}
 	i := sort.Search(len(r.elements), func(i int) bool { return r.elements[i].row > row }) - 1
-	if i < 0 || row >= len(r.rows) {
+	// A hidden element shares the last row of the visible one before it.
+	for i >= 0 && r.elements[i].hidden {
+		i--
+	}
+	if i < 0 {
 		return displayElement{}, false
 	}
 	return r.elements[i], true
+}
+
+// showsMessage reports whether these rows include canonical message i.
+func (r renderedTranscript) showsMessage(i int) bool {
+	return i >= 0 && i < len(r.messages) && r.shown.shows(i, r.messages[i])
+}
+
+// end is the row after the last one of a visible element.
+func (r renderedTranscript) end(i int) int {
+	for _, next := range r.elements[i+1:] {
+		if !next.hidden {
+			return next.row
+		}
+	}
+	return len(r.rows)
+}
+
+// onScreen reports whether a row of the message lies in the window.
+func (r renderedTranscript) onScreen(message, top, height int) bool {
+	for i, e := range r.elements {
+		if !e.hidden && e.message == message && e.row < top+height && r.end(i) > top {
+			return true
+		}
+	}
+	return false
 }
 
 func (e displayElement) span(m vault.TranscriptMessage) (int, int) {

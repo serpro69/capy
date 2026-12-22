@@ -536,7 +536,7 @@ func TestAppFindFrameLifetime(t *testing.T) {
 	}
 	// Entering from global search clears all local state and still returns there.
 	var err error
-	m, err = m.openSession(codexChildID, modeSearch, "", 1)
+	m, err = m.openSession(codexChildID, modeSearch, &searchJump{line: 1})
 	require.NoError(t, err)
 	assert.Empty(t, m.viewer.find.view.query)
 	assert.Nil(t, m.viewer.find.view.corpus)
