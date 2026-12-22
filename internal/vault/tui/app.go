@@ -1008,9 +1008,13 @@ func (m Model) resumeViewer() Model {
 		f := saved.find.view
 		if f.plain && f.projection != nil && f.selected >= 0 && f.selected < len(f.hits) {
 			row := f.projection.rowForHit(f.hits[f.selected])
-			if row >= saved.vp.YOffset && row < saved.vp.YOffset+saved.vp.Height {
-				// Keep a visible selection on screen when the terminal shrinks.
-				// If the reader scrolled away, restore their reading anchor instead.
+			visible := row >= saved.vp.YOffset && row < saved.vp.YOffset+saved.vp.Height
+			rewrapped := saved.wrapWidth != m.viewer.contentWidth()
+			shrankPast := row >= saved.vp.YOffset+m.viewer.viewportHeight()
+			// Follow a visible selection only when the saved offset would lose
+			// it. Otherwise, and if the reader had scrolled away, keep their
+			// reading offset.
+			if visible && (rewrapped || shrankPast) {
 				saved.anchor = f.corpus.position(f.hits[f.selected])
 				selectedRow = row
 			}

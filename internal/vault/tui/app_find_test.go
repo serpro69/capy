@@ -227,6 +227,52 @@ func TestAppFindRawReturn(t *testing.T) {
 	}
 }
 
+// A height-only change while a frame is suspended keeps the saved reading
+// offset for as long as the selected occurrence is still on screen.
+func TestAppFindReturnAfterHeightChange(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rows func(height, delta int) int // viewport rows after the change; delta is the selection's distance from the top
+		keep bool
+	}{
+		{"taller", func(height, _ int) int { return height + 6 }, true},
+		{"shorter with the selection on the last row", func(_, delta int) int { return delta + 1 }, true},
+		{"shorter past the selection", func(_, delta int) int { return delta }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := findFamilyApp(t)
+			selectedRow := func(v viewerModel) int {
+				return v.find.view.projection.rowForHit(v.find.view.hits[v.find.view.selected])
+			}
+			for selectedRow(m.viewer)-m.viewer.vp.YOffset < 2 {
+				before := m.viewer.vp.YOffset
+				m = appFindKey(t, m, "k")
+				require.Less(t, m.viewer.vp.YOffset, before, "the selection needs room above it")
+			}
+			saved := m.viewer
+			row, offset := selectedRow(saved), saved.vp.YOffset
+			delta := row - offset
+			require.Less(t, delta, saved.vp.Height)
+			rows := tc.rows(saved.vp.Height, delta)
+			m = openRaw(t, m)
+			m = appFindResize(t, m, m.width, m.height-saved.vp.Height+rows)
+			m = appFindKey(t, m, "esc")
+			require.Equal(t, modeView, m.mode)
+			got := m.viewer
+			require.Equal(t, rows, got.vp.Height)
+			assert.Equal(t, saved.wrapWidth, got.wrapWidth)
+			assert.Equal(t, selectedFindPosition(t, saved), selectedFindPosition(t, got))
+			assert.Equal(t, row, selectedRow(got))
+			if tc.keep {
+				assert.Equal(t, offset, got.vp.YOffset)
+			} else {
+				assert.Equal(t, row, got.vp.YOffset)
+			}
+			assert.True(t, row >= got.vp.YOffset && row < got.vp.YOffset+got.vp.Height, "the selection stays on screen")
+		})
+	}
+}
+
 func TestAppFindSuspensionPending(t *testing.T) {
 	for _, destination := range []string{"raw", "child"} {
 		for _, operation := range []string{"navigation", "resize", "clear"} {
