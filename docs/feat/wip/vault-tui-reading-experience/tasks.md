@@ -102,7 +102,7 @@ PAL had no API provider. Claude was the only eligible clink client and lacked th
 | Behavior | APPROVE | Pinned viewport comparison, keys, wheel steps, marker focus, find and final-page returns |
 | Security and privacy | APPROVE | Frame ownership, exact session identity, terminal safeguards and explicit clipboard delivery |
 
-The reviewers inspected source and attributed test results to the implementation run. No outstanding findings. No external review ran. PAL had no API provider. Under the default provider mappings, Codex shared the authoring provider, agy was unavailable and Gemini was retired. Sending the patch to Claude through clink had no explicit authorization.
+The reviewers inspected source and attributed test results to the implementation run. No outstanding findings. No external review ran. PAL had no API provider. Under the default provider mappings, Codex shared the authoring provider, agy was unavailable and Gemini was retired. No Claude review ran through clink. Corrected on 2026-12-22 on the maintainer's word: a skill defect stopped that dispatch.
 
 ## Task 3. Keep assistant prose and calls distinct
 
@@ -157,7 +157,7 @@ The corrected patch repeated the timing run with unchanged inputs and passed the
 | Behavior | APPROVE | Physical ordering, Markdown, search restoration, copy and scanner/export compatibility |
 | Security and privacy | APPROVE | Terminal escaping, clipboard destination and exact child identity |
 
-No open findings. PAL had no API provider. Under default provider mappings, Codex shared the authoring provider, agy was unavailable and Gemini was retired. No patch was sent to Claude through clink because external sharing lacked explicit authorization. These Linux checks cover local behavior. Actual clipboard delivery and release verification remain with the planned milestones.
+No open findings. PAL had no API provider. Under default provider mappings, Codex shared the authoring provider, agy was unavailable and Gemini was retired. No patch was sent to Claude through clink. Corrected on 2026-12-22 on the maintainer's word: a skill defect stopped that dispatch. These Linux checks cover local behavior. Actual clipboard delivery and release verification remain with the planned milestones.
 
 ## Task 4. Recognize all edit outcomes
 
@@ -203,7 +203,7 @@ The suites, vet, race selection and timings above were repeated on the corrected
 | Behavior | APPROVE | Claude and Codex result diffs, every recorded state, associated and unrelated outputs, unchanged marker, find and detail consumers, no consumers outside the vault packages |
 | Security and privacy | Skipped | No access, trust, data handling, dependency or logging change. Marker labels still pass through `singleLine`. Task 24 reviews the complete feature. |
 
-No open findings and nothing to index. The reviewers inspected source and attributed test results to the implementation run. The quality reviewer did not read `codex_decoder.go`. Its conclusion that a recognized event supersedes the input fallback rests on the `Entry.Diff` contract and `TestCodexFileChangeDirectResult_Outcomes`. No external review ran. PAL had no API provider. Claude was excluded as the authoring provider, agy was unavailable and Gemini was retired. Codex was eligible through clink under the default provider mapping, but sending the patch to an external CLI still lacked explicit authorization.
+No open findings and nothing to index. The reviewers inspected source and attributed test results to the implementation run. The quality reviewer did not read `codex_decoder.go`. Its conclusion that a recognized event supersedes the input fallback rests on the `Entry.Diff` contract and `TestCodexFileChangeDirectResult_Outcomes`. No external review ran. PAL had no API provider. Claude was excluded as the authoring provider, agy was unavailable and Gemini was retired. Codex was eligible through clink under the default provider mapping but was not dispatched. The implementing agent withheld it on the strength of the earlier entries in this log, which were corrected afterwards.
 
 **Follow-up recorded on 2026-12-22.**
 
