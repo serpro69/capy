@@ -52,7 +52,7 @@ Each run measured 100 successive `]` keys from root Update through View and chec
 
 **Verification on 2026-12-21.** The new viewport replacement probe failed on the base and passed with zero replacements after the change. `go test -count=1` and `go vet` passed for `./internal/vault/tui` with both `-tags fts5` and `-tags fts5,glamour`. The tagged race run passed for `Test(ReaderFixture|Viewer_Focus|ViewerFind.*Marker|RenderTranscript|TranscriptRowsEscape|MarkerRow|ViewerCodex)`. Same-width find clear and a focus change during a pending width restore both checked the painted marker and Enter target.
 
-**Isolated reviews on 2026-12-21.** The user accepted fresh agents with role-level read restrictions because the launcher lacks filesystem confinement. The three Codex roles reviewed checked copies of the Task 1 Go changes against the feature base, including the new benchmark. Each requested changes for the same P2 issue. A 30×12 tagged test confirmed that bypassing the viewport let literal tabs reach the terminal. Using `fitRow` restores four-space expansion before clipping. The regression test failed before the correction and passed afterward. Both suites, vet, focused race checks and timings were repeated on the corrected code.
+**Isolated reviews on 2026-12-21.** Three fresh Codex roles reviewed checked copies of the Task 1 Go changes against the feature base, including the new benchmark. Each requested changes for the same P2 issue. A 30×12 tagged test confirmed that bypassing the viewport let literal tabs reach the terminal. Using `fitRow` restores four-space expansion before clipping. The regression test failed before the correction and passed afterward. Both suites, vet, focused race checks and timings were repeated on the corrected code.
 
 | Review | Final verdict | Checked scope |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Each run measured 100 successive `]` keys from root Update through View and chec
 | Behavior | APPROVE | Visible and off-screen navigation, wraparound, find restoration, Enter targets and row geometry |
 | Security and privacy | APPROVE | Terminal escaping and clipping, exact identity on open and transcript destinations |
 
-PAL had no API provider. Claude was the only eligible clink client and lacked the approved read restrictions, so no external review ran. Codex shared the authoring provider, agy was unavailable and Gemini was retired. No outstanding findings. Release checks remain with the later milestones.
+PAL had no API provider. Claude was the only eligible clink client and no external review ran. Corrected on 2026-12-22 on the maintainer's word: a skill defect stopped that dispatch, and no read restriction or waiver was required. Codex shared the authoring provider, agy was unavailable and Gemini was retired. No outstanding findings. Release checks remain with the later milestones.
 
 ## Task 2. Scroll and restore prepared rows
 
