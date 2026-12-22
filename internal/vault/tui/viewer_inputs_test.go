@@ -186,6 +186,7 @@ func TestReaderProse(t *testing.T) {
 		{"ordered list", []string{"1)\tfirst", "continued"}, "1)\tfirst\ncontinued"},
 		{"table", []string{"a | b", "--- | ---", "1 | 2"}, "a | b\n--- | ---\n1 | 2"},
 		{"fence", []string{"````go", "first", "```", "second", "````"}, "````go\nfirst\n```\nsecond\n````"},
+		{"indented literal fence", []string{"```\n    ```\ncode a", "code b\n```"}, "```\n    ```\ncode a\ncode b\n```"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var blocks []map[string]any
@@ -200,6 +201,38 @@ func TestReaderProse(t *testing.T) {
 			assert.Equal(t, renderBody(vault.RoleAssistant, tc.want, v.styles, v.contentWidth()), v.active.rows[1:len(v.active.rows)-1])
 		})
 	}
+}
+
+// A call without a summary paints no row and leaves the prose around it as
+// one paragraph-separated run, wherever it sits in the entry.
+func TestReaderSilentCall(t *testing.T) {
+	quiet := map[string]any{"type": "tool_use", "id": "quiet", "name": ""}
+	raw := jsonlLines(t, assistantLine("m", []map[string]any{
+		quiet, textBlock("Before."), quiet, textBlock("After."), bashUse("visible", "ls"), quiet,
+	}))
+	v := newViewerModel(DefaultStyles(), 80, 3).loadSession(vault.Session{RawJSONL: raw}, nil)
+	require.Len(t, v.active.messages, 1)
+	msg := v.active.messages[0]
+	require.Equal(t, "Before.\nAfter.\n→ Bash ls", msg.Body)
+	require.Len(t, msg.Parts, 6)
+	for _, i := range []int{0, 2, 5} {
+		assert.True(t, msg.Parts[i].Silent(), "part %d", i)
+	}
+	require.Len(t, v.active.elements, 2, "one prose run and one visible call")
+	const prose = "Before.\n\nAfter."
+	text, ok := v.copyText()
+	require.True(t, ok)
+	assert.Equal(t, prose, text)
+	want := append([]string{v.styles.transcriptMessageHeader(msg, vault.PlatformClaudeCode)},
+		renderBody(vault.RoleAssistant, prose, v.styles, v.contentWidth())...)
+	assert.Equal(t, append(want, wrapBody("→ Bash ls", v.styles.Body, v.contentWidth())...), v.active.rows[:len(v.active.rows)-1])
+	v.vp.SetYOffset(len(v.active.rows) - 2)
+	require.Contains(t, v.active.rows[v.vp.YOffset], "→ Bash ls")
+	text, ok = v.copyText()
+	require.True(t, ok)
+	assert.Equal(t, "Bash ls", text)
+	v = searchViewer(t, v, "After")
+	assert.Equal(t, findPosition{message: 0, field: findBody, offset: 8}, selectedFindPosition(t, v))
 }
 
 func TestViewerCodeInputSourceJump(t *testing.T) {
