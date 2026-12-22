@@ -320,3 +320,98 @@ func TestReaderSystemFilterLatency(t *testing.T) {
 		return 0
 	})
 }
+
+// A global result opens through the root, which loads the session before it
+// jumps. That load is an initial opening, which has no interaction limit until
+// layouts are prepared away from Update, so it is recorded through root Update
+// and View beside the list opening of the same session, which jumps nowhere.
+// The jump itself is held to the limit on the loaded frame the root gives it.
+func TestReaderJumpLatency(t *testing.T) {
+	if os.Getenv("CAPY_FIND_BENCH") != "1" {
+		t.Skip("opt-in reference workload: CAPY_FIND_BENCH=1")
+	}
+	t.Logf("terminal=100x30 Go=%s %s/%s GOMAXPROCS=%d", runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0))
+	sess := vault.Session{UUID: "reader", Platform: vault.PlatformClaudeCode, RawJSONL: readerSystemFixture(t)}
+	st := &stubStore{sessions: []vault.Session{sess}, files: map[string][]vault.File{}}
+	listed, err := newModel(t.Context(), st, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed.width, listed.height = 100, 30
+	listed = listed.layoutSubmodels()
+	open := func(from Model) Model {
+		next, _ := from.Update(keyMsg("enter"))
+		m := next.(Model)
+		if m.mode != modeView || m.viewer.sess.UUID != sess.UUID {
+			t.Fatal("the session did not open")
+		}
+		return m
+	}
+	m := open(listed)
+	loaded := m.viewer
+	var notes, results []int
+	for i, msg := range loaded.active.messages {
+		switch {
+		case msg.Role == vault.RoleSystem:
+			notes = append(notes, i)
+		case msg.Role == vault.RoleTool && msg.Collapsed && !msg.Edit:
+			results = append(results, i)
+		}
+	}
+	if len(notes) != 100 || len(results) != 100 {
+		t.Fatalf("notes = %d, collapsed results = %d, want 100 each", len(notes), len(results))
+	}
+	shows := func(m Model, sample int, detail bool) bool {
+		v, screen := m.viewer, ansi.Strip(m.View())
+		if detail {
+			i := results[sample]
+			return v.target.kind == viewerTargetTool && v.target.origin.message == i && len(v.parents) == 1 &&
+				strings.Contains(screen, fmt.Sprintf("run-%03d", sample))
+		}
+		i := notes[sample]
+		return v.target.kind == viewerTargetMain && v.reveal == (reveal{message: i, active: true}) &&
+			v.vp.YOffset == v.active.msgRowStart[i] && strings.Contains(screen, fmt.Sprintf("Away summary %03d", sample))
+	}
+	classes := []struct {
+		name     string
+		messages []int
+		detail   bool
+	}{{"hidden", notes, false}, {"detail", results, true}}
+
+	observeLatency(t, "open/list", func() time.Duration {
+		if v := open(listed).viewer; v.target.kind != viewerTargetMain || v.reveal.active || v.vp.YOffset != 0 {
+			t.Fatal("a list opening jumped")
+		}
+		return 0
+	})
+	searching := listed
+	searching.mode = modeSearch
+	for _, class := range classes {
+		sample := 0
+		observeLatency(t, "open/result-"+class.name, func() time.Duration {
+			from := searching
+			hit := vault.SearchResult{SessionUUID: sess.UUID, LineIndex: loaded.active.messages[class.messages[sample]].SourceLine}
+			from.search, _ = from.search.Update(searchResultsMsg{seq: from.search.seq, results: []vault.SearchResult{hit}})
+			start := time.Now()
+			m := open(from)
+			ok := shows(m, sample, class.detail)
+			elapsed := time.Since(start)
+			if !ok || m.prevMode != modeSearch {
+				t.Fatalf("result %d opened through the root shows the wrong place", sample)
+			}
+			sample++
+			return elapsed
+		})
+	}
+	for _, class := range classes {
+		sample := 0
+		measureFindLatency(t, "jump/"+class.name, func() time.Duration {
+			m.viewer = loaded.jumpTo("", loaded.active.messages[class.messages[sample]].SourceLine)
+			if !shows(m, sample, class.detail) {
+				t.Fatalf("result %d does not show its place", sample)
+			}
+			sample++
+			return 0
+		})
+	}
+}

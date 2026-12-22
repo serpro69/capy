@@ -352,14 +352,74 @@ A first reveal took 1.461 ms (FTS5) and 1.108 ms (Glamour) for the filter, and 1
 
 ## Task 6. Open hidden global results
 
-- **Status:** pending
+- **Status:** done
 - **Depends on:** Task 5
 - **Size:** M
 - **Can run in parallel with:** —
 - **Docs:** [Open hidden global results](implementation.md#6-open-hidden-global-results)
 
-- [ ] 6.1 Use explicit search provenance in `app.go` and canonical group resolution in `viewer_targets.go`. Reveal available source context even for line zero.
-- [ ] 6.2 Verify same-line anchors, a first-line result, sidecar and child return, omitted records and a normal opening with no reveal.
+- [x] 6.1 Use explicit search provenance in `app.go` and canonical group resolution in `viewer_targets.go`. Reveal available source context even for line zero.
+- [x] 6.2 Verify same-line anchors, a first-line result, sidecar and child return, omitted records and a normal opening with no reveal.
+
+### Execution context
+
+2026-12-22 · Started at `bc3cd4b1f1b56a8cef1c12954251a6fb63103638` with Tasks 1–5 complete and no staged, unstaged or untracked changes. Task 5 already carries an explicit `searchJump` through `showSession` and reveals the hidden message recorded on exactly the result's line, line zero included, in the main transcript or a sidecar. `jumpTo` resolves one message by `sourceMessage` and never opens a detail. A result on a collapsed tool result therefore lands on its marker, not on the text it matched.
+
+**Task 5 follow-up, discharged on 2026-12-22.** Before any edit, on `bc3cd4b` (run `42ebc2af-ec14-4116-b478-712c40490455`): the Task 5 race selection passed for `./internal/vault ./internal/vault/tui` with `-tags fts5,glamour`. The latency checks passed with unchanged fixture digests in the FTS5 build, and `TestReaderSystemFilterLatency` passed in the Glamour build. Linux amd64, Intel i7-11800H, Go 1.27.2, CGO, temporary home, synthetic keys, GOMAXPROCS=2, 100×30. Largest samples: filter 2.570 ms, hidden find step 8.659 ms, filter during committed find 10.812 ms.
+
+**Observed on 2026-12-22.** Before the production change, the five new behavioral tests failed where they expect a tool detail: the result stayed on the transcript or the sidecar. The candidate works as follows.
+
+- **Source group.** `sourceGroupAt` returns the consecutive canonical messages recorded on exactly the result's line, with the message that already stands for the line when scrolling: its `SourceAnchor`, or else its last message. A line whose record the viewer does not show has no group. It still scrolls to the earlier group and neither reveals nor opens it.
+- **Reveal.** A result shows its whole group when the preferences hide any of it. `reveal` gained `more`, the count of further consecutive messages shown with the first. Retiring a reveal that the preferences show, or that the reader left, considers every member.
+- **Detail.** When a collapsed tool message stands for the line, the result opens its detail as Enter on the marker would, in the main transcript or a sidecar. The frame behind it is saved on that marker with the marker focused. Each back key leaves one level: detail, sidecar, transcript, search.
+- **Root.** `app.go` did not change. Task 5 already carries the explicit jump, so a list opening reveals and opens nothing, also at line zero.
+- **No decoded input for a wider group yet.** Only system messages can be hidden and each is alone on its line. The plan asks for the group reveal and Task 7 makes calls hideable, so `TestViewerJumpRevealsSourceGroup` builds its messages by hand.
+
+**Timings on 2026-12-22.** Same host and settings as the follow-up above, 100×30, the Task 5 system fixture (digest unchanged), 100 samples per class on the final candidate (run `5cc9a57d-32c8-4b1f-ab31-04ce52b6e763`). `TestReaderJumpLatency` records opening through root Update and View from the list and from a global result. That is an initial opening, which loads and lays out the session on Update until Task 11, so it has no limit here. The jump on the loaded frame the root passes to `jumpTo` is held to 100 ms. `observeLatency` is the existing sampling of `measureFindLatency` without the limit.
+
+| Class and build | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Open from the list, FTS5 | 19.293 | 20.592 | 21.355 | 10995563 |
+| Open a result on a hidden line, FTS5 | 20.180 | 21.259 | 24.188 | 11775420 |
+| Open a result on a collapsed result, FTS5 | 19.342 | 20.226 | 21.612 | 11045928 |
+| Open from the list, Glamour | 89.472 | 95.641 | 102.684 | 51290732 |
+| Open a result on a hidden line, Glamour | 92.557 | 99.110 | 113.904 | 51918691 |
+| Open a result on a collapsed result, Glamour | 91.371 | 94.960 | 103.396 | 51332832 |
+| Jump to a hidden line, FTS5 | 0.690 | 1.165 | 1.546 | 774999 |
+| Jump to a hidden line, Glamour | 0.659 | 1.127 | 1.707 | 645880 |
+| Jump opening a detail, FTS5 | 0.083 | 0.107 | 0.299 | 44310 |
+| Jump opening a detail, Glamour | 0.084 | 0.118 | 0.193 | 44308 |
+
+The existing checks ran in the same runs with unchanged fixture digests and passed their 100 ms limits in both builds. The first fuzzy edit, the slowest class in earlier runs, peaked at 31.150 ms (FTS5) and 35.000 ms (Glamour).
+
+**Verification on 2026-12-22.** Captured execution, on the final candidate (tracked patch `2b7697a4`, new file `c1018f39`): `go test -count=1 ./internal/vault/tui` passed with `-tags fts5` and with `-tags fts5,glamour`. `go vet` was clean for `./internal/vault ./internal/vault/tui` with `-tags fts5` and for the TUI with `-tags fts5,glamour`. Formatting and `git diff --check` were clean. Both packages passed `go test -race -count=1 -tags fts5,glamour -run 'Test(Prose|Transcript|Golden|ParseTranscript|Display|Codex(FileChange|Consumers|Decoder)|Reader|Viewer|AppFind|AppCopy|App_Copy|AppVisibility|AppSystem|AppGlobal|SystemRows|Refiltered|SourceGroup|AppFrames)'`. The full `./internal/vault` package passed with `-tags fts5` on the first candidate and was not changed. The first tagged run failed one new assertion: the Glamour build folds the sidecar fixture's tail, so the marker cannot reach the top row and the test now expects the clamped offset. Fourteen faults were injected one at a time, thirteen into the change and one into the unchanged detail header. Thirteen made a test fail. The survivor opens the last message of the line once the standing message has passed the collapsed-tool check, which is the same message for every decoded shape. The full repository suite, macOS and a real terminal were not run. No archive, index, export or MCP path changed.
+
+**Reviews on 2026-12-22.** Each review ran an isolated Claude role and a fresh Codex conversation through clink on the same checked copies of the first candidate (tracked patch `5af780c4`, new file `48b643ef`). Claude authored the task, so Codex is independent of the author. Its provider is assumed from the shipped client name. PAL had no API provider, agy was unavailable and Gemini is retired. Codex returned its file reads for criteria and targets in every conversation. Reviewers read source and attributed every test result to the implementing run. Requested source (both `renderBody` builds, `internal/terminal`, `actions.go`, `raw.go`, `GetFiles` and `measureFindLatency`) went to the reviewers who asked for it. Codex then asked whether `vault_files.session_uuid` compares byte for byte: the column is declared `TEXT NOT NULL` with no collation in `internal/vault/store.go`, so it does. The behavior reviewers' optional requests (raw view routing, scanner and decoder line order) were not supplied. Neither verdict depended on them.
+
+| Review | Claude role | Codex | Findings |
+| --- | --- | --- | --- |
+| Code quality | COMMENT | REQUEST_CHANGES | P2 and P3 below. No production defect from either |
+| Behavior | APPROVE | APPROVE | None |
+| Security and privacy | APPROVE | COMMENT | One P3 below. Codex closed its renderer evidence gap after reading both builds |
+
+- **Latency boundary (Codex P2, Claude P3).** The first check timed `jumpTo` on a loaded viewer only, against the protocol's root Update boundary. Fixed: root-driven openings are recorded and the jump keeps the limit, as in the table above.
+- **Anchored line ending in a collapsed input (Claude P2).** The only anchored fixture ended its line in a launch marker, so a regression to "the last message stands for the line" passed. Fixed: `TestViewerJumpSameLineAnchors` decodes an entry whose line ends in the collapsed input. That fault now fails it. The first fault-injection note called this unreachable, which was wrong.
+- **Unbounded test loop (Codex P3).** Fixed: the scroll loop runs a fixed number of steps.
+- **Hostile content on the opened detail (Codex P3, Claude optional).** Added `TestAppGlobalResultDetailEscapesControlSequences`: a main and a sidecar result whose call summary and body carry terminal sequences. It checks the unstripped detail and parent frames and that opening requests no copy. Removing the header's escaping fails it.
+
+The corrections are test-only and were verified directly by the runs above. No review was repeated and nothing qualified for indexing as a review finding.
+
+**Open decision, 2026-12-22.** Owner: the maintainer. One Claude user record can carry several `tool_result` blocks, and the index has one row per block on the same line. A result that matched an earlier block opens the last block's detail when that block is collapsed, which does not contain the match. Both Claude reviewers noted it. It follows the plan as written ("open the chosen collapsed message") and `TestViewerJumpSameLineAnchors` pins it. Before this task the result landed on the last block's marker with the earlier blocks above the window. Hypothetical: no archive was checked for such a record. Smallest alternative: open the detail only when the collapsed message is alone on its line, and otherwise scroll as before. Next action: decide before Task 18 documents the behavior. Verified by the two-result cases in that test.
+
+**Known limits and follow-up, 2026-12-22.**
+
+- **For Task 7.** A group reveal becomes reachable once calls can be hidden. The jump lands on the standing message, so hidden members recorded before an unanchored one are revealed above the window. A result on a hidden collapsed message will both reveal it in the parent and open its detail, while a local hit opens the detail without a reveal. `retireLeftReveal` scans every element once per group member on each scroll. Owner: whoever implements Task 7. Next action: decide the landing row and one rule for both searches, bound that scan and extend `TestRefilteredMatchesFreshLayout` with a group reveal. Verified by decoded group cases beside the hand-built one.
+- **For Task 8.** The saved frame focuses the marker by its position, which is none when the standing message sits inside a collapsed group. Focus must land on the group header. Owner: whoever implements Task 8. Verified by its grouping tests.
+- **For Task 11.** Opening lays the session out on Update: about 20 ms in the FTS5 build and 90–114 ms in the Glamour build on the 10,000-line fixture, from the list and from a result alike. An asynchronous opening must resolve the requested jump, its reveal and its detail against the first prepared layout. Owner: whoever implements Task 11. Verified by rerunning `TestReaderJumpLatency` and by its held-worker tests.
+- **For Task 15.** A result on an edit's line opens the diff detail, because an edit is a collapsed tool message. Edit jumps focus the marker instead. No test pins the global case. Owner: whoever implements Task 15.
+- **For Task 18.** Document that a global result on a collapsed result opens its detail and that back returns to its marker.
+- **Source order.** A group is a consecutive run only while canonical messages keep their source-line order, as `sourceMessage` already assumed. `TestSourceGroup` checks it on the two frozen fixtures only. Owner: unassigned. Next action: check the Codex decoder's entry order when an assistant slot spans an edit event, before a group reveal is reachable.
+- **Inherited, not changed.** `jumpTo` still returns through parent frames first, which only tests reach.
 
 ## Task 7. Read without commands
 

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -156,6 +157,56 @@ func TestAppFramesEscapeControlSequences(t *testing.T) {
 	// Open the subagent marker: the sidecar transcript is rendered the same way.
 	opened := press(t, viewing, "]", "enter")
 	requireInert(t, "subagent frame", opened.View())
+}
+
+// A global result opens a collapsed result's detail on its own, in the main
+// transcript and in a sidecar. The detail, its header and the marker it
+// returns to stay inert, and opening it requests no copy.
+func TestAppGlobalResultDetailEscapesControlSequences(t *testing.T) {
+	lines := jsonlLines(t,
+		userLine("run it"),
+		assistantLine("m1", []map[string]any{bashUse("b1", "echo "+hostileText)}),
+		toolResultFor("b1", hostileText+"\n"+bigBody()),
+		userLine(strings.Repeat("later\n\n", 20)+"end"),
+	)
+	sess := vault.Session{UUID: "abcdef0123456789", Title: "Hostile result", RawJSONL: lines}
+	st := &stubStore{
+		sessions: []vault.Session{sess},
+		files:    map[string][]vault.File{sess.UUID: {{RelativePath: "subagents/agent-xyz.jsonl", RawContent: lines}}},
+		results: []vault.SearchResult{
+			{SessionUUID: sess.UUID, LineIndex: 2, Role: "tool", Snippet: "before"},
+			{SessionUUID: sess.UUID, SubagentID: "xyz", LineIndex: 2, Role: "tool", Snippet: "before"},
+		},
+	}
+	m, err := newModel(context.Background(), st, Options{Mode: "search", Query: "before"})
+	require.NoError(t, err)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	m = next.(Model)
+	m.search, _ = m.search.Update(searchResultsMsg{seq: m.search.seq, results: st.results})
+	var clipboard bytes.Buffer
+	m.clipOut = &clipboard
+
+	for name, keys := range map[string][]string{"main": {"enter"}, "sidecar": {"down", "enter"}} {
+		t.Run(name, func(t *testing.T) {
+			detail := m
+			for _, key := range keys {
+				next, cmd := detail.Update(keyMsg(key))
+				runCmds(cmd)
+				detail = next.(Model)
+			}
+			require.Equal(t, viewerTargetTool, detail.viewer.target.kind)
+			requireInert(t, "detail frame", detail.View())
+			assert.Contains(t, detail.View(), `\x1b]52`, "the body stays readable as text")
+			assert.Contains(t, firstLine(detail.View()), `\x1b`, "the header names the call")
+
+			back := press(t, detail, "q")
+			require.NotEqual(t, viewerTargetTool, back.viewer.target.kind)
+			require.Equal(t, 0, back.viewer.focusedMarker)
+			requireInert(t, "parent frame", back.View())
+			assert.Contains(t, back.View(), "▶ Bash echo before")
+			assert.Zero(t, clipboard.Len(), "opening a result copies nothing")
+		})
+	}
 }
 
 // A system message has three ways onto the screen of its own: the preference
