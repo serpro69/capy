@@ -212,7 +212,7 @@ The Claude approvals are retained for `f66a3dad`. The delta moves one condition 
 **Known limits and follow-up, 2026-12-22.**
 
 - **Fence heuristics.** Moved to [Task 17](#task-17-ship-markdown-by-default) on 2026-12-22.
-- **One terminal row.** The root model shows no status there, so the copy refusal is silent. Existing policy, covered by `TestAppFindStatusAtOneRow`.
+- **Accepted limit: one terminal row.** The root model shows no status there, so the copy refusal is silent. Existing policy, covered by `TestAppFindStatusAtOneRow`. No action.
 - **For Task 8.** Moved to [Task 8](#task-8-expand-a-group) on 2026-12-22.
 
 ## Task 4. Recognize all edit outcomes
@@ -419,7 +419,7 @@ The corrections are test-only and were verified directly by the runs above. No r
 - **For Task 15.** Moved to [Task 15](#task-15-jump-by-turn-and-edit) on 2026-12-22.
 - **For Task 18.** Moved to [Task 18](#task-18-verify-the-keyboard-reader) on 2026-12-22.
 - **Source order.** Moved to [Task 7](#task-7-read-without-commands) on 2026-12-22.
-- **Inherited, not changed.** `jumpTo` still returns through parent frames first, which only tests reach.
+- **Inherited, not changed.** The `jumpTo` loop through parent frames. Moved to [Task 11](#task-11-reflow-without-blocking-navigation) on 2026-12-22.
 
 ## Task 7. Read without commands
 
@@ -502,6 +502,7 @@ The corrections are test-only and were verified directly by the runs above. No r
 
 - **From Task 5, 2026-12-22.** During a committed search the filtered rows come from the worker, so the previous rows stay painted and copyable until the result applies. `refilter` renders newly shown messages on Update, which is cheap for system text only. Owner: whoever implements Task 11. Verified by its held-worker tests.
 - **From Task 6, 2026-12-22.** Opening lays the session out on Update: about 20 ms in the FTS5 build and 90–114 ms in the Glamour build on the 10,000-line fixture, from the list and from a result alike. An asynchronous opening must resolve the requested jump, its reveal and its detail against the first prepared layout. Owner: whoever implements Task 11. Verified by rerunning `TestReaderJumpLatency` and by its held-worker tests.
+- **From Task 6, 2026-12-22. Inherited.** `jumpTo` returns through any parent frames before it jumps. Only tests reach that loop: the root calls it on a freshly loaded session. Owner: whoever implements Task 11. Next action: when the opening resolves its jump against the first prepared layout, delete the loop with the two tests that exercise it (`TestViewer_JumpToMainLineWhileInSubagentReturns` and the "global jump from nested detail" case of `TestViewerTargetsNested`), or keep it if an already loaded viewer can then receive a jump. Verified by the remaining jump tests.
 
 ## Task 12. Reuse layouts when switching modes
 
