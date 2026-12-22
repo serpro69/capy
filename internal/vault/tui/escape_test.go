@@ -93,6 +93,36 @@ func TestListSearchAndHeadersEscapeControlSequences(t *testing.T) {
 	requireInert(t, "raw view header", rawModel{styles: DefaultStyles(), width: 200, height: 1, title: hostileText}.View())
 }
 
+// The fuzzy picker names what it searches in its header: the session ID, and
+// for a sidecar the ID taken from its archived path. A merged vault supplies
+// both. Merge rejects control characters in the session ID only, so the
+// sidecar path reaches the display as stored.
+func TestFindPickerScopeEscapesControlSequences(t *testing.T) {
+	// Controls, a line break, a C1 control and a format character: the header
+	// is one row of metadata, so none of them may survive.
+	const hostileID = "agent\x1b[2J\x1b]52;c;ZXZpbA==\x07\r\n\u009b\u202e"
+	main := jsonlLines(t, userLine("go"), assistantLine("m1", []map[string]any{textBlock("reply")}))
+	viewer := newViewerModel(DefaultStyles(), 100, 12)
+
+	hostileSession := viewer.loadSession(vault.Session{UUID: hostileID, RawJSONL: main}, nil)
+	files := []vault.File{{RelativePath: vault.SubagentRelPath(hostileID), RawContent: main}}
+	hostileSidecar := viewer.loadSession(vault.Session{UUID: "abcdef0123456789", RawJSONL: main}, files).
+		openSubagent(hostileID, 0)
+
+	for name, v := range map[string]viewerModel{"session": hostileSession, "sidecar": hostileSidecar} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, name == "sidecar", v.target.kind == viewerTargetSidecar)
+			v = findKey(t, v, "ctrl+f")
+			require.True(t, v.find.picking)
+			requireInert(t, "picker frame", v.View())
+			assert.NotContains(t, v.View(), "\u202e")
+			header := firstLine(v.View())
+			assert.Contains(t, header, `agent\x1b[2J`, "the scope stays readable as text")
+			assert.Contains(t, header, `\r\n\u009b\u202e`, "the line break stays in the header row")
+		})
+	}
+}
+
 // The same guarantee, checked on complete frames of the running app: the list,
 // the search results and the viewer of a session whose title, project and
 // transcript all carry escape sequences.
