@@ -349,6 +349,7 @@ A first reveal took 1.461 ms (FTS5) and 1.108 ms (Glamour) for the filter, and 1
 - **For Task 11.** Moved to [Task 11](#task-11-reflow-without-blocking-navigation) on 2026-12-22.
 - **For Task 18.** Moved to [Task 18](#task-18-verify-the-keyboard-reader) on 2026-12-22.
 - **Inherited, not changed.** The fuzzy picker header prints the scope, built from the session ID and sidecar path, without `terminal.EscapeField` (`find_picker.go`, `findPickerView`). A merged session ID cannot carry control characters, because `validatePathComponent` rejects them. Sidecar paths were not checked. Plain find, the picker and the raw view also escape with their own code. Owner: unassigned. Next action: escape the displayed scope and decide whether to share one escaping policy. Verified by a hostile scope in `escape_test.go`.
+- **Fixed separately on 2026-12-22.** The picker header now escapes its scope: commit `828b5f6` on branch `fix/vault-picker-scope-escape`, off `master`, with `TestFindPickerScopeEscapesControlSequences`. The test failed before the fix with ESC and BEL in the frame. Merge copies sidecar paths unvalidated, so the sidecar case was reachable from a merged vault. That branch is not merged here yet and merges cleanly. Still open from the note above: whether the three surfaces should share one escaping policy. No defect is known in them.
 
 ## Task 6. Open hidden global results
 
