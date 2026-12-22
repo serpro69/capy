@@ -424,23 +424,110 @@ The corrections are test-only and were verified directly by the runs above. No r
 
 ## Task 7. Read without commands
 
-- **Status:** pending
+- **Status:** done
 - **Depends on:** Task 4, Task 6
 - **Size:** M
 - **Can run in parallel with:** —
 - **Docs:** [Read without commands](implementation.md#7-read-without-commands)
 
-- [ ] 7.1 Add hidden and full tool views and a `t` hint in `visibility.go` and `viewer.go`. Keep existing collapse rules and prevent placeholder, result or header leakage.
-- [ ] 7.2 Render complete prose in `render.go` when tools are hidden. Retain source order on interruption. Resolve matches to hidden parts of mixed messages.
-- [ ] 7.3 Test both platforms with split fences and references, tool-only sessions, multiple elements on one line and visibility changes during navigation. Retain existing full-mode assertions.
-- [ ] 7.4 Verify visible calls bypass Markdown and that find and `t` remain usable in an empty tools-only view.
+- [x] 7.1 Add hidden and full tool views and a `t` hint in `visibility.go` and `viewer.go`. Keep existing collapse rules and prevent placeholder, result or header leakage.
+- [x] 7.2 Render complete prose in `render.go` when tools are hidden. Retain source order on interruption. Resolve matches to hidden parts of mixed messages.
+- [x] 7.3 Test both platforms with split fences and references, tool-only sessions, multiple elements on one line and visibility changes during navigation. Retain existing full-mode assertions.
+- [x] 7.4 Verify visible calls bypass Markdown and that find and `t` remain usable in an empty tools-only view.
 
 ### Carried from earlier tasks
 
-- **From Task 4, 2026-12-22. Unresolved, inferred.** A Claude `Write` that creates a file is expected to carry an empty `structuredPatch`. `diffBodyFromToolResult` then returns no diff, so under the [design rule](design.md#transcript-and-identity) the result is tool activity, not an edit. Once Task 7 hides tools by default, such a creation would leave the default view while a Codex addition stays visible. No fixture or synthetic archive in the repository records the real shape, and private archives were not consulted. Owner: the maintainer decides. Reason: changing which evidence counts as an edit changes an accepted requirement. Next action: before Task 7, confirm the recorded shape with a synthetic Claude session and either accept the gap or amend the design and the decoder rule in `claude_decoder.go`. Verified when a create-only `Write` has an explicit expected classification in `transcript_edit_test.go`.
-- **From Task 5, 2026-12-22.** Visibility is decided per canonical message: `skip`, the header reuse in `refiltered` and `reveal` all assume it. Marker focus stays a position index, which holds only while no marker can be hidden. A tool detail and the detail projection are laid out under the preferences, so an opened detail would lose its rows once tools can be hidden. Owner: whoever implements Task 7. Verified by extending `TestRefilteredMatchesFreshLayout` and by its detail tests.
-- **From Task 6, 2026-12-22.** A group reveal becomes reachable once calls can be hidden. The jump lands on the standing message, so hidden members recorded before an unanchored one are revealed above the window. A result on a hidden collapsed message will both reveal it in the parent and open its detail, while a local hit opens the detail without a reveal. `retireLeftReveal` scans every element once per group member on each scroll. Owner: whoever implements Task 7. Next action: decide the landing row and one rule for both searches, bound that scan and extend `TestRefilteredMatchesFreshLayout` with a group reveal. Verified by decoded group cases beside the hand-built one.
-- **From Task 6, 2026-12-22. Source order.** A group is a consecutive run only while canonical messages keep their source-line order, as `sourceMessage` already assumed. `TestSourceGroup` checks it on the two frozen fixtures only. Owner: unassigned. Next action: check the Codex decoder's entry order when an assistant slot spans an edit event, before a group reveal is reachable.
+- **From Task 4, 2026-12-22. Unresolved.** A Claude `Write` that creates a file. Observed and moved to [Open decisions](#open-decisions) under Task 24 on 2026-12-22.
+- **From Task 5, 2026-12-22.** Visibility is decided per canonical message: `skip`, the header reuse in `refiltered` and `reveal` all assume it. Marker focus stays a position index, which holds only while no marker can be hidden. A tool detail and the detail projection are laid out under the preferences, so an opened detail would lose its rows once tools can be hidden. Owner: whoever implements Task 7. Verified by extending `TestRefilteredMatchesFreshLayout` and by its detail tests. Discharged on 2026-12-22, see below.
+- **From Task 6, 2026-12-22.** A group reveal becomes reachable once calls can be hidden. The jump lands on the standing message, so hidden members recorded before an unanchored one are revealed above the window. A result on a hidden collapsed message will both reveal it in the parent and open its detail, while a local hit opens the detail without a reveal. `retireLeftReveal` scans every element once per group member on each scroll. Owner: whoever implements Task 7. Next action: decide the landing row and one rule for both searches, bound that scan and extend `TestRefilteredMatchesFreshLayout` with a group reveal. Verified by decoded group cases beside the hand-built one. Discharged on 2026-12-22, see below.
+- **From Task 6, 2026-12-22. Source order.** A group is a consecutive run only while canonical messages keep their source-line order, as `sourceMessage` already assumed. `TestSourceGroup` checks it on the two frozen fixtures only. Owner: unassigned. Next action: check the Codex decoder's entry order when an assistant slot spans an edit event, before a group reveal is reachable. Discharged on 2026-12-22, see below.
+
+### Execution context
+
+2026-12-22 · Started at `9ca74ffadadb244473a7cc6a88f9445cba126bc8` with Tasks 1–6 complete and no staged, unstaged or untracked changes. Visibility was decided per canonical message and only system messages could be hidden. `go test -count=1 ./internal/vault/tui` passed on that revision with `-tags fts5` and with `-tags fts5,glamour` before any edit (run `2530a74c-362d-4562-b886-a9462300d054`).
+
+**Observed on 2026-12-22.** With the production change in place and before any test was touched, 33 existing tests failed: each asserts on call rows, results or tool markers that an opening now hides. They select full mode explicitly (`fullToolsViewer`, `fullFindViewer`, `showTools`, `visibility{prefs: fullTools}`) and keep their assertions. `hiddenFindMessages` marks its collapsed message as an edit instead, so the Task 5 tests keep their default preferences and their marker. The candidate works as follows.
+
+- **Preference.** `readerPrefs.tools` is hidden at opening and `t` cycles it to full and back. Tool activity is a call row of an assistant message and every tool message that is not an edit: results, collapsed results, executable inputs and successful patch output. Edits and launches stay. A query or a rename editor takes `t` as text.
+- **Elements.** Visibility is decided per display element. A message is headed by its first shown element and closed by its last. An entry of calls alone paints nothing, so no header remains.
+- **Prose.** Parts that only hidden or summary-less calls separate form one run and render once. A shown call or launch keeps them apart and each fragment is then literal, as in Task 3. A run ends on its last prose part, so the common shape of text followed by calls is the same element in both modes and keeps its rows.
+- **Row reuse.** `refiltered` matches rows by the element's own text (`elementKey`), not by index, because a filter can join or split prose.
+- **Reveal.** A hit in a hidden call of a mixed message reveals that call and the input marker linked from it. The reveal stays while any row of its message is in the window, so the prose around it does not join again under the reader. A hit in a hidden short result reveals the whole message. A hit in a collapsed message opens its detail as before.
+- **Details.** An opened tool detail is laid out with `visibility.detail` and shows its message under every preference: opened by the reader, by a search or by a global result.
+- **Focus.** `focusedMarker` stays a position. `withLayout` keeps it on the same message when rows are replaced and drops it when its marker is hidden.
+- **Reading position on `t`.** A header follows its message. Any other row is counted from the start of its element's own text and clamped to the rows that element now has. A row that disappears maps to the last row of the nearest visible element before it.
+- **Hint and empty state.** The help line leads with `t tools off` or `t tools full` when the transcript has tool activity and the frame is not an opened tool detail. A transcript that shows nothing names the keys that bring rows back: `no visible messages · t shows tool calls · s shows system messages`.
+
+**Carried notes, discharged on 2026-12-22.**
+
+- **From Task 5.** `skip`, the row reuse and `reveal` no longer assume one decision per message. Marker focus follows its message. Details ignore the preferences. `TestRefilteredMatchesFreshLayout` now crosses both preferences with message, call and group reveals, in Claude order, in Codex order and over a Codex-decoded transcript with calls around an edit.
+- **From Task 6, landing row.** A result that revealed a source group lands on the first displayed row of that group, which can be a launch shown above its entry. Without a reveal it lands on the row that stands for the line, as before. When the result opens a collapsed message, the frame behind the detail keeps that marker in the window.
+- **From Task 6, one rule for both searches.** The frame behind a search-opened detail keeps that detail's marker readable. A global result reveals its group before it opens. A local hit reveals the marker when the detail is left or the search is cleared. The reader's own scroll retires it.
+- **From Task 6, the scan.** `retireLeftReveal` compares the window with the rows from the first to the last revealed element, in constant time. A Codex edit between two revealed calls belongs to that extent.
+- **From Task 6, source order.** The Codex decoder appends a slot at the line of each record and attaches later calls to the open assistant slot without moving it, so entries keep their line order across an edit event (`codex_decoder.go`, `attachCall` and the `item_completed` case). `TestCodexCallsAroundEditKeepSourceOrder` decodes that shape. `TestCodexEntriesPutProseFirst` pins that a Codex entry has its prose before its calls, so the decoder produces no prose that a call splits.
+- **From Task 4.** Observed, not decided. Moved to [Open decisions](#open-decisions) under Task 24.
+
+**Timings on 2026-12-22.** Linux amd64, Intel i7-11800H, Go 1.27.2, CGO, temporary home, synthetic keys, GOMAXPROCS=2, 100×30, frozen fixtures with unchanged digests, 100 samples per class, on the final candidate (run `4d0e1f82-101b-4c37-8228-133cec85970e`). `TestReaderToolsLatency` cycles `t` from the middle of each transcript and then steps a search through 100 hits that each lie in another hidden call. Every sample checks rows, markers, the reading anchor and the top row. The focus and scroll checks select full mode to keep the workload of earlier tasks: 8400 rows and 200 markers (Claude), 7700 and 300 (Codex).
+
+| Class and build | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Tools cycle, Claude, FTS5 | 2.038 | 3.072 | 3.305 | 1106813 |
+| Tools cycle, Codex, FTS5 | 1.996 | 3.214 | 5.124 | 1127491 |
+| Tools cycle, Claude, Glamour | 1.912 | 3.131 | 4.693 | 978703 |
+| Tools cycle, Codex, Glamour | 1.910 | 3.148 | 3.487 | 951400 |
+| Hidden call step, Claude, FTS5 | 6.470 | 7.776 | 10.877 | 2417580 |
+| Hidden call step, Codex, FTS5 | 6.244 | 7.250 | 7.986 | 2385536 |
+| Hidden call step, Claude, Glamour | 6.498 | 7.632 | 12.027 | 2417562 |
+| Hidden call step, Codex, Glamour | 5.968 | 7.071 | 9.605 | 2385520 |
+| System filter, FTS5 | 1.486 | 2.671 | 3.235 | 1097750 |
+| System filter, Glamour | 1.456 | 2.492 | 3.742 | 968755 |
+| Claude focus, FTS5 | 0.144 | 1.022 | 1.322 | 209148 |
+| Codex focus, FTS5 | 0.140 | 0.775 | 1.257 | 209668 |
+| Claude scroll, FTS5 | 0.140 | 0.641 | 1.596 | 209932 |
+| Codex scroll, FTS5 | 0.134 | 0.667 | 1.232 | 210204 |
+| Jump to a hidden line, FTS5 | 1.153 | 2.138 | 2.471 | 871023 |
+| Jump opening a detail, FTS5 | 1.136 | 2.093 | 2.252 | 896210 |
+| Open from the list, FTS5 | 22.837 | 28.142 | 34.460 | 10810508 |
+| Open from the list, Glamour | 110.576 | 128.249 | 142.644 | 51146249 |
+
+A first cycle took 2.4–3.1 ms and a first hidden-call search 15.9–17.2 ms, opening, typing and committing it.
+
+Every 100 ms check passed in both builds. The largest of the limited classes was the first fuzzy edit, an existing check: 43.387 ms (FTS5) and 52.175 ms (Glamour). Opening has no limit until Task 11. The host ran slower than in the earlier tasks: focus, whose code did not change, took 0.13 ms against 0.09 ms. No run of the base under the same conditions was made, so the system filter (1.0 ms median in Task 5) is not compared. A jump that opens a detail now reveals the marker first and went from 0.08 ms to about 1.2 ms.
+
+**Verification on 2026-12-22.** Same host and settings, captured execution, on the final candidate (tracked patch `9468ae5f`, new file `fe8efb4a`, run `4d0e1f82-101b-4c37-8228-133cec85970e`): `go test -count=1 -tags fts5 ./internal/vault ./internal/vault/tui` and `go test -count=1 -tags fts5,glamour ./internal/vault/tui` passed. `go vet` was clean for both tag sets. Formatting and `git diff --check` were clean. Both packages passed `go test -race -count=1 -tags fts5,glamour -run 'Test(Prose|Transcript|Golden|ParseTranscript|Display|Codex(FileChange|Consumers|Decoder|Calls)|Reader|Viewer|AppFind|AppCopy|App_Copy|AppVisibility|AppSystem|AppGlobal|AppTools|SystemRows|ToolRows|ToolsKeep|PartAt|Refiltered|SourceGroup|AppFrames)'`. Forty-eight faults injected one at a time into the changed production code each made a test fail. An earlier pass of forty left seven survivors: tests now cover six, and the seventh, which no input could distinguish, led to simpler code. The full repository suite, macOS and a real terminal were not run. No archive, index, export or MCP path changed.
+
+**Reviews on 2026-12-22.** Each of the three reviews ran an isolated Claude role and a fresh Codex conversation through clink on the same checked copies of the first candidate (tracked patch and new file together `7a0ed332`, new file `6ea75f42`). Claude authored the task, so Codex is independent of the author. Its provider is assumed from the shipped client name. PAL had no API provider, agy was unavailable and Gemini is retired. Codex returned its file reads for criteria and targets in every conversation. Reviewers read source and attributed every test result to the implementing run. The six reviewers were dispatched together instead of one review after another. Both security reviewers asked for `actions.go` and `escape_test.go`, received them and confirmed their conclusions.
+
+| Review | Claude role | Codex | Findings |
+| --- | --- | --- | --- |
+| Code quality | COMMENT, four P3 | REQUEST_CHANGES, three P2 and one P3 | 1–3, 6–8 below |
+| Behavior | COMMENT, two P3 | REQUEST_CHANGES, four P2 | 1, 4–7 below |
+| Security and privacy | APPROVE | REQUEST_CHANGES, one P2 | 4 below |
+
+1. **Hidden call as a reading position (Codex quality and behavior, P2).** A committed search re-prepared after `t` put a reader who was on a now hidden call back on the first row of its message, above a Codex edit. A run of prose also claimed the bytes of the hidden calls inside it. Fixed: a position resolves to the element that owns its part, and a hidden line falls back to its own element's row.
+2. **Launch before its entry (Codex quality, P2).** A revealed group landed on its first canonical message and left a launch displayed above it out of the window. Fixed: the first displayed row of the group.
+3. **Scan over hidden runs (Codex quality, P2).** `elementAt` and the retire check walked every hidden element sharing a row. Fixed: an index of painted elements and the constant-time extent above.
+4. **Rows awaiting a new preference (Codex behavior and security, P2).** During a committed search the worker prepares the rows of a new preference, and the old rows stay on screen until it delivers them, as the note carried to Task 11 says. Two consequences were fixed: clearing a search over such rows revealed whatever was at the top although no occurrence was selected, and those rows could still be copied or their markers opened. Only a selected occurrence, or rows of the current preferences, now keep text revealed. Copy and marker activation refuse rows that await new preferences. Still open: the old rows are painted until the worker delivers. Moved to [Task 11](#task-11-reflow-without-blocking-navigation).
+5. **Reveal across a Codex edit (Codex behavior, P2).** With a one-row window the edit between two revealed calls retired the reveal before the second call. Fixed by the extent.
+6. **Rejoined prose after a reveal (both Claude roles, P3).** Scrolling past a call revealed alone retired it, the prose joined again and the reader went back up by the height of the first part. Fixed: the reveal stays with its message.
+7. **Opened marker below the window (both Claude roles, P3).** A tall group left the marker of the opened detail below the window on return. Fixed.
+8. **Tests and style (Claude quality and Codex quality, P3).** Codex order joined the reuse matrix and the reading-position test. `elementKey` uses field names and the lead and close marking is a function of its own. The tool row escape test also checks that the sequence stays readable.
+
+All corrections were verified by the runs and the fault injection above. No review was repeated: the corrections stay within the logic the reviewers traced and each has a test that failed without it. Nothing qualified for indexing as a systemic finding.
+
+**Declined or deferred, 2026-12-22.**
+
+- **Exact row inside joined prose.** When `t` joins or splits the prose of one message, the reader's row is restored to the element and clamped, not to the same line. A call that disappears inside joined prose maps to the end of that prose. Counts-only scans in Task 3 found no assistant message with more than one text part. Not changed.
+- **Find rows escape with their own code (Codex security, inherited, P2).** Moved to [Open decisions](#open-decisions) under Task 24.
+- **`newTranscriptLayout` length (Claude quality, P3).** The per-message emission stays one function with three closures. Tasks 8 and 9 extend it. Owner: whoever implements Task 8. Next action: split run formation from visibility when grouping adds a third case.
+
+**Decided by the implementing agent, open to the maintainer.** The plan does not settle these. Each follows the nearest existing rule.
+
+- The `t` hint shows only where the key changes rows, as the `s` hint does. The design mock-up shows it always.
+- A marker that `t` hides loses the focus. Showing it again does not restore the focus.
+- A call revealed by a search shows the input marker linked from it.
+
+**Known limits and follow-up, 2026-12-22.** Follow-up for later tasks is recorded in those tasks: [Task 8](#task-8-expand-a-group), [Task 9](#task-9-filter-edits-independently), [Task 10](#task-10-style-and-filter-progress-and-times), [Task 11](#task-11-reflow-without-blocking-navigation), [Task 12](#task-12-reuse-layouts-when-switching-modes), [Task 18](#task-18-verify-the-keyboard-reader) and [Open decisions](#open-decisions) under Task 24.
 
 ## Task 8. Expand a group
 
@@ -459,6 +546,7 @@ The corrections are test-only and were verified directly by the runs above. No r
 
 - **From Task 3, 2026-12-22.** Decide whether a summary-less call counts as an invocation. It has no row in any mode today. A group or copy target must never start on one, because `CallText` then returns an empty string. Owner: whoever implements Task 8. Verified by its grouping tests.
 - **From Task 6, 2026-12-22.** The saved frame focuses the marker by its position, which is none when the standing message sits inside a collapsed group. Focus must land on the group header. Owner: whoever implements Task 8. Verified by its grouping tests.
+- **From Task 7, 2026-12-22.** `toolMode.next` cycles hidden and full: insert grouped between them and give it a label. `readerPrefs.showsCalls`, `readerPrefs.shows`, `hidesAny` and the `joins` closure of `newTranscriptLayout` treat every mode but hidden as showing each call. A collapsed group hides its members again, so each needs the grouped case. A reveal names a message or one call (`reveal.part`): decide how a hit inside a collapsed group shows it. A marker that `t` hides loses the focus, and the design wants explicitly opened groups remembered across `t` cycles. `newTranscriptLayout` forms runs, decides visibility and emits elements in one function: split run formation from visibility when grouping adds a third case. Owner: whoever implements Task 8. Verified by its grouping tests and by adding grouped mode to `TestRefilteredMatchesFreshLayout`.
 
 ## Task 9. Filter edits independently
 
@@ -474,6 +562,7 @@ The corrections are test-only and were verified directly by the runs above. No r
 ### Carried from earlier tasks
 
 - **From Task 4, 2026-12-22.** An opened detail has `Edit` set and `Collapsed` cleared. The `d` filter must keep an explicitly opened detail visible and edit jumps must skip tool-only detail frames. Owner: whoever implements those tasks. Verified by their own detail-frame tests.
+- **From Task 7, 2026-12-22.** An opened detail already shows its message under every preference (`visibility.detail`), so the first half of the note above holds once `d` exists. `readerPrefs.shows` returns true for every edit: add the edit preference there. The hint and the empty state name only the toggles that change rows (`hasTools`, `hasSystem`): add edits. Owner: whoever implements Task 9. Verified by its detail and empty-state tests.
 
 ## Task 10. Style and filter progress and times
 
@@ -487,6 +576,10 @@ The corrections are test-only and were verified directly by the runs above. No r
 - [ ] 10.2 Dim commentary and support `T` using the shared preferences. Omit unknown times and preserve ordinary prose for absent or unknown phases.
 - [ ] 10.3 Test Claude snapshots, queued prompts, Codex phase variants, mixed messages and unchanged scanner/export goldens.
 - [ ] 10.4 Wire `p` in `viewer.go` independently of tool activity. Check that hiding commentary never hides a visible call.
+
+### Carried from earlier tasks
+
+- **From Task 7, 2026-12-22.** A run of prose is always shown: `newTranscriptLayout` creates it without consulting a preference, and `revealFor` reveals calls only. Hiding commentary must mark the prose runs of a commentary entry hidden while its calls keep their own decision, give a hit in hidden prose a reveal, and keep `copyText` from copying prose the reader hid. The Claude security reviewer of Task 7 named this as the place where filtered prose would otherwise paint. Owner: whoever implements Task 10. Verified by its mixed-entry tests and by adding the preference to `TestRefilteredMatchesFreshLayout`.
 
 ## Task 11. Reflow without blocking navigation
 
@@ -502,6 +595,7 @@ The corrections are test-only and were verified directly by the runs above. No r
 ### Carried from earlier tasks
 
 - **From Task 5, 2026-12-22.** During a committed search the filtered rows come from the worker, so the previous rows stay painted and copyable until the result applies. `refilter` renders newly shown messages on Update, which is cheap for system text only. Owner: whoever implements Task 11. Verified by its held-worker tests.
+- **From Task 7, 2026-12-22.** The note above now covers tool activity, which is hidden far more often. Task 7 closed two of its consequences: rows that await new preferences are neither copied nor opened (`rowsAwaitPrefs`), and clearing a search over them reveals only a selected occurrence. Still open, and found by the Codex behavior and security reviews of Task 7: those rows stay painted until the worker delivers, one round trip of 6–14 ms on the 10,000-line workload. Next action: remove newly hidden rows from the frame on the key that hides them, as the Task 11 table requires, and hold a worker in a test to check the intermediate frame. `refilter` also renders on Update the prose a mode change joins or splits. That is Markdown in the tagged build and has no observed input: no assistant message with several text parts was found (Task 3). The `t` cycle took 3.3–5.1 ms at most. Owner: whoever implements Task 11.
 - **From Task 6, 2026-12-22.** Opening lays the session out on Update: about 20 ms in the FTS5 build and 90–114 ms in the Glamour build on the 10,000-line fixture, from the list and from a result alike. An asynchronous opening must resolve the requested jump, its reveal and its detail against the first prepared layout. Owner: whoever implements Task 11. Verified by rerunning `TestReaderJumpLatency` and by its held-worker tests.
 - **From Task 6, 2026-12-22. Inherited.** `jumpTo` returns through any parent frames before it jumps. Only tests reach that loop: the root calls it on a freshly loaded session. Owner: whoever implements Task 11. Next action: when the opening resolves its jump against the first prepared layout, delete the loop with the two tests that exercise it (`TestViewer_JumpToMainLineWhileInSubagentReturns` and the "global jump from nested detail" case of `TestViewerTargetsNested`), or keep it if an already loaded viewer can then receive a jump. Verified by the remaining jump tests.
 
@@ -516,6 +610,10 @@ The corrections are test-only and were verified directly by the runs above. No r
 - [ ] 12.1 Implement width, content, role, mode and style dependent layouts in `render.go` with immutable rows. Drop obsolete layouts and strip only generated right padding.
 - [ ] 12.2 Wire `m` through `app.go` and `viewer.go`. Use the pending-layout path for mode changes and newly revealed Markdown.
 - [ ] 12.3 Count actual layout calls across repeated toggles and composition changes. Verify anchor restoration, cache release after nested returns and absence of stale content for a replaced source.
+
+### Carried from earlier tasks
+
+- **From Task 7, 2026-12-22.** `refiltered` reuses rows by `elementKey` (message and part range), which also decides whether a run is literal or Markdown. The key has no width, mode or style: a layout is reused only for the same messages, platform, styles and width. Add the rendering mode to the key, or drop the rows, when `m` lands. `TestToolsKeepProseIdentity` pins that prose no shown call splits keeps one key in both tool modes. When a mode change joins or splits the prose of one message, the reader's row is restored to the element and clamped, not to the same line. Owner: whoever implements Task 12. Verified by its layout-call counts.
 
 ## Task 13. Pan intact code and tables
 
@@ -604,6 +702,7 @@ The corrections are test-only and were verified directly by the runs above. No r
 
 - **From Task 5, 2026-12-22.** `docs/reference/vault.md` does not yet describe `s`, the hidden default or the reveal. Describe `s` as a reading filter: hidden text stays in search, the raw view and exports.
 - **From Task 6, 2026-12-22.** Document that a global result on a collapsed result opens its detail and that back returns to its marker. Describe the behavior as implemented. The multi-result case stays an [open decision](#open-decisions) until Task 24.
+- **From Task 7, 2026-12-22.** `docs/reference/vault.md` still describes call summaries, results and the `exec · input` and `apply_patch · output` markers as always shown. Document `t`, the hidden default and what counts as tool activity. Hidden text stays in search, the raw view and exports. Describe the reveals: a hit shows one hidden call or result in place until the reader leaves its message, a global result shows everything recorded on its line, and the frame behind a search-opened detail keeps that marker. An opened detail ignores the preferences, and `t` pressed inside one changes the preference without a hint there.
 
 ## Task 19. Route wheel events
 
@@ -689,6 +788,8 @@ Record commands, all results, matched baseline comparisons and Linux and macOS t
 ### Open decisions
 
 - [ ] **From Task 6, 2026-12-22. Several tool results on one line.** Owner: the maintainer. One Claude user record can carry several `tool_result` blocks, and the index has one row per block on the same line. A result that matched an earlier block opens the last block's detail when that block is collapsed, which does not contain the match. Both Claude reviewers noted it. It follows the plan as written ("open the chosen collapsed message") and `TestViewerJumpSameLineAnchors` pins it. Before this task the result landed on the last block's marker with the earlier blocks above the window. Hypothetical: no archive was checked for such a record. Smallest alternative: open the detail only when the collapsed message is alone on its line, and otherwise scroll as before. Next action: decide during final verification, with the review findings (24.7). Verified by the two-result cases in that test.
+- [ ] **From Task 4 and Task 7, 2026-12-22. A Claude `Write` that creates a file is hidden by default.** Owner: the maintainer. Observed on 2026-12-22 in the implementing session's own Claude Code transcript, field names and lengths only: a `Write` that creates a file records `toolUseResult` with `type: "create"`, the `content`, a null `originalFile` and an empty `structuredPatch`. A `Write` that overwrites one records `type: "update"` with hunks. `diffBodyFromToolResult` returns no diff for the empty patch, so the creation is tool activity under the [design rule](design.md#transcript-and-identity) and Task 7 hides it at opening, while a Codex addition stays visible as an edit. The acceptance criterion says edit outcomes remain visible. Smallest alternatives: accept the gap, since `t` and search still reach the creation, or amend the design and derive an all-added diff from `content` when `type` is `create` in `claude_decoder.go`. The second changes which evidence counts as an edit and what `Entry.Diff` holds for Claude. Next action: the maintainer decides. Verified when a create-only `Write` has an explicit expected classification in `transcript_edit_test.go` and a default-preference case in the TUI tests.
+- [ ] **From Task 7, 2026-12-22. Find rows escape with their own code.** Owner: unassigned. Inherited, raised by the Codex security review of Task 7 at P2 and already noted under Task 5. Plain find rows and the fuzzy picker make text safe with `findGlyph`, not with `terminal.EscapeText` or `terminal.EscapeField`. `findGlyph` shows C0 and C1 controls and invalid bytes as text. The reviewer reports that it lets Unicode format and directional controls through, which `terminal.EscapeField` rejects, so a line could be displayed misleadingly on a terminal that honors them. No escape sequence reaches the terminal. Not reproduced by the implementing agent. Next action: reproduce with a directional override in a transcript body, then decide whether the three surfaces share one policy while keeping original byte offsets for search. Verified by a case in `escape_test.go` for the find view and the picker rows.
 
 ## Dependency Graph
 

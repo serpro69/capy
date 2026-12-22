@@ -103,7 +103,8 @@ func buildFindProjection(ctx context.Context, c *findCorpus, messages []vault.Tr
 // A negative detail ordinal renders the owner under shown. Its hidden lines
 // stay in the corpus and get no row. Otherwise both original fields of that
 // tool are mapped, without rebuilding or renumbering the owner's corpus. A
-// detail is one message at ordinal zero, so shown must carry no owner reveal.
+// detail is one message at ordinal zero, shown whatever the preferences hide,
+// so shown must carry no owner reveal.
 func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []vault.TranscriptMessage, platform vault.Platform, st Styles, width, detail int, shown visibility) (*findProjection, error) {
 	p := &findProjection{width: width, lineRows: make([]int, len(c.lines)), detail: detail >= 0}
 	if p.detail {
@@ -111,6 +112,7 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 		msg := messages[detail]
 		msg.Collapsed = false
 		messages = []vault.TranscriptMessage{msg}
+		shown.detail = true
 	}
 	p.transcript = newTranscriptLayout(platform, messages, shown)
 	for i := range p.lineRows {
@@ -145,18 +147,25 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 		}
 		// Parts start at canonical line boundaries. Only the corpus is
 		// ordinal-sorted, so seek there even when a later call follows an edit.
-		start, end := element.span(msg)
-		pos := findPosition{message: mi + p.messageOffset}
-		if element.limit != 0 {
-			pos.field, pos.offset = findBody, start
-		}
-		li := sort.Search(len(c.lines), func(i int) bool { return !c.lines[i].position.before(pos) })
-		for li < len(c.lines) && c.lines[li].position.message == pos.message {
-			line := c.lines[li]
-			if element.limit != 0 && line.position.offset > end {
-				break
+		// The calls inside a run of prose paint nothing: map the prose alone.
+		for part := element.first; part == element.first || part < element.limit; part++ {
+			pos := findPosition{message: mi + p.messageOffset}
+			end := len(msg.Body)
+			if element.limit != 0 {
+				if msg.Parts[part].Call && part != element.first {
+					continue
+				}
+				pos.field, pos.offset, end = findBody, msg.Parts[part].Start, msg.Parts[part].End
 			}
-			if !line.hidden || p.detail {
+			li := sort.Search(len(c.lines), func(i int) bool { return !c.lines[i].position.before(pos) })
+			for ; li < len(c.lines) && c.lines[li].position.message == pos.message; li++ {
+				line := c.lines[li]
+				if element.limit != 0 && line.position.offset > end {
+					break
+				}
+				if line.hidden && !p.detail {
+					continue
+				}
 				p.lineRows[li] = len(p.rows)
 				err := wrapFindLine(ctx, line, max(1, width-2), func(start, end int, text string) {
 					p.rows = append(p.rows, findRow{li, start, end})
@@ -166,9 +175,8 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 					return nil, err
 				}
 			}
-			li++
 		}
-		if end == len(msg.Body) {
+		if element.closes {
 			structural("")
 		}
 	}
@@ -206,8 +214,12 @@ func (p *findProjection) rowForPosition(c *findCorpus, position findPosition) in
 		}
 		return p.rowForHit(findHit{li, position.offset, position.offset})
 	}
+	// A line without a row is hidden. Its place is its own element's: the
+	// last row of the nearest visible element before it, which for a hidden
+	// call is not the row its message starts on.
 	if message >= 0 && message < len(p.transcript.msgRowStart) {
-		return p.transcript.msgRowStart[message]
+		position.message = message
+		return p.transcript.rowForAnchor(position)
 	}
 	return 0
 }

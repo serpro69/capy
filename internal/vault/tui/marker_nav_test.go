@@ -51,7 +51,7 @@ func multiMarkerSession(t *testing.T) vault.Session {
 }
 
 func TestViewer_FocusAfterTabbedProse(t *testing.T) {
-	v := findTestViewer(t, []vault.TranscriptMessage{
+	v := fullFindViewer(t, []vault.TranscriptMessage{
 		{Role: vault.RoleAssistant, Body: "this\tthat"},
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "next"},
 	}, 30, 12).focusMarker(1)
@@ -68,7 +68,7 @@ func TestViewer_FocusAfterTabbedProse(t *testing.T) {
 }
 
 func TestViewer_FocusPaintsOnlyVisibleRows(t *testing.T) {
-	v := findTestViewer(t, []vault.TranscriptMessage{
+	v := fullFindViewer(t, []vault.TranscriptMessage{
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "first", Body: "a\nb"},
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "second", Body: "c"},
 		{Role: vault.RoleTool, Body: strings.Repeat("filler\n", 10)},
@@ -112,7 +112,7 @@ func TestViewer_FocusPaintsOnlyVisibleRows(t *testing.T) {
 // focused marker has scrolled out of view, ]/[ pick the next/prev marker relative
 // to the current viewport — not by replaying from a stale focusedMarker±1.
 func TestViewer_FocusMarkerResolvesFromViewport(t *testing.T) {
-	v := newViewerModel(DefaultStyles(), 80, 8).loadSession(multiMarkerSession(t), nil)
+	v := fullToolsViewer(80, 8).loadSession(multiMarkerSession(t), nil)
 	require.Len(t, v.active.markers, 3)
 	r1, r2 := v.active.rowForMarker(1), v.active.rowForMarker(2)
 	require.Less(t, v.active.rowForMarker(0), r1)
@@ -145,7 +145,7 @@ func TestViewer_FocusMarkerResolvesFromViewport(t *testing.T) {
 // returns false for -1, so navigation resolves from the viewport top.
 func TestViewer_FocusMarkerFromInitialStateUsesViewport(t *testing.T) {
 	mk := func() viewerModel {
-		return newViewerModel(DefaultStyles(), 80, 8).loadSession(multiMarkerSession(t), nil)
+		return fullToolsViewer(80, 8).loadSession(multiMarkerSession(t), nil)
 	}
 	const last = 2 // multiMarkerSession has three markers
 
@@ -169,7 +169,7 @@ func TestViewer_FocusMarkerFromInitialStateUsesViewport(t *testing.T) {
 // preserved while the focused marker stays on screen: ]/[ step marker-by-marker
 // with wraparound (the pre-A4 behavior, now the "visible" branch).
 func TestViewer_FocusMarkerSequentialWhenVisible(t *testing.T) {
-	v := newViewerModel(DefaultStyles(), 80, 8).loadSession(multiMarkerSession(t), nil)
+	v := fullToolsViewer(80, 8).loadSession(multiMarkerSession(t), nil)
 	require.Len(t, v.active.markers, 3)
 
 	v = v.focusMarker(1)
@@ -210,7 +210,7 @@ func TestViewer_FocusMarkerLastMarkerNearBottomWraps(t *testing.T) {
 		}
 	}
 	sess := vault.Session{UUID: "lastmark00000000", RawJSONL: jsonlLines(t, lines...)}
-	v := newViewerModel(DefaultStyles(), 80, 8).loadSession(sess, nil)
+	v := fullToolsViewer(80, 8).loadSession(sess, nil)
 	require.Len(t, v.active.markers, 2)
 
 	last := len(v.active.markers) - 1
@@ -254,7 +254,7 @@ func TestViewer_FocusMarkerKeepsViewportWhenVisible(t *testing.T) {
 			[]map[string]any{textBlock(fmt.Sprintf("bottom filler %d", j))}))
 	}
 	sess := vault.Session{UUID: "closemarks000000", RawJSONL: jsonlLines(t, lines...)}
-	v := newViewerModel(DefaultStyles(), 80, 12).loadSession(sess, nil)
+	v := fullToolsViewer(80, 12).loadSession(sess, nil)
 	require.Len(t, v.active.markers, 2)
 
 	r0, r1 := v.active.rowForMarker(0), v.active.rowForMarker(1)

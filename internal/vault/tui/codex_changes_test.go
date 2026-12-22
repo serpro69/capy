@@ -113,10 +113,10 @@ func TestTranscriptHeadingOverride(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			messages := []vault.TranscriptMessage{{Role: vault.RoleTool, Heading: tc.heading, Body: "**literal**\n+diff"}}
 			st := DefaultStyles()
-			rendered := renderTranscript(vault.PlatformCodex, messages, st, 80, visibility{})
+			rendered := renderTranscript(vault.PlatformCodex, messages, st, 80, visibility{prefs: fullTools})
 			assert.Equal(t, tc.want, ansi.Strip(rendered.rows[0]))
 			assert.Contains(t, ansi.Strip(rendered.content()), "**literal**", "tool bodies bypass Markdown in both builds")
-			v := findTestViewer(t, messages, 80, 24)
+			v := fullFindViewer(t, messages, 80, 24)
 			v = searchViewer(t, v, "literal")
 			assert.Equal(t, tc.want, ansi.Strip(v.active.rows[0]))
 			for _, row := range v.active.rows {
@@ -142,7 +142,7 @@ func TestViewerCodexDirectPatchOutput(t *testing.T) {
 		map[string]any{"type": "response_item", "payload": map[string]any{
 			"type": "custom_tool_call_output", "call_id": "direct", "output": string(inner)}},
 	)
-	v := newViewerModel(DefaultStyles(), 100, 24).loadSession(vault.Session{
+	v := fullToolsViewer(100, 24).loadSession(vault.Session{
 		UUID: "legacy-direct", Platform: vault.PlatformCodex, RawJSONL: raw}, nil)
 	require.Len(t, v.active.markers, 2, "one grouped edit and one compact result")
 	assert.Contains(t, v.active.content(), "1 file changed (+1 −0)")

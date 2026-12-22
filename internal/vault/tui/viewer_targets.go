@@ -105,8 +105,9 @@ func (m viewerModel) pushTarget(target viewerTarget, messages []vault.Transcript
 	m.parents = append(m.parents[:len(m.parents):len(m.parents)], saved.frame)
 	m = m.resetFind()
 	m.target = target
-	rt := renderTranscript(m.activePlatform(), messages, m.styles, m.contentWidth(), visibility{prefs: m.prefs, reveal: shown})
-	return m.setActive(rt, rt.rowForLine(line))
+	rt := renderTranscript(m.activePlatform(), messages, m.styles, m.contentWidth(),
+		visibility{prefs: m.prefs, reveal: shown, detail: target.kind == viewerTargetTool})
+	return m.setActive(rt, rt.rowForJump(line))
 }
 
 func (m viewerModel) returnToParent() viewerModel {
@@ -165,24 +166,13 @@ func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 }
 
 func (r renderedTranscript) rowForAnchor(anchor findPosition) int {
-	message := anchor.message
-	if message < 0 || message >= len(r.msgRowStart) {
-		return 0
+	if i := r.elementFor(anchor); i >= 0 {
+		return r.elements[i].row
 	}
-	m := r.messages[message]
-	if anchor.field != findBody || len(m.Parts) <= 1 {
-		return r.msgRowStart[message]
+	if anchor.message >= 0 && anchor.message < len(r.msgRowStart) {
+		return r.msgRowStart[anchor.message]
 	}
-	for _, e := range r.elements {
-		if e.message != message {
-			continue
-		}
-		start, end := e.span(m)
-		if start <= anchor.offset && anchor.offset <= end {
-			return e.row
-		}
-	}
-	return r.msgRowStart[message]
+	return 0
 }
 
 // sourceGroup is the run of canonical messages recorded on one source line,
@@ -212,6 +202,22 @@ func sourceGroupAt(messages []vault.TranscriptMessage, line int) (sourceGroup, b
 	return g, true
 }
 
+// rowForJump is the row a source line opens on: the row that stands for the
+// line (rowForLine), or the first row of the group a result revealed there, so
+// that nothing it revealed lies above the window. A launch is displayed where
+// its call was, which can be before the message it follows in the group.
+func (r renderedTranscript) rowForJump(line int) int {
+	shown := r.shown.reveal
+	if !shown.active {
+		return r.rowForLine(line)
+	}
+	row := r.msgRowStart[shown.message]
+	for i := shown.message + 1; i <= shown.last() && i < len(r.msgRowStart); i++ {
+		row = min(row, r.msgRowStart[i])
+	}
+	return row
+}
+
 // jumpTo preserves global FTS's transcript/SourceLine contract. Global entry
 // returns through the main frame, independently of any local nested detail.
 // The result's own source group is shown even when the preferences hide it,
@@ -230,7 +236,7 @@ func (m viewerModel) jumpTo(subagentID string, line int) viewerModel {
 		g, _ := sourceGroupAt(m.active.messages, line)
 		m.reveal = m.prefs.jumpReveal(m.active.messages, g)
 		m = m.refilter()
-		m.vp.SetYOffset(m.active.rowForLine(line))
+		m.vp.SetYOffset(m.active.rowForJump(line))
 	}
 	return m.openSourceDetail(line)
 }
@@ -248,6 +254,11 @@ func (m viewerModel) openSourceDetail(line int) viewerModel {
 		return m
 	}
 	m.focusedMarker = slices.Index(m.active.markers, g.chosen)
+	// The frame is saved where the result landed, which for a revealed group
+	// is its first row. Keep the marker the reader returns to in the window.
+	if row := m.active.rowForMarker(m.focusedMarker); row >= m.vp.YOffset+m.vp.Height {
+		m.vp.SetYOffset(row - m.vp.Height + 1)
+	}
 	return m.openInlineContent(g.chosen)
 }
 
@@ -314,7 +325,9 @@ func (m viewerModel) showFindTarget(target viewerTarget) viewerModel {
 		m.focusedMarker = -1
 	case !target.searchSelected && m.target.searchSelected:
 		n := len(m.parents)
-		m.focusedMarker = m.parents[n-1].focusedMarker
+		// The owner's focus is a position in the owner's rows. Take them
+		// along, so the rows about to replace them keep it on its marker.
+		m.active, m.focusedMarker = m.parents[n-1].active, m.parents[n-1].focusedMarker
 		m.parents = append([]viewerTargetFrame(nil), m.parents[:n-1]...)
 	}
 	m.target = target
@@ -330,7 +343,8 @@ func (m viewerModel) clearFindOwner() viewerModel {
 	n := len(m.parents)
 	owner := m
 	owner.viewerTargetFrame = m.parents[n-1].clone()
-	owner = owner.clearFindAt(m.target.origin)
+	// The detail on screen is this message, so the reader saw it.
+	owner = owner.clearFindTo(m.target.origin, true)
 	saved := owner.targetSnapshot()
 	if saved.normalRestore {
 		saved.frame.find.latest = &findRequest{normal: true, restoreAnchor: true, anchor: saved.frame.anchor}

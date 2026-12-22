@@ -39,7 +39,10 @@ type renderedTranscript struct {
 	width       int                       // content width the rows were wrapped to (normal layout only)
 	shown       visibility                // the filter these rows were laid out under
 	hasSystem   bool                      // the s preference changes this transcript
+	hasTools    bool                      // the t preference changes this transcript
 	elements    []displayElement          // complete physical display order, independent of canonical message order
+	painted     []int                     // indices in elements of those that paint rows, in row order
+	revealed    paintedSpan               // from the first to the last painted element the reveal covers
 	rows        []string                  // display rows, one line each (see INVARIANT)
 	msgRowStart []int                     // first row of each canonical message, not necessarily sorted; a hidden message has the row of its element (see displayElement)
 	markers     []int                     // message indices of openable markers in display order
@@ -55,19 +58,29 @@ func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st S
 }
 
 // refiltered lays the same transcript out under another visibility, for the
-// platform and width r records. Rows are immutable, so a message both filters
-// show keeps the rows it has and only a newly shown one is rendered. st must
-// be the styles r was rendered with: a viewer never changes them.
+// platform and width r records. Rows are immutable, so text both filters show
+// keeps the rows it has and only newly shown text is rendered. st must be the
+// styles r was rendered with: a viewer never changes them.
 func (r renderedTranscript) refiltered(st Styles, shown visibility) renderedTranscript {
 	return layoutTranscript(&r, r.platform, r.messages, st, r.width, shown)
 }
 
 // layoutTranscript renders every visible element in display order. prev, when
-// set, is a layout of the same messages, platform, styles and width, whose
-// elements therefore have the same indices.
+// set, is a layout of the same messages, platform, styles and width. A filter
+// can join or split the prose of a message, so its elements are matched by
+// their text (elementKey), not by their index.
 func layoutTranscript(prev *renderedTranscript, p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility) renderedTranscript {
 	out := newTranscriptLayout(p, messages, shown)
 	out.width = width
+	var rendered map[elementKey][]string
+	if prev != nil {
+		rendered = make(map[elementKey][]string, len(prev.elements))
+		for i, e := range prev.elements {
+			if !e.hidden && !isMarker(messages[e.message]) {
+				rendered[e.key()] = prev.body(i)
+			}
+		}
+	}
 	for ei, element := range out.elements {
 		if element.hidden {
 			out.skip(ei)
@@ -94,18 +107,15 @@ func layoutTranscript(prev *renderedTranscript, p vault.Platform, messages []vau
 			out.focusedRows = append(out.focusedRows, st.MarkerFocused.Render("▶ "+label))
 			continue
 		}
-		if prev != nil && !prev.elements[ei].hidden {
-			out.rows = append(out.rows, prev.rows[prev.elements[ei].row:prev.end(ei)]...)
-			continue
-		}
+		// A message is headed by its first shown element and closed by its
+		// last one, whichever of its elements the filter leaves.
 		if first {
 			out.rows = append(out.rows, st.transcriptMessageHeader(m, p))
 		}
-		if element.limit != 0 {
+		if body, ok := rendered[element.key()]; ok {
+			out.rows = append(out.rows, body...)
+		} else if element.limit != 0 {
 			out.rows = append(out.rows, element.renderBody(m, st, width)...)
-			if m.Parts[element.limit-1].End < len(m.Body) {
-				continue
-			}
 		} else if m.Role == vault.RoleTool && m.Diff {
 			// An expanded Edit/Write diff (A3): color by unified-diff prefix instead
 			// of word-wrapping as plain text (and never route through glamour, which
@@ -114,9 +124,17 @@ func layoutTranscript(prev *renderedTranscript, p vault.Platform, messages []vau
 		} else {
 			out.rows = append(out.rows, renderBody(m.Role, m.Body, st, width)...)
 		}
-		out.rows = append(out.rows, "") // blank separator between messages
+		if element.closes {
+			out.rows = append(out.rows, "") // blank separator between messages
+		}
 	}
 	return out
+}
+
+// isMarker reports a message that paints one marker row instead of its text: a
+// subagent launch, or a collapsed tool result, input or edit.
+func isMarker(m vault.TranscriptMessage) bool {
+	return m.Role == vault.RoleSubagent || m.Role == vault.RoleTool && m.Collapsed
 }
 
 // rowForLine maps a source JSONL line index to the row to scroll to: the start

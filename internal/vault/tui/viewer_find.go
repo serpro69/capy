@@ -248,7 +248,7 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 		result.err = err
 		return result
 	}
-	want := visibility{prefs: r.prefs, reveal: r.reveal}
+	want := visibility{prefs: r.prefs, reveal: r.reveal, detail: r.toolDetail}
 	if r.normal {
 		if f.normalWidth != r.width {
 			f.normal = renderTranscript(r.platform, f.normal.messages, r.styles, r.width, want)
@@ -296,16 +296,17 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 		}
 	}
 	// The occurrence is selected before any row is looked up: it decides both
-	// the target and which hidden message the rows must include. A collapsed
-	// message opens as a detail. Any other hidden owner is revealed in place,
-	// and a selection on a visible message leaves nothing revealed.
+	// the target and what the rows must include. A collapsed message opens as
+	// a detail. Any other hidden owner is revealed in place: a hidden call of
+	// a mixed message alone, or a whole message. A selection on visible text
+	// leaves nothing revealed, and a tool detail hides nothing.
 	if f.selected >= 0 && f.selected < len(f.hits) {
 		position := f.corpus.position(f.hits[f.selected])
 		msg := f.normal.messages[position.message]
 		detail := msg.Collapsed && !r.toolDetail
 		want.reveal = reveal{}
-		if !detail {
-			want.reveal = r.prefs.revealFor(f.normal.messages, position.message)
+		if !detail && !r.toolDetail {
+			want.reveal = r.prefs.revealFor(f.normal.messages, position)
 		}
 		if !r.restoreAnchor {
 			result.target = r.owner
@@ -384,7 +385,9 @@ func (f findViewState) selectedRow() (int, bool) {
 // occurrence that was on screen needs to stay there.
 func (place findPlace) row(f findViewState, height int) int {
 	row := f.projection.rowForPosition(f.corpus, place.anchor)
-	if f.projection.transcript.showsMessage(place.anchor.message - f.projection.messageOffset) {
+	local := place.anchor
+	local.message -= f.projection.messageOffset
+	if f.projection.transcript.showsPosition(local) {
 		row += place.delta
 	}
 	if hit, ok := f.selectedRow(); ok && place.follow {
@@ -511,14 +514,16 @@ func (m viewerModel) commitFind() viewerModel {
 	if m.find.input.Value() == "" {
 		anchor := m.find.anchor
 		m.find.editing, m.find.snapshot = false, nil
-		return m.clearFindAt(anchor)
+		return m.clearFindAt(anchor, false)
 	}
 	m.find.editing, m.find.snapshot, m.find.submit = false, nil, 0
 	m.find.input.Blur()
 	return m
 }
 
-func (m viewerModel) clearFindAt(anchor findPosition) viewerModel {
+// clearFindAt clears the search at a canonical position: the selected
+// occurrence, or else where the reader is.
+func (m viewerModel) clearFindAt(anchor findPosition, selected bool) viewerModel {
 	if m.target.searchSelected {
 		m = m.clearFindOwner()
 		m.target.searchSelected = false
@@ -528,17 +533,26 @@ func (m viewerModel) clearFindAt(anchor findPosition) viewerModel {
 		m.find.view.normalWidth = 0
 		anchor.message = 0
 	}
+	// The reader saw a selected occurrence. Any other anchor counts only on
+	// rows of the current preferences: an empty view names no text, and rows
+	// still being replaced after a preference change may show what the reader
+	// has just hidden.
+	seen := selected || m.active.showsPosition(anchor) && m.appliedPrefs() == m.prefs
+	return m.clearFindTo(anchor, seen)
+}
+
+// clearFindTo returns the frame to its normal view at anchor. If the reader
+// saw that text, on the rows of this frame or in the detail a search opened
+// over it, it stays readable there even when the preferences hide it, until
+// the reader leaves it (retireLeftReveal).
+func (m viewerModel) clearFindTo(anchor findPosition, seen bool) viewerModel {
 	m = m.invalidateFind()
 	m.find.editing, m.find.snapshot, m.find.err = false, nil, ""
 	m.find.view.query, m.find.view.hits, m.find.view.selected = "", nil, -1
 	m.find.view.fuzzy = false
-	// The normal view lands on this message. If the rows on screen show it,
-	// keep it readable there even when the preferences hide it, until the
-	// reader leaves it (retireLeftReveal). An anchor taken from an empty view
-	// names no message the reader saw, so it reveals nothing.
 	m.reveal = reveal{}
-	if m.active.showsMessage(anchor.message) {
-		m.reveal = m.prefs.revealFor(m.find.view.normal.messages, anchor.message)
+	if seen {
+		m.reveal = m.revealAt(m.find.view.normal.messages, anchor)
 	}
 	if m.find.view.normalWidth != m.contentWidth() || m.find.view.normal.shown != m.wanted() {
 		return m.queueFind("", anchor, anchor, false, true)
@@ -549,12 +563,11 @@ func (m viewerModel) clearFindAt(anchor findPosition) viewerModel {
 }
 
 func (m viewerModel) clearFind() viewerModel {
-	anchor := m.findReadingAnchor()
 	f := m.find.view
 	if f.selected >= 0 && f.selected < len(f.hits) {
-		anchor = f.corpus.position(f.hits[f.selected])
+		return m.clearFindAt(f.corpus.position(f.hits[f.selected]), true)
 	}
-	return m.clearFindAt(anchor)
+	return m.clearFindAt(m.findReadingAnchor(), false)
 }
 
 func (m viewerModel) updateFindInput(msg tea.Msg) (viewerModel, tea.Cmd) {
@@ -789,7 +802,16 @@ func (m viewerModel) showsTranscript() bool {
 	if m.findShown() {
 		rows = 3
 	}
-	return m.ready && m.height >= rows
+	return m.ready && m.height >= rows && !m.rowsAwaitPrefs()
+}
+
+// rowsAwaitPrefs reports a plain find view whose rows were prepared under
+// other preferences than the reader's current ones. The worker is preparing
+// their replacement, and until it arrives they may show what the reader has
+// just hidden: nothing on them is copied or opened. The normal view never
+// waits, because refilter replaces its rows on the key that changes them.
+func (m viewerModel) rowsAwaitPrefs() bool {
+	return m.find.view.plain && m.appliedPrefs() != m.prefs
 }
 
 func (m viewerModel) findView() string {

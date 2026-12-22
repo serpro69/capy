@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -155,7 +156,17 @@ func (m viewerModel) setActive(rt renderedTranscript, yOffset int) viewerModel {
 
 // Install rows and bounds together. Plain find supplies its own transcript,
 // whose structural and wrapped rows can differ from the normal presentation.
+// The focus stays on its marker, wherever the new rows put it, and is dropped
+// when they hide it. Markers are matched by canonical message, so rt must lay
+// out the scope of the rows it replaces: a caller that changes the scope
+// resets the focus first (setActive) or brings the owner's rows along
+// (showFindTarget).
 func (m viewerModel) withLayout(rt renderedTranscript, width, yOffset int) viewerModel {
+	focused := -1
+	if m.focusedMarker >= 0 && m.focusedMarker < len(m.active.markers) {
+		focused = m.active.markers[m.focusedMarker]
+	}
+	m.focusedMarker = slices.Index(rt.markers, focused)
 	m.active, m.wrapWidth = rt, width
 	m.vp = readerViewport{Height: m.viewportHeight(), total: len(rt.rows)}
 	m.vp.SetYOffset(yOffset)
@@ -377,7 +388,7 @@ func (m viewerModel) focusedMarkerVisible() bool {
 // so it returns an openChildAction for the root Model to resolve (design § TUI)
 // and leaves the viewer untouched. No-op (viewerNone) when no marker is focused.
 func (m viewerModel) openFocusedMarker() (viewerModel, viewerAction) {
-	if m.focusedMarker < 0 || m.focusedMarker >= len(m.active.markers) {
+	if m.focusedMarker < 0 || m.focusedMarker >= len(m.active.markers) || m.rowsAwaitPrefs() {
 		return m, viewerNone
 	}
 	mi := m.active.markers[m.focusedMarker]
@@ -511,12 +522,18 @@ func (m viewerModel) helpLine() string {
 			keys = "esc/q return to " + back + " · / find · ]/[ marker · enter open · c copy"
 		}
 	}
-	// The toggle leads so that a narrow terminal keeps its state readable.
+	// The toggles lead so that a narrow terminal keeps their state readable.
+	// Each shows only where it changes the rows: an opened tool detail shows
+	// its message under every preference.
 	filter := ""
+	if m.active.hasTools && m.target.kind != viewerTargetTool {
+		filter = "t tools " + m.prefs.tools.label() + " · "
+	}
 	if m.active.hasSystem {
-		filter = "s system off · "
 		if m.prefs.system {
-			filter = "s system on · "
+			filter += "s system on · "
+		} else {
+			filter += "s system off · "
 		}
 	}
 	return fitRow(m.styles.Help.Render(filter+"ctrl+f fuzzy · v raw JSONL · "+keys), m.width)

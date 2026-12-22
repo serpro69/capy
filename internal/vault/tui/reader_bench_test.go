@@ -133,6 +133,7 @@ func TestReaderFixture(t *testing.T) {
 
 func TestReaderFocusLatency(t *testing.T) {
 	readerLatency(t, func(t *testing.T, m Model) {
+		m = showTools(m) // every marker of the frozen workload, as before tools could be hidden
 		layout := m.viewer.active
 		if len(layout.markers) < 100 {
 			t.Fatal("not enough focus targets")
@@ -159,6 +160,7 @@ func TestReaderFocusLatency(t *testing.T) {
 
 func TestReaderScrollLatency(t *testing.T) {
 	readerLatency(t, func(t *testing.T, m Model) {
+		m = showTools(m) // the rows of the frozen workload, as before tools could be hidden
 		rows := m.viewer.active.rows
 		step := m.viewer.vp.Height / 2
 		top := 0
@@ -206,6 +208,87 @@ func readerModel(t *testing.T, platform vault.Platform, raw []byte) Model {
 	layout := m.viewer.active
 	t.Logf("rows=%d markers=%d", len(layout.rows), len(layout.markers))
 	return m
+}
+
+// A reader opens with tools hidden. The cycle shows and hides every call,
+// input and result of the frozen workload from the middle of the transcript,
+// and a search then steps through hits that each lie in another hidden call.
+func TestReaderToolsLatency(t *testing.T) {
+	readerLatency(t, func(t *testing.T, m Model) {
+		hidden := m.viewer.active
+		if hidden.shown != (visibility{}) || strings.Contains(ansi.Strip(hidden.content()), "→") {
+			t.Fatal("the opening shows tool activity")
+		}
+		m.viewer.vp.SetYOffset(len(hidden.rows) / 2)
+		reading := m.viewer.findReadingAnchor()
+		top := strings.TrimSpace(ansi.Strip(hidden.rows[m.viewer.vp.YOffset]))
+		// A cycle reuses the rows both modes show and renders the tool rows
+		// again whenever it shows them, so the first reveal is no different. It
+		// is logged on its own to show that.
+		start := time.Now()
+		next, _ := m.Update(keyMsg("t"))
+		m = next.(Model)
+		screen := strings.Split(m.View(), "\n")
+		first := time.Since(start)
+		full := m.viewer.active
+		t.Logf("%-22s n=1   first=%8.3fms rows=%d→%d markers=%d→%d", "tools/cycle first", float64(first)/float64(time.Millisecond),
+			len(hidden.rows), len(full.rows), len(hidden.markers), len(full.markers))
+		// Each turn has two calls and one collapsed result, at least.
+		if len(full.markers) != len(hidden.markers)+100 || len(full.rows) < len(hidden.rows)+300 || m.viewer.findReadingAnchor() != reading ||
+			strings.TrimSpace(ansi.Strip(screen[1])) != top || first > 100*time.Millisecond {
+			t.Fatalf("first reveal took %v or shows the wrong rows or reading position", first)
+		}
+		next, _ = m.Update(keyMsg("t"))
+		m = next.(Model)
+		measureFindLatency(t, "tools/cycle", func() time.Duration {
+			next, cmd := m.Update(keyMsg("t"))
+			if cmd != nil {
+				t.Fatal("the cycle scheduled unexpected work")
+			}
+			m = next.(Model)
+			screen := strings.Split(m.View(), "\n")
+			want := hidden
+			if m.prefs.tools == toolsFull {
+				want = full
+			}
+			if len(m.viewer.active.rows) != len(want.rows) || len(m.viewer.active.markers) != len(want.markers) ||
+				m.viewer.findReadingAnchor() != reading || strings.TrimSpace(ansi.Strip(screen[1])) != top {
+				t.Fatalf("wrong rows or reading position in mode %q", m.prefs.tools.label())
+			}
+			return 0
+		})
+		if m.prefs.tools != toolsHidden {
+			t.Fatal("an even number of steps must end hidden")
+		}
+
+		// The arrow is part of the canonical body, so only the calls match.
+		start = time.Now()
+		m = findLatencyQuery(t, m, "→ "+map[vault.Platform]string{vault.PlatformClaudeCode: "Bash", vault.PlatformCodex: "exec"}[m.viewer.platform()]+" go test")
+		first = time.Since(start)
+		t.Logf("%-22s n=1   first=%8.3fms (open, edit and commit)", "find/hidden-call first", float64(first)/float64(time.Millisecond))
+		if len(m.viewer.find.view.hits) != 100 || first > 100*time.Millisecond {
+			t.Fatalf("hits = %d, want one a call; first reveal took %v", len(m.viewer.find.view.hits), first)
+		}
+		revealed := func() bool {
+			v := m.viewer
+			position := selectedFindPosition(t, v)
+			msg := v.active.messages[position.message]
+			part := partAt(msg.Parts, position.offset)
+			return part >= 0 && msg.Parts[part].Call && v.active.shown.reveal == (reveal{message: position.message, part: part + 1, active: true}) &&
+				len(v.parents) == 0 && strings.Contains(ansi.Strip(m.View()), " go test]")
+		}
+		rows := len(m.viewer.active.rows)
+		if !revealed() || strings.Count(ansi.Strip(m.viewer.active.content()), "→") != 1 {
+			t.Fatal("the first hidden call is not the only one revealed")
+		}
+		measureFindLatency(t, "find/hidden-call-step", func() time.Duration {
+			m = stepFindLatency(t, m, keyMsg("n"))
+			if !revealed() || len(m.viewer.active.rows) != rows {
+				t.Fatal("the selected hidden call is not the only one revealed")
+			}
+			return 0
+		})
+	})
 }
 
 // The frozen inputs decode no system message, and Codex has none to decode.

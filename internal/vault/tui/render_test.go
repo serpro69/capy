@@ -52,6 +52,16 @@ func (r renderedTranscript) content() string {
 	return strings.Join(r.rows, "\n")
 }
 
+// onScreen reports whether a row of the message lies in the window.
+func (r renderedTranscript) onScreen(message, top, height int) bool {
+	for i, e := range r.elements {
+		if !e.hidden && e.message == message && e.row < top+height && r.end(i) > top {
+			return true
+		}
+	}
+	return false
+}
+
 func TestRenderTranscript_ContentJoinsRows(t *testing.T) {
 	rt := renderedTranscript{rows: []string{"a", "b", "c"}}
 	assert.Equal(t, "a\nb\nc", rt.content())
