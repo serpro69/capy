@@ -215,14 +215,15 @@ func (s Styles) markerRow(m vault.TranscriptMessage, focused bool) string {
 	}
 }
 
-// toolMarkerLabel keeps the full result behind the marker. Diff summaries
-// already include their stats, other results show the omitted line count.
+// toolMarkerLabel keeps the full result behind the marker. Edit summaries
+// already carry their stats or outcome, other results show the omitted line
+// count.
 func toolMarkerLabel(m vault.TranscriptMessage) string {
 	label := singleLine(m.ToolSummary)
 	if label == "" {
 		label = "tool result"
 	}
-	if !m.Diff {
+	if !m.Edit {
 		label = fmt.Sprintf("%s  ⋯ %d line(s)", label, strings.Count(m.Body, "\n")+1)
 	}
 	return label + "  (enter to expand)"

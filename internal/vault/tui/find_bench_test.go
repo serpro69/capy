@@ -62,7 +62,7 @@ func findReferenceMessages() []vault.TranscriptMessage {
 			hidden[i] = line(group%3 == 0)
 		}
 		messages = append(messages, vault.TranscriptMessage{Role: vault.RoleTool, SourceLine: group*2 + 1,
-			Collapsed: true, Diff: group%3 == 0, ToolSummary: fmt.Sprintf("Read /fixture/%03d needle08", group), Body: strings.Join(hidden, "\n")})
+			Collapsed: true, Edit: group%3 == 0, Diff: group%3 == 0, ToolSummary: fmt.Sprintf("Read /fixture/%03d needle08", group), Body: strings.Join(hidden, "\n")})
 	}
 	return messages
 }

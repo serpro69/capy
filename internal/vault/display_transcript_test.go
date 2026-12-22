@@ -160,8 +160,8 @@ func TestTranscriptMessages_ConsumerPolicies(t *testing.T) {
 	// Inline: summary-prefixed body, not collapsed.
 	assert.Equal(t, TranscriptMessage{Role: RoleTool, Body: "Bash go test\nok", SourceLine: 2}, msgs[4])
 	assert.Equal(t, TranscriptMessage{Role: RoleTool, Body: "unmatched call output", SourceLine: 2}, msgs[5])
-	// Diff marker: stat baked into the summary, unified diff as the body.
-	assert.Equal(t, TranscriptMessage{Role: RoleTool, Body: "@@ -1 +1 @@\n-a\n+b", SourceLine: 2, Collapsed: true, ToolSummary: "Edit /proj/main.go (+1 −1)", Diff: true}, msgs[6])
+	// Edit marker: stat baked into the summary, unified diff as the body.
+	assert.Equal(t, TranscriptMessage{Role: RoleTool, Body: "@@ -1 +1 @@\n-a\n+b", SourceLine: 2, Collapsed: true, ToolSummary: "Edit /proj/main.go (+1 −1)", Edit: true, Diff: true}, msgs[6])
 	assert.Equal(t, "PR #7 o/r https://x/pull/7", msgs[7].Body)
 	// Threshold collapse keeps the full body for the open target.
 	assert.True(t, msgs[8].Collapsed)

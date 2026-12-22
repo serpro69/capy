@@ -52,6 +52,7 @@ func TestCodexFileChangeLegacy_Status(t *testing.T) {
 				assert.Equal(t, "legacy-id", e.FileChange.ID)
 				m := transcriptMessages(tr, nil)[0]
 				assert.Equal(t, "File changes · "+string(want), m.Heading)
+				assert.True(t, m.Edit)
 				assert.Contains(t, m.Body, "stdout:\n output\r\n")
 				assert.Contains(t, m.Body, "stderr:\n diagnostic\n")
 				if want == FileChangeCompleted {

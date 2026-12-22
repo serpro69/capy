@@ -161,14 +161,55 @@ No open findings. PAL had no API provider. Under default provider mappings, Code
 
 ## Task 4. Recognize all edit outcomes
 
-- **Status:** pending
+- **Status:** done
 - **Depends on:** —
 - **Size:** S
 - **Can run in parallel with:** Task 1, Task 2
 - **Docs:** [Recognize all edit outcomes](implementation.md#4-recognize-all-edit-outcomes)
 
-- [ ] 4.1 Set the edit classification in both `internal/vault/transcript.go` and `internal/vault/transcript_changes.go` and use it for marker presentation.
-- [ ] 4.2 Verify Claude diffs, eventless Codex success, ordinary failures and all recorded outcomes, including missing hunks.
+- [x] 4.1 Set the edit classification in both `internal/vault/transcript.go` and `internal/vault/transcript_changes.go` and use it for marker presentation.
+- [x] 4.2 Verify Claude diffs, eventless Codex success, ordinary failures and all recorded outcomes, including missing hunks.
+
+### Execution context
+
+2026-12-22 · Started at `87e5b8fde794767dc6ab9ef1912d49450d7d9850` with Tasks 1–3 complete and no staged, unstaged or untracked changes. `TranscriptMessage.Diff` was the only edit signal. It was set for a result with `Entry.Diff` and for a recorded group with at least one rendered hunk. Failed, declined, unconfirmed and hunkless completed groups therefore presented as ordinary collapsed results with a line count. Task 4 adds a separate classification and keeps `Diff` for hunk coloring. Filtering and jumps stay with Tasks 9 and 15.
+
+**Observed on 2026-12-22.** With the new `Edit` field declared but unset, the new vault tests failed and `TestViewerEditOutcomeMarkers` showed `▸ Patch failed  ⋯ 4 line(s)  (enter to expand)`. The candidate sets `Edit` for every result with `Entry.Diff` and for every recorded group. An edit marker now shows only its counts or outcome, matching the [documented marker text](../../../reference/vault.md#codex-edit-and-input-markers). An associated `apply_patch · output` and an ordinary failure keep their tool presentation. `Edit` stays out of JSON, so the Claude goldens are unchanged. Producers set it only on collapsed messages. An opened detail keeps it, as it keeps `Diff`.
+
+**Verification on 2026-12-22.** Linux amd64, Intel i7-11800H, Go 1.27.2, CGO, temporary home, synthetic keys, GOMAXPROCS=2, captured execution. On the final patch `b3366e84`, `go test -count=1` and `go vet` passed for `./internal/vault ./internal/vault/tui` with `-tags fts5` and for the TUI with `-tags fts5,glamour`. Both packages passed `go test -race -count=1 -tags fts5,glamour -run 'Test(Transcript|Golden|ParseTranscript|Codex(FileChange|Consumers|Decoder)|Reader|Viewer|AppFind|App_Copy)'`. The first full vault run failed one whole-struct expectation in `TestTranscriptMessages_ConsumerPolicies`, which now includes the new field. No archive, index, export or MCP path changed. The full repository suite, macOS and a real terminal were not run.
+
+**Timings on 2026-12-22.** Task 4 adds no interaction, so these repeat the existing checks. Ran `CAPY_FIND_BENCH=1 go test -tags fts5 -count=1 -run '^Test(Reader(Fixture|FocusLatency|ScrollLatency)|Find(ReferenceFixture|Latency|Lifecycle))$' -v ./internal/vault/tui` on `b3366e84` with the same host, settings and 100×30 terminal as Task 3. Fixture digests and counts were unchanged and every 100 ms check passed. The largest sample in the run was 30.777 ms (fuzzy edit). Each row represents 100 samples.
+
+| Input and action | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Claude focus | 0.091 | 0.321 | 0.517 | 209064 |
+| Codex focus | 0.091 | 0.254 | 0.609 | 209586 |
+| Claude scroll | 0.088 | 0.276 | 0.698 | 209852 |
+| Codex scroll | 0.091 | 0.270 | 0.469 | 210127 |
+| Find cold projection | 10.624 | 11.194 | 11.829 | 5418530 |
+| Find selected resize | 10.250 | 10.722 | 13.277 | 4603834 |
+
+**Reviews and corrections on 2026-12-22.** Two isolated Claude roles reviewed the first patch `babff1ab` against the task start, reading checked source without the task log. Code quality returned COMMENT with three P3 items and behavior approved with the first of them. Both reported directory-wide searches that showed single lines from unlisted test files. They opened none of those files.
+
+- The ordinary collapsed control sat on the collapse threshold. `toolResultText` trims the trailing newline, so its 20 lines rendered inline. It now has 21 lines and each case asserts its number of collapsed details.
+- `findReferenceMessages` built collapsed diff markers without the new field, so a third of the find benchmark markers gained a line count that no producer emits. The fixture sets both fields again. Its digest covers bodies and summaries only and was unchanged throughout.
+- A four-operand test condition now uses named values. The field comment now states that an opened detail keeps the classification.
+
+The suites, vet, race selection and timings above were repeated on the corrected patch. Both reviewers then received the requested source, the corrections and the attributed results.
+
+| Isolated review | Final patch `b3366e84` | Coverage |
+| --- | --- | --- |
+| Code quality | APPROVE | Both producers, the `Diff` and `Edit` invariant, JSON goldens, marker escaping, corrected tests and bench fixture |
+| Behavior | APPROVE | Claude and Codex result diffs, every recorded state, associated and unrelated outputs, unchanged marker, find and detail consumers, no consumers outside the vault packages |
+| Security and privacy | Skipped | No access, trust, data handling, dependency or logging change. Marker labels still pass through `singleLine`. Task 24 reviews the complete feature. |
+
+No open findings and nothing to index. The reviewers inspected source and attributed test results to the implementation run. The quality reviewer did not read `codex_decoder.go`. Its conclusion that a recognized event supersedes the input fallback rests on the `Entry.Diff` contract and `TestCodexFileChangeDirectResult_Outcomes`. No external review ran. PAL had no API provider. Claude was excluded as the authoring provider, agy was unavailable and Gemini was retired. Codex was eligible through clink under the default provider mapping, but sending the patch to an external CLI still lacked explicit authorization.
+
+**Follow-up recorded on 2026-12-22.**
+
+- **Unresolved, inferred.** A Claude `Write` that creates a file is expected to carry an empty `structuredPatch`. `diffBodyFromToolResult` then returns no diff, so under the [design rule](design.md#transcript-and-identity) the result is tool activity, not an edit. Once Task 7 hides tools by default, such a creation would leave the default view while a Codex addition stays visible. No fixture or synthetic archive in the repository records the real shape, and private archives were not consulted. Owner: the maintainer decides. Reason: changing which evidence counts as an edit changes an accepted requirement. Next action: before Task 7, confirm the recorded shape with a synthetic Claude session and either accept the gap or amend the design and the decoder rule in `claude_decoder.go`. Verified when a create-only `Write` has an explicit expected classification in `transcript_edit_test.go`.
+- **For Tasks 9 and 15.** An opened detail has `Edit` set and `Collapsed` cleared. The `d` filter must keep an explicitly opened detail visible and edit jumps must skip tool-only detail frames. Owner: whoever implements those tasks. Verified by their own detail-frame tests.
+- **For Task 15.** `TestReaderFixture` counts `Diff`. Every edit in the frozen fixture carries hunks, so the count equals the edit count today. Count `Edit` alongside it if a hunkless outcome joins the fixture.
 
 ## Task 5. Hide system text and reveal local hits
 

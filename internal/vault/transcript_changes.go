@@ -7,14 +7,15 @@ import (
 )
 
 // viewerFileChangeMessage builds one existing tool detail per recorded event.
-// Only completed operations expose candidate hunks or line counts.
+// Every state is an edit. Only completed operations expose candidate hunks or
+// line counts.
 func viewerFileChangeMessage(e Entry, cwd string) TranscriptMessage {
 	s := e.FileChange
 	state := s.State
 	if state == "" {
 		state = FileChangeUnconfirmed
 	}
-	m := TranscriptMessage{Role: RoleTool, SourceLine: e.LineIndex, Collapsed: true,
+	m := TranscriptMessage{Role: RoleTool, SourceLine: e.LineIndex, Collapsed: true, Edit: true,
 		Heading: "File changes · " + string(state)}
 	var body strings.Builder
 	complete := state == FileChangeCompleted

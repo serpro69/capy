@@ -91,11 +91,18 @@ type TranscriptMessage struct {
 	Collapsed   bool
 	ToolSummary string
 
-	// Diff marks a RoleTool message whose Body is a reconstructed diff (A3) or a
-	// recorded edit group. Groups may include unavailable-data/status sections.
-	// The viewer colors it by line prefix on expand (tui render.go renderDiffBody)
-	// and the marker uses ToolSummary's counts or outcome instead of a line
-	// count. Set only alongside Collapsed.
+	// Edit classifies a RoleTool message as a file edit: a result whose diff was
+	// reconstructed (A3), or a recorded edit group in any state, including one
+	// with no hunks. The evidence is decoded, never a tool name, so an ordinary
+	// patch output is not an edit. The marker shows ToolSummary's counts or
+	// outcome instead of a line count. Producers set it only alongside
+	// Collapsed; an opened detail keeps it. Kept out of JSON so the transcript
+	// goldens are unchanged.
+	Edit bool `json:"-"`
+
+	// Diff marks an Edit whose Body carries rendered hunks. Groups may include
+	// unavailable-data/status sections. The viewer colors it by line prefix on
+	// expand (tui render.go renderDiffBody). Set only alongside Edit.
 	Diff bool
 
 	// Queued marks a RoleUser message recovered from a queued_command attachment
@@ -144,11 +151,14 @@ func ParseTranscript(p Platform, raw []byte, subagentIDs []string) []TranscriptM
 // decoder is pre-policy — see transcript_model.go):
 //
 //   - A Human entry is a RoleUser message anchored to its LineIndex.
-//   - A ToolResult with a Diff is a collapsed Diff marker (ToolSummary carries
+//   - A FileChange entry is one collapsed Edit group whatever its recorded
+//     state (viewerFileChangeMessage).
+//   - A ToolResult with a Diff is a collapsed Edit marker (ToolSummary carries
 //     the "+a −b" stat, Body the unified diff) even when its Body is empty
 //     (D18); otherwise an empty Body is skipped, an excludedResultTools result or
 //     one over the collapse thresholds is a collapsed marker with the full Body,
 //     and everything else is inline with the CallSummary prefix (viewerToolMessage).
+//     Without a Diff a result is tool activity, even beside a recorded group.
 //   - An Assistant message keeps one body in part order, with compact
 //     placeholders for long executable inputs. Input and launch markers
 //     follow the body in call order (D19).
@@ -249,6 +259,7 @@ func viewerToolMessage(e Entry) (TranscriptMessage, bool) {
 			Role: RoleTool, Body: e.Diff.Text, SourceLine: e.LineIndex,
 			Collapsed:   true,
 			ToolSummary: fmt.Sprintf("%s (+%d −%d)", e.CallSummary, e.Diff.Added, e.Diff.Removed),
+			Edit:        true,
 			Diff:        true,
 		}, true
 	}
