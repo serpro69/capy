@@ -68,6 +68,42 @@ func TestViewerCodexFileChanges(t *testing.T) {
 	assert.Contains(t, ansi.Strip(v.View()), "[new example]")
 }
 
+// A recorded edit shows its outcome on the marker whether or not hunks exist.
+// Only ordinary collapsed results report an omitted line count.
+func TestViewerEditOutcomeMarkers(t *testing.T) {
+	update := map[string]any{"/archive/project/a": map[string]any{"type": "update", "unified_diff": "@@ -1 +1 @@\n-old\n+new\n"}}
+	for _, tc := range []struct {
+		name, status string
+		changes      any
+		marker       string
+	}{
+		{"failed", "failed", update, "Patch failed"},
+		{"declined", "declined", update, "Patch declined"},
+		{"unconfirmed", "", update, "Patch unconfirmed"},
+		{"unreadable changes", "completed", nil, "Patch completed · diff unavailable"},
+		{"empty file list", "completed", map[string]any{}, "Patch completed · no file changes recorded"},
+		{"incomplete", "completed", map[string]any{"a": nil}, "1 file changed · diff incomplete"},
+		{"complete", "completed", update, "1 file changed (+1 −1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := map[string]any{"type": "FileChange", "id": "edit", "changes": tc.changes}
+			if tc.status != "" {
+				item["status"] = tc.status
+			}
+			raw := jsonlLines(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+			v := newViewerModel(DefaultStyles(), 100, 24).loadSession(vault.Session{
+				UUID: "edit-outcome", Platform: vault.PlatformCodex, RawJSONL: raw}, nil)
+			require.Len(t, v.active.markers, 1)
+			assert.Equal(t, "▸ "+tc.marker+"  (enter to expand)", ansi.Strip(v.active.rows[v.active.rowForMarker(0)]))
+			v = v.focusMarker(1)
+			assert.Contains(t, ansi.Strip(v.View()), "▶ "+tc.marker+"  (enter to expand)")
+			v, _ = v.openFocusedMarker()
+			assert.Equal(t, tc.marker, v.target.label)
+			assert.Contains(t, ansi.Strip(v.active.content()), "▌ File changes · ")
+		})
+	}
+}
+
 func TestTranscriptHeadingOverride(t *testing.T) {
 	for _, tc := range []struct{ name, heading, want string }{
 		{"default", "", "▌ Tool result"},
@@ -110,7 +146,7 @@ func TestViewerCodexDirectPatchOutput(t *testing.T) {
 		UUID: "legacy-direct", Platform: vault.PlatformCodex, RawJSONL: raw}, nil)
 	require.Len(t, v.active.markers, 2, "one grouped edit and one compact result")
 	assert.Contains(t, v.active.content(), "1 file changed (+1 −0)")
-	assert.Contains(t, v.active.content(), "apply_patch · output")
+	assert.Contains(t, v.active.content(), "apply_patch · output  ⋯ 4 line(s)", "the call output stays ordinary tool activity")
 	assert.NotContains(t, v.active.content(), "Success.")
 	assert.NotContains(t, v.active.content(), "input fallback")
 	v = v.focusMarker(1)

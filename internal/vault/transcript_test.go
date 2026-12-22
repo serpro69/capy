@@ -102,6 +102,12 @@ func bashResultSession(t *testing.T, body string) []TranscriptMessage {
 // value (nil/empty exercises the no-patch fallback).
 func editDiffSession(t *testing.T, filePath, successBody string, patch []map[string]any) []TranscriptMessage {
 	t.Helper()
+	return diffToolSession(t, "Edit", filePath, successBody, patch)
+}
+
+// diffToolSession is editDiffSession for any tool name.
+func diffToolSession(t *testing.T, tool, filePath, successBody string, patch []map[string]any) []TranscriptMessage {
+	t.Helper()
 	toolResult := map[string]any{"filePath": filePath}
 	if patch != nil {
 		toolResult["structuredPatch"] = patch
@@ -109,7 +115,7 @@ func editDiffSession(t *testing.T, filePath, successBody string, patch []map[str
 	raw := jsonlBytes(t,
 		userLine("u1", "/p", "main", "set the status to done"),
 		assistantLine("a1", "m1", []map[string]any{
-			{"type": "tool_use", "id": "t1", "name": "Edit", "input": map[string]any{"file_path": filePath}},
+			{"type": "tool_use", "id": "t1", "name": tool, "input": map[string]any{"file_path": filePath}},
 		}),
 		map[string]any{
 			"type": "user", "uuid": "u2", "timestamp": "2026-05-01T10:00:10Z",

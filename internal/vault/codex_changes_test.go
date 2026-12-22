@@ -79,6 +79,7 @@ func TestCodexFileChangePaginated_Status(t *testing.T) {
 			m := transcriptMessages(tr, nil)[0]
 			assert.Equal(t, tc.summary, m.ToolSummary)
 			assert.Equal(t, "File changes · "+tc.state, m.Heading)
+			assert.True(t, m.Edit, "every recorded outcome is an edit")
 			assert.Contains(t, m.Body, "stdout:\n exact output\r\n")
 			assert.Contains(t, m.Body, "stderr:\n diagnostic\n")
 			if tc.state == "completed" {
@@ -117,6 +118,7 @@ func TestCodexFileChangePaginated_Unavailable(t *testing.T) {
 			m := viewerFileChangeMessage(Entry{FileChange: s}, "/p")
 			assert.Equal(t, tc.summary, m.ToolSummary)
 			assert.Contains(t, m.Body, tc.body)
+			assert.True(t, m.Edit, "missing hunks do not demote a recorded edit")
 		})
 	}
 }
