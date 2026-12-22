@@ -22,7 +22,7 @@ func nestedTargetViewer(t *testing.T) viewerModel {
 		toolResultLine(bigBody()+"\nbody needle needle needle"),
 		assistantLine("tail", []map[string]any{textBlock(strings.Repeat("trailing context\n", 20))}),
 	)
-	return newViewerModel(DefaultStyles(), 100, 10).loadSession(sess, files)
+	return fullToolsViewer(100, 10).loadSession(sess, files)
 }
 
 func resizeTargetViewer(t *testing.T, v viewerModel, width int) viewerModel {
@@ -33,7 +33,7 @@ func resizeTargetViewer(t *testing.T, v viewerModel, width int) viewerModel {
 }
 
 func TestViewerPreparedScrollBounds(t *testing.T) {
-	v := findTestViewer(t, []vault.TranscriptMessage{
+	v := fullFindViewer(t, []vault.TranscriptMessage{
 		{Role: vault.RoleTool, Body: strings.Repeat("row\n", 24) + "tail"},
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "last marker"},
 	}, 60, 9)
@@ -69,7 +69,7 @@ func TestViewerPreparedScrollBounds(t *testing.T) {
 	normal := findKey(t, plain, "esc")
 	check(normal, len(v.active.rows))
 
-	empty := findKey(t, findTestViewer(t, nil, 60, 9), "G")
+	empty := findKey(t, fullFindViewer(t, nil, 60, 9), "G")
 	assert.Zero(t, empty.vp.TotalLineCount())
 	assert.Zero(t, empty.vp.YOffset)
 	assert.Equal(t, 1.0, empty.vp.ScrollPercent())

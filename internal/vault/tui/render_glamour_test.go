@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/serpro69/capy/internal/vault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -140,5 +141,31 @@ func TestSafeMarkdownOutput(t *testing.T) {
 		if safeMarkdownOutput(s) {
 			t.Error("unsafe renderer output accepted")
 		}
+	}
+}
+
+// With calls hidden, the prose of a message that calls split renders as one
+// document: the fence is one code block, and a reference used before a call
+// resolves against its definition after it. The same message with its calls
+// shown keeps every fragment literal, and a call never passes through Markdown
+// in either mode.
+func TestReaderJoinedProse_GlamourRendersOneDocument(t *testing.T) {
+	raw := jsonlLines(t, assistantLine("m", []map[string]any{
+		textBlock("Intro.\n\n```go\nfirst()"), bashUse("c1", "echo **raw**"),
+		textBlock("second()\n```\n\nSee [the docs][ref]."), bashUse("c2", "ls"),
+		textBlock("Closing.\n\n[ref]: https://example.com/docs"),
+	}))
+	hidden := newViewerModel(DefaultStyles(), 80, 30).loadSession(vault.Session{RawJSONL: raw}, nil)
+	joined := ansi.Strip(hidden.active.content())
+	for _, text := range []string{"Intro.", "first()", "second()", "the docs", "https://example.com/docs", "Closing."} {
+		assert.Contains(t, joined, text)
+	}
+	for _, syntax := range []string{"```", "[ref]", "→"} {
+		assert.NotContains(t, joined, syntax, "Markdown syntax is rendered and no call is shown")
+	}
+
+	full := ansi.Strip(hidden.setPrefs(fullTools).active.content())
+	for _, literal := range []string{"```go", "→ Bash echo **raw**", "See [the docs][ref].", "[ref]: https://example.com/docs"} {
+		assert.Contains(t, full, literal)
 	}
 }

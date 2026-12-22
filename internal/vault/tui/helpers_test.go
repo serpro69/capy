@@ -19,6 +19,25 @@ func displayWidth(s string) int { return lipgloss.Width(s) }
 // firstLine returns the first row of a rendered view.
 func firstLine(s string) string { return strings.SplitN(s, "\n", 2)[0] }
 
+// fullTools are the preferences of a reader that shows tool activity. A reader
+// opens with it hidden, so a test of how calls, inputs and results are
+// presented selects this mode.
+var fullTools = readerPrefs{tools: toolsFull}
+
+// fullToolsViewer is an empty viewer that shows tool activity.
+func fullToolsViewer(width, height int) viewerModel {
+	v := newViewerModel(DefaultStyles(), width, height)
+	v.prefs = fullTools
+	return v
+}
+
+// showTools selects full tool mode for the whole invocation, as t does.
+func showTools(m Model) Model {
+	m.prefs = fullTools
+	m.viewer = m.viewer.setPrefs(m.prefs)
+	return m
+}
+
 // jsonlLines renders maps as newline-delimited compact JSON — the on-disk shape
 // of a session/subagent transcript.
 func jsonlLines(t *testing.T, lines ...map[string]any) []byte {

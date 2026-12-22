@@ -122,7 +122,7 @@ func TestViewerJumpRevealsSourceGroup(t *testing.T) {
 // collapsed result, its marker shows only a summary, so the result opens the
 // detail as enter on the marker would and leaves the transcript behind it.
 func TestViewerJumpOpensCollapsedResult(t *testing.T) {
-	v := newViewerModel(DefaultStyles(), 80, 8).loadSession(jumpSession(t), nil)
+	v := fullToolsViewer(80, 8).loadSession(jumpSession(t), nil)
 	require.Len(t, v.active.messages, 4)
 	require.Equal(t, []int{2}, v.active.markers)
 	require.Equal(t, 2, v.active.messages[2].SourceLine)
@@ -158,7 +158,7 @@ func TestViewerJumpOpensCollapsedResult(t *testing.T) {
 	assert.Equal(t, reveal{}, omitted.reveal)
 
 	// Line zero is a line like any other for a result, and only for a result.
-	first := newViewerModel(DefaultStyles(), 80, 8).loadSession(
+	first := fullToolsViewer(80, 8).loadSession(
 		vault.Session{RawJSONL: jsonlLines(t, toolResultLine(bigBody()), userLine("prompt"))}, nil)
 	require.Equal(t, []int{0}, first.active.markers)
 	assert.Equal(t, viewerTargetMain, first.target.kind, "an ordinary opening")
@@ -178,7 +178,7 @@ func TestViewerJumpSameLineAnchors(t *testing.T) {
 		content := results["message"].(map[string]any)["content"].([]map[string]any)
 		results["message"].(map[string]any)["content"] = append(content,
 			map[string]any{"type": "tool_result", "tool_use_id": "t2", "content": second})
-		v := newViewerModel(DefaultStyles(), 80, 8).loadSession(vault.Session{RawJSONL: jsonlLines(t,
+		v := fullToolsViewer(80, 8).loadSession(vault.Session{RawJSONL: jsonlLines(t,
 			userLine("build both"),
 			assistantLine("m1", []map[string]any{bashUse("t1", "make first"), bashUse("t2", "make second")}),
 			results,
@@ -206,7 +206,7 @@ func TestViewerJumpSameLineAnchors(t *testing.T) {
 	withLaunch, _ := codeInputViewer(t)
 	require.Equal(t, vault.RoleSubagent, withLaunch.active.messages[2].Role)
 	code := strings.Repeat("// context\n", 25) + "run();"
-	inputLast := newViewerModel(DefaultStyles(), 80, 10).loadSession(codexSession(t, codexParentID, "", "Executable input",
+	inputLast := fullToolsViewer(80, 10).loadSession(codexSession(t, codexParentID, "", "Executable input",
 		codexAssistantLine("needle visible early\n\n"+strings.Repeat("assistant context\n\n", 12)+"end"),
 		codexEnv("response_item", map[string]any{"type": "custom_tool_call", "name": "exec", "call_id": "call-code", "input": code}),
 		codexAssistantLine(strings.Repeat("tail context\n\n", 20)+"end")), nil)
@@ -307,7 +307,7 @@ func TestAppGlobalResultChildReturn(t *testing.T) {
 		results: []vault.SearchResult{{SessionUUID: parent.UUID, LineIndex: line, Role: "tool", Snippet: "log [line] 17"}}}
 	m, err := newModel(t.Context(), st, Options{Mode: "search", Query: "line"})
 	require.NoError(t, err)
-	m = appFindResize(t, m, 80, 12)
+	m = showTools(appFindResize(t, m, 80, 12))
 	m.search, _ = m.search.Update(searchResultsMsg{seq: m.search.seq, results: st.results})
 
 	m = appFindKey(t, m, "enter")

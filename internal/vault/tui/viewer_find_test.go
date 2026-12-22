@@ -19,10 +19,22 @@ import (
 
 func findTestViewer(t *testing.T, messages []vault.TranscriptMessage, width, height int) viewerModel {
 	t.Helper()
+	return prefsFindViewer(t, readerPrefs{}, messages, width, height)
+}
+
+// fullFindViewer is findTestViewer for a reader that shows tool activity.
+func fullFindViewer(t *testing.T, messages []vault.TranscriptMessage, width, height int) viewerModel {
+	t.Helper()
+	return prefsFindViewer(t, fullTools, messages, width, height)
+}
+
+func prefsFindViewer(t *testing.T, prefs readerPrefs, messages []vault.TranscriptMessage, width, height int) viewerModel {
+	t.Helper()
 	v := newViewerModel(DefaultStyles(), width, height)
+	v.prefs = prefs
 	v.sess = vault.Session{UUID: "find-test", Title: "Find test"}
 	v.ready = true
-	rt := renderTranscript(vault.PlatformClaudeCode, messages, v.styles, v.contentWidth(), visibility{})
+	rt := renderTranscript(vault.PlatformClaudeCode, messages, v.styles, v.contentWidth(), visibility{prefs: prefs})
 	v.target = viewerTarget{kind: viewerTargetMain, scope: v.sess.UUID,
 		source: viewerTranscriptSource{session: v.sess.UUID, platform: vault.PlatformClaudeCode}}
 	v = v.setActive(rt, 0)
@@ -407,7 +419,7 @@ func TestViewerFindResizeDuringNormalRestore(t *testing.T) {
 }
 
 func TestViewerFindClearMarkerFocus(t *testing.T) {
-	v := findTestViewer(t, []vault.TranscriptMessage{
+	v := fullFindViewer(t, []vault.TranscriptMessage{
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "first", Body: "first body"},
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "second", Body: "second body"},
 	}, 80, 20)
@@ -424,7 +436,7 @@ func TestViewerFindClearMarkerFocus(t *testing.T) {
 }
 
 func TestViewerFindMarkerChangeDuringRestore(t *testing.T) {
-	v := findTestViewer(t, []vault.TranscriptMessage{
+	v := fullFindViewer(t, []vault.TranscriptMessage{
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "first", Body: "first body"},
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "second", Body: "second body"},
 	}, 80, 20)

@@ -8,14 +8,41 @@ import (
 )
 
 // A display element is a whole message (limit == 0), one call, or a run of
-// adjacent prose parts. Its row is assigned by the layout that owns the index.
-// A hidden element keeps its place in the order and paints no row. Its row is
-// then the last row of the nearest preceding visible element, or the first row.
+// prose parts that no visible call or marker interrupts. Its row is assigned
+// by the layout that owns the index. A hidden element keeps its place in the
+// order and paints no row. Its row is then the last row of the nearest
+// preceding visible element, or the first row.
 type displayElement struct {
 	message      int
 	first, limit int
 	line, row    int
 	hidden       bool
+	// leads marks the element that stands for its message's first row: the
+	// first one shown, or the first of a message that shows nothing. A shown
+	// message is headed there. closes marks the last one shown, which a
+	// separator follows.
+	leads, closes bool
+	// revealed marks an element the layout's reveal keeps on screen for,
+	// whether or not the preferences would show it anyway: what it covers,
+	// and the prose around a call it reveals alone.
+	revealed bool
+}
+
+// paintedSpan is a run of painted elements by their positions in
+// renderedTranscript.painted, both ends included. The zero value is not
+// empty: see noSpan.
+type paintedSpan struct{ from, to int }
+
+// noSpan covers nothing.
+var noSpan = paintedSpan{from: 0, to: -1}
+
+// elementKey identifies an element's own text across layouts of the same
+// messages at the same width. A run of prose is literal exactly when its
+// message has prose outside it, so the key also decides how it renders.
+type elementKey struct{ message, first, limit int }
+
+func (e displayElement) key() elementKey {
+	return elementKey{message: e.message, first: e.first, limit: e.limit}
 }
 
 // newTranscriptLayout orders every display element of the complete transcript
@@ -27,9 +54,18 @@ func newTranscriptLayout(platform vault.Platform, messages []vault.TranscriptMes
 		shown:       shown,
 		msgRowStart: make([]int, len(messages)),
 		elements:    make([]displayElement, 0, len(messages)),
+		revealed:    noSpan,
 	}
 	for i := range r.msgRowStart {
 		r.msgRowStart[i] = -1
+	}
+	// whole adds a message that is one element: on its own, or linked from a
+	// call of its owner.
+	whole := func(mi, line int, visible, revealed bool) {
+		m := messages[mi]
+		r.hasSystem = r.hasSystem || m.Role == vault.RoleSystem
+		r.hasTools = r.hasTools || m.Role == vault.RoleTool && !m.Edit
+		r.elements = append(r.elements, displayElement{message: mi, line: line, hidden: !visible, revealed: revealed})
 	}
 	// Details follow their owner in the canonical slice. Emit them at the
 	// linked occurrence instead, including launches with no placeholder bytes.
@@ -40,24 +76,59 @@ func newTranscriptLayout(platform vault.Platform, messages []vault.TranscriptMes
 			if m.LaunchLine != nil {
 				line = *m.LaunchLine
 			}
-			r.elements = append(r.elements, displayElement{message: mi, line: line})
+			whole(mi, line, shown.shows(mi, m), shown.reveal.covers(mi))
 			mi++
 			continue
 		}
 		next := mi + 1
-		for i := 0; i < len(m.Parts); {
+		// call adds a call's own row and the detail linked from it.
+		call := func(i int) {
 			part := m.Parts[i]
-			end := i + 1
-			// A silent call keeps its place without interrupting the prose.
-			for !part.Call && end < len(m.Parts) && (!m.Parts[end].Call || m.Parts[end].Silent()) {
-				end++
-			}
+			revealed := shown.reveal.coversCall(mi, i)
 			if part.Start < part.End {
-				r.elements = append(r.elements, displayElement{message: mi, first: i, limit: end, line: part.Line})
+				r.hasTools = true
+				r.elements = append(r.elements, displayElement{message: mi, first: i, limit: i + 1, line: part.Line,
+					hidden: !shown.showsCall(mi, i), revealed: revealed})
 			}
 			if part.Detail != 0 {
-				r.elements = append(r.elements, displayElement{message: mi + part.Detail, line: part.Line})
+				di := mi + part.Detail
+				whole(di, part.Line, shown.showsLinked(mi, i, di, messages[di]), revealed || shown.reveal.covers(di))
 				next++
+			}
+		}
+		// joins reports a call that paints nothing, so the prose around it
+		// stays one run: it has no summary or its row is hidden, and it links
+		// to no detail or to a hidden one.
+		joins := func(i int) bool {
+			part := m.Parts[i]
+			if part.Start < part.End && shown.showsCall(mi, i) {
+				return false
+			}
+			di := mi + part.Detail
+			return part.Detail == 0 || !shown.showsLinked(mi, i, di, messages[di])
+		}
+		for i := 0; i < len(m.Parts); {
+			if m.Parts[i].Call {
+				call(i)
+				i++
+				continue
+			}
+			end, last := i+1, i
+			for end < len(m.Parts) && (!m.Parts[end].Call || joins(end)) {
+				if !m.Parts[end].Call {
+					last = end
+				}
+				end++
+			}
+			// A run ends on its last prose part, so the calls after it do not
+			// change its identity when they are shown.
+			end = last + 1
+			r.elements = append(r.elements, displayElement{message: mi, first: i, limit: end, line: m.Parts[i].Line,
+				revealed: shown.reveal.within(mi)})
+			for j := i + 1; j < end; j++ {
+				if m.Parts[j].Call {
+					call(j)
+				}
 			}
 			i = end
 		}
@@ -66,55 +137,135 @@ func newTranscriptLayout(platform vault.Platform, messages []vault.TranscriptMes
 	if platform == vault.PlatformCodex {
 		sort.SliceStable(r.elements, func(i, j int) bool { return r.elements[i].line < r.elements[j].line })
 	}
-	for i := range r.elements {
-		e := &r.elements[i]
-		e.hidden = !shown.shows(e.message, messages[e.message])
-		r.hasSystem = r.hasSystem || messages[e.message].Role == vault.RoleSystem
-	}
+	markEnds(r.elements, len(messages))
 	return r
 }
 
-// begin records the inverse mapping for wrapped and structural rows alike.
-// Only the first element of a canonical message gets a heading.
+// markEnds sets leads and closes on elements in display order: for each
+// message the first and the last element shown, or the first one of a message
+// that shows nothing.
+func markEnds(elements []displayElement, messages int) {
+	lead, tail := make([]int, messages), make([]int, messages)
+	for i := range lead {
+		lead[i], tail[i] = -1, -1
+	}
+	for i, e := range elements {
+		if e.hidden {
+			continue
+		}
+		if lead[e.message] < 0 {
+			lead[e.message] = i
+		}
+		tail[e.message] = i
+	}
+	for i := range elements {
+		e := &elements[i]
+		if lead[e.message] < 0 {
+			lead[e.message] = i // nothing of the message is shown
+		}
+		e.leads, e.closes = lead[e.message] == i, tail[e.message] == i
+	}
+}
+
+// begin places a visible element on the next row and records the inverse
+// mapping for wrapped and structural rows alike. It reports whether the
+// element heads its message.
 func (r *renderedTranscript) begin(i int) bool {
 	e := &r.elements[i]
 	e.row = len(r.rows)
-	if r.msgRowStart[e.message] >= 0 {
-		return false
+	r.painted = append(r.painted, i)
+	if e.revealed {
+		if r.revealed == noSpan {
+			r.revealed.from = len(r.painted) - 1
+		}
+		r.revealed.to = len(r.painted) - 1
 	}
-	r.msgRowStart[e.message] = e.row
-	return true
+	if e.leads {
+		r.msgRowStart[e.message] = e.row
+	}
+	return e.leads
 }
 
-// skip places a hidden element on the nearest visible row. Visibility is
-// decided per message, so no later element of that message can begin it.
+// skip places a hidden element on the nearest visible row.
 func (r *renderedTranscript) skip(i int) {
 	e := &r.elements[i]
 	e.row = max(0, len(r.rows)-1)
-	if r.msgRowStart[e.message] < 0 {
+	if e.leads {
 		r.msgRowStart[e.message] = e.row
 	}
 }
 
 // elementAt returns the visible element that owns a row.
 func (r renderedTranscript) elementAt(row int) (displayElement, bool) {
-	if row < 0 || row >= len(r.rows) {
-		return displayElement{}, false
+	if i := r.elementIndexAt(row); i >= 0 {
+		return r.elements[i], true
 	}
-	i := sort.Search(len(r.elements), func(i int) bool { return r.elements[i].row > row }) - 1
-	// A hidden element shares the last row of the visible one before it.
-	for i >= 0 && r.elements[i].hidden {
-		i--
-	}
-	if i < 0 {
-		return displayElement{}, false
-	}
-	return r.elements[i], true
+	return displayElement{}, false
 }
 
-// showsMessage reports whether these rows include canonical message i.
-func (r renderedTranscript) showsMessage(i int) bool {
-	return i >= 0 && i < len(r.messages) && r.shown.shows(i, r.messages[i])
+func (r renderedTranscript) elementIndexAt(row int) int {
+	if k := r.paintedAt(row); k >= 0 {
+		return r.painted[k]
+	}
+	return -1
+}
+
+// paintedAt returns the position in painted of the element that owns a row,
+// or -1. Hidden elements share rows with the visible one before them, however
+// many there are, so only painted elements are searched.
+func (r renderedTranscript) paintedAt(row int) int {
+	if row < 0 || row >= len(r.rows) {
+		return -1
+	}
+	return sort.Search(len(r.painted), func(k int) bool { return r.elements[r.painted[k]].row > row }) - 1
+}
+
+// elementFor returns the element that stands for a canonical position, or -1
+// when there is none: the one that owns the part the position lies in, which
+// for a hidden call inside a run of prose is the call and not the run. A
+// position without a body offset names its message, which the leading element
+// stands for.
+func (r renderedTranscript) elementFor(pos findPosition) int {
+	if pos.message < 0 || pos.message >= len(r.messages) {
+		return -1
+	}
+	m := r.messages[pos.message]
+	structural := pos.field != findBody || len(m.Parts) == 0
+	part := -1
+	if !structural {
+		part = partAt(m.Parts, pos.offset)
+	}
+	for i, e := range r.elements {
+		if e.message != pos.message {
+			continue
+		}
+		if structural {
+			if e.leads {
+				return i
+			}
+			continue
+		}
+		if e.owns(m, part) {
+			return i
+		}
+	}
+	return -1
+}
+
+// owns reports whether the element paints a part of its message. A run of
+// prose spans the calls that do not interrupt it without painting them: each
+// such call with bytes is a hidden element of its own.
+func (e displayElement) owns(m vault.TranscriptMessage, part int) bool {
+	if part < e.first || part >= e.limit {
+		return false
+	}
+	return part == e.first || !m.Parts[part].Call
+}
+
+// showsPosition reports whether these rows include a canonical position.
+func (r renderedTranscript) showsPosition(pos findPosition) bool {
+	i := r.elementFor(pos)
+	return i >= 0 && !r.elements[i].hidden
 }
 
 // end is the row after the last one of a visible element.
@@ -127,14 +278,41 @@ func (r renderedTranscript) end(i int) int {
 	return len(r.rows)
 }
 
-// onScreen reports whether a row of the message lies in the window.
-func (r renderedTranscript) onScreen(message, top, height int) bool {
-	for i, e := range r.elements {
-		if !e.hidden && e.message == message && e.row < top+height && r.end(i) > top {
-			return true
-		}
+// body returns the rows of a visible element's own text, without the header
+// and the separator its place in the message gives it. Not for a marker.
+func (r renderedTranscript) body(i int) []string {
+	e := r.elements[i]
+	start, end := e.row+e.headerRows(), r.end(i)
+	if e.closes {
+		end--
 	}
-	return false
+	return r.rows[start:end]
+}
+
+// revealOnScreen reports whether the window meets the rows from the first to
+// the last element the layout's reveal keeps on screen for. Anything displayed
+// between two of them belongs to that extent: a Codex edit recorded between
+// two revealed calls must not retire the reveal before the reader reaches the
+// second. A call revealed alone stays with the prose of its message, which
+// would otherwise join again around it under the reader's eyes.
+func (r renderedTranscript) revealOnScreen(top, height int) bool {
+	if r.revealed == noSpan {
+		return false
+	}
+	end := len(r.rows)
+	if next := r.revealed.to + 1; next < len(r.painted) {
+		end = r.elements[r.painted[next]].row
+	}
+	return r.elements[r.painted[r.revealed.from]].row < top+height && end > top
+}
+
+// headerRows counts the row a leading element starts with before its own
+// text: the header of its message, or the only row of a marker.
+func (e displayElement) headerRows() int {
+	if e.leads {
+		return 1
+	}
+	return 0
 }
 
 func (e displayElement) span(m vault.TranscriptMessage) (int, int) {
@@ -144,16 +322,23 @@ func (e displayElement) span(m vault.TranscriptMessage) (int, int) {
 	return m.Parts[e.first].Start, m.Parts[e.limit-1].End
 }
 
+// position is the canonical position an element starts at.
+func (e displayElement) position(messages []vault.TranscriptMessage) findPosition {
+	pos := findPosition{message: e.message}
+	if e.limit != 0 {
+		pos.field, pos.offset = findBody, messages[e.message].Parts[e.first].Start
+	}
+	return pos
+}
+
 // Preserve the heading for the first element. Later elements of the same
 // message need their body offset, including when the top row is a separator.
 func (r renderedTranscript) anchorAt(row int) findPosition {
 	e, ok := r.elementAt(row)
-	pos := findPosition{message: e.message}
-	if ok && e.limit != 0 && e.row != r.msgRowStart[e.message] {
-		pos.field = findBody
-		pos.offset = r.messages[e.message].Parts[e.first].Start
+	if ok && !e.leads {
+		return e.position(r.messages)
 	}
-	return pos
+	return findPosition{message: e.message}
 }
 
 // Join only decoded text, never an injected arrow or a linked marker. Single
@@ -191,8 +376,9 @@ func (e displayElement) renderBody(m vault.TranscriptMessage, st Styles, width i
 		return wrapBody(m.Body[part.Start:part.End], st.Body, width)
 	}
 	text := assistantProse(m.Body, m.Parts[e.first:e.limit])
-	// An intervening call can split a fence, list or reference definition.
-	// Keep both fragments literal instead of rendering incomplete Markdown.
+	// A visible call or marker can split a fence, list or reference
+	// definition. Keep both fragments literal instead of rendering incomplete
+	// Markdown.
 	for i := e.first - 1; i >= 0; i-- {
 		if !m.Parts[i].Call {
 			return wrapBody(text, st.Body, width)

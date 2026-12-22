@@ -197,8 +197,9 @@ func TestAppVisibilityEmptyState(t *testing.T) {
 }
 
 // hiddenFindMessages has "needle" in a visible answer, a hidden system
-// message, a collapsed tool's summary and body, a second system message and a
-// last answer, in that canonical order. Each answer is a run of paragraphs, so
+// message, a collapsed edit's summary and body, a second system message and a
+// last answer, in that canonical order. The edit keeps its marker while tools
+// are hidden. Each answer is a run of paragraphs, so
 // it spans more than a viewport under either renderer.
 func hiddenFindMessages() ([]vault.TranscriptMessage, []findPosition) {
 	output := strings.Repeat("output\n", 30)
@@ -206,7 +207,7 @@ func hiddenFindMessages() ([]vault.TranscriptMessage, []findPosition) {
 			{Role: vault.RoleAssistant, SourceLine: 0, Body: "needle visible first\n\n" + strings.Repeat("context\n\n", 12) + "end"},
 			{Role: vault.RoleSystem, SourceLine: 1, Body: "system needle one"},
 			{Role: vault.RoleAssistant, SourceLine: 2, Body: strings.Repeat("middle\n\n", 12) + "end"},
-			{Role: vault.RoleTool, SourceLine: 3, Collapsed: true, ToolSummary: "Read needle summary", Body: output + "needle body"},
+			{Role: vault.RoleTool, SourceLine: 3, Collapsed: true, Edit: true, ToolSummary: "Read needle summary", Body: output + "needle body"},
 			{Role: vault.RoleSystem, SourceLine: 4, Body: "system needle two"},
 			{Role: vault.RoleAssistant, SourceLine: 5, Body: "needle visible last\n\n" + strings.Repeat("tail\n\n", 12) + "end"},
 		}, []findPosition{
@@ -936,7 +937,9 @@ func TestAppVisibilityReturns(t *testing.T) {
 }
 
 // Reusing prepared rows must give exactly the layout a fresh render gives,
-// from and to every filter, including markers and split assistant entries.
+// from and to every filter: each preference, a revealed message, a revealed
+// call of a mixed message and a revealed group, over markers, results and
+// entries whose prose a call splits, leads or follows, in both display orders.
 func TestRefilteredMatchesFreshLayout(t *testing.T) {
 	sess, _ := sampleSession(t)
 	raw := append(jsonlLines(t, systemLine("leading note")), sess.RawJSONL...)
@@ -944,23 +947,61 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 		assistantLine("mixed", []map[string]any{textBlock("before the call"), bashUse("t1", "go test ./..."), textBlock("after the call")}),
 		toolResultLine(bigBody()),
 		systemLine("middle note"),
+		assistantLine("led", []map[string]any{bashUse("t2", "ls"), textBlock("after a leading call"), bashUse("t3", "pwd")}),
+		toolResultFor("t2", "short result"),
+		assistantLine("calls", []map[string]any{bashUse("t4", "true")}),
 		assistantLine("tail", []map[string]any{textBlock("closing answer")}),
 		systemLine("trailing note"))...)
-	for _, platform := range []vault.Platform{vault.PlatformClaudeCode, vault.PlatformCodex} {
-		messages := vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil)
-		filters := []visibility{{}, {prefs: readerPrefs{system: true}}}
+	// Codex shows calls on their own physical lines, around the edit recorded
+	// between them, so its elements are not in canonical order.
+	codex := codexSession(t, codexParentID, "", "", codexHumanLine("go"), codexAssistantLine("Working."),
+		codexExec("a", "before-edit"),
+		codexEnv("event_msg", map[string]any{"type": "item_completed", "item": map[string]any{
+			"type": "FileChange", "id": "change", "status": "completed",
+			"changes": map[string]any{"/p/a": map[string]any{"type": "update", "unified_diff": "@@ -1 +1 @@\n-before\n+after"}}}}),
+		codexExec("b", "after-edit"), codexOutput("a", "first"), codexOutput("b", bigBody()),
+		codexExec("code", strings.Repeat("// step\n", 25)+"run();"), codexOutput("code", "script ok"),
+		codexAssistantLine("Done."))
+	for _, tc := range []struct {
+		name     string
+		platform vault.Platform
+		messages []vault.TranscriptMessage
+		calls    int // parts that are calls, the launch included
+		filters  int
+	}{
+		{"Claude order", vault.PlatformClaudeCode, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 5, 23},
+		{"Claude messages in Codex order", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 5, 23},
+		{"Codex", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformCodex, codex.RawJSONL, nil), 3, 18},
+	} {
+		platform, messages := tc.platform, tc.messages
+		var filters []visibility
+		for _, prefs := range []readerPrefs{{}, {system: true}, fullTools, {system: true, tools: toolsFull}} {
+			filters = append(filters, visibility{prefs: prefs})
+		}
+		calls := 0
 		for i, m := range messages {
-			if m.Role == vault.RoleSystem {
+			if m.Role == vault.RoleSystem || m.Role == vault.RoleTool {
 				filters = append(filters, visibility{reveal: reveal{message: i, active: true}})
 			}
+			for part := range m.Parts {
+				if m.Parts[part].Call {
+					calls++
+					filters = append(filters, visibility{reveal: reveal{message: i, part: part + 1, active: true}},
+						visibility{prefs: readerPrefs{system: true}, reveal: reveal{message: i, part: part + 1, active: true}})
+				}
+			}
+			if i%3 == 0 && i+2 < len(messages) {
+				filters = append(filters, visibility{reveal: reveal{message: i, more: 2, active: true}})
+			}
 		}
-		require.Len(t, filters, 5)
+		require.Equal(t, tc.calls, calls, tc.name)
+		require.Len(t, filters, tc.filters, tc.name)
 		st := DefaultStyles()
 		for _, from := range filters {
 			prev := renderTranscript(platform, messages, st, 60, from)
 			for _, to := range filters {
 				assert.Equal(t, renderTranscript(platform, messages, st, 60, to), prev.refiltered(st, to),
-					"%s: %+v to %+v", platform, from, to)
+					"%s: %+v to %+v", tc.name, from, to)
 			}
 		}
 	}

@@ -31,11 +31,12 @@ func codeInputSession(t *testing.T) (vault.Session, string) {
 func codeInputViewer(t *testing.T) (viewerModel, string) {
 	t.Helper()
 	sess, code := codeInputSession(t)
-	return newViewerModel(DefaultStyles(), 80, 10).loadSession(sess, nil), code
+	return fullToolsViewer(80, 10).loadSession(sess, nil), code
 }
 
 func TestReaderMixedCopy(t *testing.T) {
 	m, _ := newTestApp(t, Options{Mode: "view", SessionID: "abcdef01"})
+	m = showTools(m)
 	raw := jsonlLines(t, assistantLine("mixed", []map[string]any{
 		textBlock("→ literal 界"), textBlock("Second paragraph"),
 		{"type": "tool_use", "id": "same", "name": "Bash", "input": map[string]any{"command": "echo **raw**"}},
@@ -84,7 +85,7 @@ func TestReaderPhysicalCalls(t *testing.T) {
 				}
 				return codexEnv("response_item", map[string]any{"type": kind, "name": "exec", "input": label})
 			}
-			v := newViewerModel(DefaultStyles(), 80, 16).loadSession(codexSession(t, codexParentID, "", "",
+			v := fullToolsViewer(80, 16).loadSession(codexSession(t, codexParentID, "", "",
 				call("before-edit"), event, call("after-edit")), nil)
 			screen := ansi.Strip(v.View())
 			a, edit, b := strings.Index(screen, "before-edit"), strings.Index(screen, "1 file changed"), strings.Index(screen, "after-edit")
@@ -119,7 +120,7 @@ func TestReaderLinkedInputs(t *testing.T) {
 			a, b := strings.Repeat("a\n", 21), strings.Repeat("b\n", 21)
 			event := codexEnv("event_msg", map[string]any{"type": "patch_apply_end", "call_id": "edit",
 				"success": false, "status": "failed", "changes": map[string]any{}})
-			v := newViewerModel(DefaultStyles(), 80, 3).loadSession(codexSession(t, codexParentID, "", "",
+			v := fullToolsViewer(80, 3).loadSession(codexSession(t, codexParentID, "", "",
 				input(a), event, input(b)), nil)
 			require.Equal(t, []int{1, 3, 2}, v.active.markers)
 			for _, view := range []viewerModel{v, searchViewer(t, v, "exec")} {
@@ -168,7 +169,7 @@ func TestReaderProseAfterCall(t *testing.T) {
 	raw := jsonlLines(t, assistantLine("m", []map[string]any{
 		bashUse("before", "echo **literal**"), textBlock("**answer**"), bashUse("after", "ls"),
 	}))
-	v := newViewerModel(DefaultStyles(), 80, 10).loadSession(vault.Session{RawJSONL: raw}, nil)
+	v := fullToolsViewer(80, 10).loadSession(vault.Session{RawJSONL: raw}, nil)
 	assert.Contains(t, v.active.content(), "echo **literal**")
 	want := renderBody(vault.RoleAssistant, "**answer**", v.styles, v.contentWidth())
 	assert.Contains(t, v.active.content(), strings.Join(want, "\n"))
@@ -210,7 +211,7 @@ func TestReaderSilentCall(t *testing.T) {
 	raw := jsonlLines(t, assistantLine("m", []map[string]any{
 		quiet, textBlock("Before."), quiet, textBlock("After."), bashUse("visible", "ls"), quiet,
 	}))
-	v := newViewerModel(DefaultStyles(), 80, 3).loadSession(vault.Session{RawJSONL: raw}, nil)
+	v := fullToolsViewer(80, 3).loadSession(vault.Session{RawJSONL: raw}, nil)
 	require.Len(t, v.active.messages, 1)
 	msg := v.active.messages[0]
 	require.Equal(t, "Before.\nAfter.\n→ Bash ls", msg.Body)
@@ -370,6 +371,7 @@ func TestViewerCodeInputCopyRawChildReturn(t *testing.T) {
 	parent, code := codeInputSession(t)
 	child := codexChildSession(t, codexChildID, codexParentID)
 	m, st := codexFamilyApp(t, parent, child)
+	m = showTools(m)
 	m = appFindKey(t, m, "enter")
 	m = appFindKey(t, m, "]")
 	m = appFindKey(t, m, "enter")
