@@ -113,7 +113,7 @@ func TestTranscriptHeadingOverride(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			messages := []vault.TranscriptMessage{{Role: vault.RoleTool, Heading: tc.heading, Body: "**literal**\n+diff"}}
 			st := DefaultStyles()
-			rendered := renderTranscript(vault.PlatformCodex, messages, st, 80)
+			rendered := renderTranscript(vault.PlatformCodex, messages, st, 80, visibility{})
 			assert.Equal(t, tc.want, ansi.Strip(rendered.rows[0]))
 			assert.Contains(t, ansi.Strip(rendered.content()), "**literal**", "tool bodies bypass Markdown in both builds")
 			v := findTestViewer(t, messages, 80, 24)

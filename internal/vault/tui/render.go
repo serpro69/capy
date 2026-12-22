@@ -34,20 +34,45 @@ import (
 // wrapBody/renderDiffBody split per-line; marker rows must be flattened with
 // singleLine (labels can carry newlines). Any new rows producer must do the same.
 type renderedTranscript struct {
-	messages    []vault.TranscriptMessage
-	elements    []displayElement // physical display order, independent of canonical message order
-	rows        []string         // display rows, one line each (see INVARIANT)
-	msgRowStart []int            // first row of each canonical message, not necessarily sorted
-	markers     []int            // message indices of openable markers in display order
-	focusedRows []string         // normal layout only, indexed by marker position
+	messages    []vault.TranscriptMessage // complete canonical scope, including hidden messages
+	platform    vault.Platform            // decides the element order
+	width       int                       // content width the rows were wrapped to (normal layout only)
+	shown       visibility                // the filter these rows were laid out under
+	hasSystem   bool                      // the s preference changes this transcript
+	elements    []displayElement          // complete physical display order, independent of canonical message order
+	rows        []string                  // display rows, one line each (see INVARIANT)
+	msgRowStart []int                     // first row of each canonical message, not necessarily sorted; a hidden message has the row of its element (see displayElement)
+	markers     []int                     // message indices of openable markers in display order
+	focusedRows []string                  // normal layout only, indexed by marker position
 }
 
 // renderTranscript styles parsed messages into wrapped display rows for a
 // viewport of the given content width. width <= 0 disables wrapping. The
 // platform selects the assistant label and the order of display elements.
-func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int) renderedTranscript {
-	out := newTranscriptLayout(p, messages)
+// Messages that shown hides get no rows.
+func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility) renderedTranscript {
+	return layoutTranscript(nil, p, messages, st, width, shown)
+}
+
+// refiltered lays the same transcript out under another visibility, for the
+// platform and width r records. Rows are immutable, so a message both filters
+// show keeps the rows it has and only a newly shown one is rendered. st must
+// be the styles r was rendered with: a viewer never changes them.
+func (r renderedTranscript) refiltered(st Styles, shown visibility) renderedTranscript {
+	return layoutTranscript(&r, r.platform, r.messages, st, r.width, shown)
+}
+
+// layoutTranscript renders every visible element in display order. prev, when
+// set, is a layout of the same messages, platform, styles and width, whose
+// elements therefore have the same indices.
+func layoutTranscript(prev *renderedTranscript, p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility) renderedTranscript {
+	out := newTranscriptLayout(p, messages, shown)
+	out.width = width
 	for ei, element := range out.elements {
+		if element.hidden {
+			out.skip(ei)
+			continue
+		}
 		i := element.message
 		m := messages[i]
 		first := out.begin(ei)
@@ -67,6 +92,10 @@ func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st S
 			label := toolMarkerLabel(m) // count the body once for both styles
 			out.rows = append(out.rows, st.MarkerOpenable.Render("▸ "+label))
 			out.focusedRows = append(out.focusedRows, st.MarkerFocused.Render("▶ "+label))
+			continue
+		}
+		if prev != nil && !prev.elements[ei].hidden {
+			out.rows = append(out.rows, prev.rows[prev.elements[ei].row:prev.end(ei)]...)
 			continue
 		}
 		if first {
@@ -97,9 +126,18 @@ func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st S
 // Returns 0 when there is no match (empty transcript or a line before the first
 // message).
 func (r renderedTranscript) rowForLine(line int) int {
-	row := 0
+	if i := sourceMessage(r.messages, line); i >= 0 {
+		return r.msgRowStart[i]
+	}
+	return 0
+}
+
+// sourceMessage resolves a source line to a canonical message by the rule of
+// rowForLine, or -1 when no message starts at or before the line.
+func sourceMessage(messages []vault.TranscriptMessage, line int) int {
+	chosen := -1
 	groupLine, anchored := -1, false
-	for i, m := range r.messages {
+	for i, m := range messages {
 		if m.SourceLine > line {
 			break
 		}
@@ -107,11 +145,11 @@ func (r renderedTranscript) rowForLine(line int) int {
 			groupLine, anchored = m.SourceLine, false
 		}
 		if !anchored || m.SourceAnchor {
-			row = r.msgRowStart[i]
+			chosen = i
 		}
 		anchored = anchored || m.SourceAnchor
 	}
-	return row
+	return chosen
 }
 
 // lineForRow returns the canonical source line, including for a call displayed

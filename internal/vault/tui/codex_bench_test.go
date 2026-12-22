@@ -81,7 +81,7 @@ func benchmarkCodexViewer(b *testing.B, raw []byte) {
 	b.Run("render", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			renderTranscript(vault.PlatformCodex, messages, styles, 99)
+			renderTranscript(vault.PlatformCodex, messages, styles, 99, visibility{})
 		}
 	})
 	b.Run("find-corpus", func(b *testing.B) {

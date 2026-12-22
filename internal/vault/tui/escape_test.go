@@ -46,7 +46,7 @@ func TestTranscriptRowsEscapeControlSequences(t *testing.T) {
 	)
 
 	for _, width := range []int{0, 40, 120} {
-		rt := renderTranscript(vault.PlatformClaudeCode, messages, DefaultStyles(), width)
+		rt := renderTranscript(vault.PlatformClaudeCode, messages, DefaultStyles(), width, visibility{})
 		requireInert(t, "transcript rows", rt.content())
 		for focused := range rt.markers {
 			requireInert(t, "focused marker", rt.focusedRows[focused])
@@ -156,4 +156,39 @@ func TestAppFramesEscapeControlSequences(t *testing.T) {
 	// Open the subagent marker: the sidecar transcript is rendered the same way.
 	opened := press(t, viewing, "]", "enter")
 	requireInert(t, "subagent frame", opened.View())
+}
+
+// A system message has three ways onto the screen of its own: the preference
+// that shows it, a reveal for a search hit, and rows kept when a filter
+// changes. Each must leave hostile text as inert as any other row.
+func TestSystemRowsEscapeControlSequences(t *testing.T) {
+	messages := []vault.TranscriptMessage{
+		{Role: vault.RoleAssistant, Body: "answer"},
+		{Role: vault.RoleSystem, Body: hostileText + "\nsecond " + hostileText},
+		{Role: vault.RoleAssistant, Body: "tail"},
+	}
+	st := DefaultStyles()
+	filters := []visibility{{}, {prefs: readerPrefs{system: true}}, {reveal: reveal{message: 1, active: true}}}
+	for _, width := range []int{0, 40} {
+		for _, from := range filters {
+			prev := renderTranscript(vault.PlatformClaudeCode, messages, st, width, from)
+			requireInert(t, "system rows", prev.content())
+			for _, to := range filters {
+				next := prev.refiltered(st, to)
+				requireInert(t, "rows kept across a filter change", next.content())
+				if shown := strings.Contains(next.content(), `\x1b]52;c;ZXZpbA==\a`); shown != (to != visibility{}) {
+					t.Errorf("width %d, %+v to %+v: readable sequence shown = %v", width, from, to, shown)
+				}
+			}
+		}
+	}
+
+	v := searchViewer(t, findTestViewer(t, messages, 60, 8), "OVERWRITE")
+	require.Len(t, v.find.view.hits, 2)
+	requireInert(t, "revealed find rows", v.View())
+	assert.Contains(t, v.View(), `\u001b]52`)
+	v = findKey(t, v, "esc")
+	require.True(t, v.reveal.active)
+	requireInert(t, "revealed normal rows", v.View())
+	assert.Contains(t, v.View(), `\x1b]52`)
 }

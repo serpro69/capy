@@ -107,7 +107,7 @@ func TestApp_RawViewReturnsToSameDetail(t *testing.T) {
 			case "tool":
 				m.viewer = m.viewer.setActive(renderTranscript(m.viewer.platform(), []vault.TranscriptMessage{
 					{Role: vault.RoleTool, Body: "expanded tool result", Collapsed: true},
-				}, m.viewer.styles, m.viewer.contentWidth()), 0)
+				}, m.viewer.styles, m.viewer.contentWidth(), visibility{}), 0)
 				m.viewer = m.viewer.openInlineContent(0)
 			}
 			before := m.viewer

@@ -91,6 +91,9 @@ type viewerModel struct {
 	sess   vault.Session
 	files  []vault.File
 	subIDs []string // sorted subagent ids, for ParseTranscript's launch mapping
+	// prefs is the root model's copy for this viewer (setPrefs). Each frame's
+	// layout records the visibility it was built with.
+	prefs readerPrefs
 
 	// The embedded active frame and local return stack are the sole owners of
 	// target, reading and search state. Root session frames remain in app.go.
@@ -128,7 +131,7 @@ func (m viewerModel) loadSession(sess vault.Session, files []vault.File) viewerM
 	// transcript; sidecars stay Claude (openSubagent). OrClaude: a Session built
 	// in memory without the field (tests) is a Claude session.
 	p := m.platform()
-	rt := renderTranscript(p, vault.ParseTranscript(p, sess.RawJSONL, m.subIDs), m.styles, m.contentWidth())
+	rt := renderTranscript(p, vault.ParseTranscript(p, sess.RawJSONL, m.subIDs), m.styles, m.contentWidth(), visibility{prefs: m.prefs})
 	m.ready = true
 	return m.setActive(rt, 0)
 }
@@ -140,11 +143,13 @@ func (m viewerModel) loadSession(sess vault.Session, files []vault.File) viewerM
 func (m viewerModel) platform() vault.Platform { return m.sess.Platform.OrClaude() }
 
 // setActive swaps the active transcript into the viewport at the given offset
-// and clears any marker focus. Value receiver returning the model (the bubbletea
-// value-model convention) — every viewerModel method passes/returns by value.
+// and clears any marker focus and reveal. Value receiver returning the model
+// (the bubbletea value-model convention) — every viewerModel method
+// passes/returns by value.
 func (m viewerModel) setActive(rt renderedTranscript, yOffset int) viewerModel {
 	m = m.resetFind()
 	m.focusedMarker = -1
+	m.reveal = rt.shown.reveal
 	return m.withLayout(rt, m.contentWidth(), yOffset)
 }
 
@@ -162,6 +167,9 @@ func (m viewerModel) withLayout(rt renderedTranscript, width, yOffset int) viewe
 func (m viewerModel) normalViewport() string {
 	focus := m.active.rowForMarker(m.focusedMarker)
 	rows := make([]string, m.vp.Height)
+	if len(m.active.rows) == 0 && len(m.active.messages) > 0 {
+		rows[0] = m.emptyState()
+	}
 	for i := range rows {
 		row := m.vp.YOffset + i
 		if row >= len(m.active.rows) {
@@ -184,7 +192,7 @@ func (m viewerModel) setSize(width, height int) viewerModel {
 	if m.find.editing || m.find.view.plain || m.find.latest != nil {
 		m = m.sizeFindInput()
 		if widthChanged {
-			m = m.resizeFind()
+			m = m.reissueFind(false)
 		}
 	} else if m.ready && widthChanged {
 		// Use the message ordinal. SourceLine can span several messages.
@@ -198,7 +206,7 @@ func (m viewerModel) setSize(width, height int) viewerModel {
 
 func (m viewerModel) rewrap(anchor findPosition) viewerModel {
 	width := m.contentWidth()
-	rt := renderTranscript(m.activePlatform(), m.active.messages, m.styles, width)
+	rt := renderTranscript(m.activePlatform(), m.active.messages, m.styles, width, m.wanted())
 	return m.withLayout(rt, width, rt.rowForAnchor(anchor))
 }
 
@@ -222,16 +230,21 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 		// Preserve the former viewport's vertical wheel step if an event
 		// arrives. This does not enable terminal mouse reporting.
 		if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionPress && !mouse.Shift {
+			offset := m.vp.YOffset
 			switch mouse.Button {
 			case tea.MouseButtonWheelUp:
-				m.vp.SetYOffset(m.vp.YOffset - 3)
+				m.vp.SetYOffset(offset - 3)
 			case tea.MouseButtonWheelDown:
-				m.vp.SetYOffset(m.vp.YOffset + 3)
+				m.vp.SetYOffset(offset + 3)
+			}
+			if m.vp.YOffset != offset {
+				m = m.scrolled()
 			}
 		}
 		return m, nil, viewerNone
 	}
 
+	offset := m.vp.YOffset
 	switch key.String() {
 	case "/":
 		return m.startFind(), nil, viewerNone
@@ -285,7 +298,22 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 		m, action = m.openFocusedMarker()
 		return m, nil, action
 	}
+	// Every case that reaches here scrolled this frame or left it in place.
+	if m.vp.YOffset != offset {
+		m = m.scrolled()
+	}
 	return m, nil, viewerNone
+}
+
+// scrolled follows the reader's own scroll or marker jump: rows still being
+// prepared will land where the reader now is, and a reveal they left is
+// retired.
+func (m viewerModel) scrolled() viewerModel {
+	if m.find.place != nil {
+		live := m.findPlace()
+		m.find.place = &live
+	}
+	return m.retireLeftReveal()
 }
 
 // focusMarker moves the focused openable marker by delta (±1), scrolling to it
@@ -483,7 +511,15 @@ func (m viewerModel) helpLine() string {
 			keys = "esc/q return to " + back + " · / find · ]/[ marker · enter open · c copy"
 		}
 	}
-	return fitRow(m.styles.Help.Render("ctrl+f fuzzy · v raw JSONL · "+keys), m.width)
+	// The toggle leads so that a narrow terminal keeps its state readable.
+	filter := ""
+	if m.active.hasSystem {
+		filter = "s system off · "
+		if m.prefs.system {
+			filter = "s system on · "
+		}
+	}
+	return fitRow(m.styles.Help.Render(filter+"ctrl+f fuzzy · v raw JSONL · "+keys), m.width)
 }
 
 // contentWidth is the wrap width for body text (a small right margin avoids the

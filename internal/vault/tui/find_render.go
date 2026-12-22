@@ -96,13 +96,15 @@ func wrapFindLine(ctx context.Context, line findLine, width int, emit func(start
 	return ctx.Err()
 }
 
-func buildFindProjection(ctx context.Context, c *findCorpus, messages []vault.TranscriptMessage, platform vault.Platform, st Styles, width int) (*findProjection, error) {
-	return buildFindTargetProjection(ctx, c, messages, platform, st, width, -1)
+func buildFindProjection(ctx context.Context, c *findCorpus, messages []vault.TranscriptMessage, platform vault.Platform, st Styles, width int, shown visibility) (*findProjection, error) {
+	return buildFindTargetProjection(ctx, c, messages, platform, st, width, -1, shown)
 }
 
-// A negative detail ordinal renders the owner. Otherwise both original fields
-// of that tool are mapped, without rebuilding or renumbering the owner's corpus.
-func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []vault.TranscriptMessage, platform vault.Platform, st Styles, width, detail int) (*findProjection, error) {
+// A negative detail ordinal renders the owner under shown. Its hidden lines
+// stay in the corpus and get no row. Otherwise both original fields of that
+// tool are mapped, without rebuilding or renumbering the owner's corpus. A
+// detail is one message at ordinal zero, so shown must carry no owner reveal.
+func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []vault.TranscriptMessage, platform vault.Platform, st Styles, width, detail int, shown visibility) (*findProjection, error) {
 	p := &findProjection{width: width, lineRows: make([]int, len(c.lines)), detail: detail >= 0}
 	if p.detail {
 		p.messageOffset = detail
@@ -110,7 +112,7 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 		msg.Collapsed = false
 		messages = []vault.TranscriptMessage{msg}
 	}
-	p.transcript = newTranscriptLayout(platform, messages)
+	p.transcript = newTranscriptLayout(platform, messages, shown)
 	for i := range p.lineRows {
 		p.lineRows[i] = -1
 	}
@@ -121,6 +123,10 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 	for ei, element := range p.transcript.elements {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if element.hidden {
+			p.transcript.skip(ei)
+			continue
 		}
 		mi := element.message
 		msg := messages[mi]

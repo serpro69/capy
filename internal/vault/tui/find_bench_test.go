@@ -127,7 +127,7 @@ func BenchmarkFindProjection(b *testing.B) {
 		b.Fatal(err)
 	}
 	for b.Loop() {
-		if _, err := buildFindProjection(b.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99); err != nil {
+		if _, err := buildFindProjection(b.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99, visibility{}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -139,7 +139,7 @@ func BenchmarkFindHighlight(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	p, err := buildFindProjection(b.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99)
+	p, err := buildFindProjection(b.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99, visibility{})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -378,7 +378,7 @@ func TestFindStress(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p, err := buildFindProjection(t.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99)
+			p, err := buildFindProjection(t.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99, visibility{})
 			if err != nil {
 				t.Fatal(err)
 			}

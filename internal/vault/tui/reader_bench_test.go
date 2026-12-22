@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -186,18 +187,136 @@ func readerLatency(t *testing.T, measure func(*testing.T, Model)) {
 	t.Logf("terminal=100x30 Go=%s %s/%s GOMAXPROCS=%d", runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0))
 	for _, platform := range []vault.Platform{vault.PlatformClaudeCode, vault.PlatformCodex} {
 		t.Run(platform.DisplayName(), func(t *testing.T) {
-			m, err := newModel(t.Context(), &stubStore{}, Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			m.width, m.height, m.mode = 100, 30, modeView
-			m = m.layoutSubmodels()
-			m.viewer = m.viewer.loadSession(vault.Session{UUID: "reader", Platform: platform, RawJSONL: readerFixture(t, platform)}, nil)
-			m = m.assignFindEpoch()
-			_ = m.View()
-			layout := m.viewer.active
-			t.Logf("rows=%d markers=%d", len(layout.rows), len(layout.markers))
-			measure(t, m)
+			measure(t, readerModel(t, platform, readerFixture(t, platform)))
 		})
 	}
+}
+
+func readerModel(t *testing.T, platform vault.Platform, raw []byte) Model {
+	t.Helper()
+	m, err := newModel(t.Context(), &stubStore{}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.width, m.height, m.mode = 100, 30, modeView
+	m = m.layoutSubmodels()
+	m.viewer = m.viewer.loadSession(vault.Session{UUID: "reader", Platform: platform, RawJSONL: raw}, nil)
+	m = m.assignFindEpoch()
+	_ = m.View()
+	layout := m.viewer.active
+	t.Logf("rows=%d markers=%d", len(layout.rows), len(layout.markers))
+	return m
+}
+
+// The frozen inputs decode no system message, and Codex has none to decode.
+// This companion adds one Claude away summary after each queued prompt, so the
+// s preference and a search step onto a hidden message have rows to change.
+func readerSystemFixture(t *testing.T) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	notes := 0
+	for line := range bytes.Lines(readerFixture(t, vault.PlatformClaudeCode)) {
+		out.Write(line)
+		if bytes.Contains(line, []byte(`"queued_command"`)) {
+			out.Write(jsonlLines(t, systemLine(fmt.Sprintf("Away summary %03d: the tests kept running.", notes))))
+			notes++
+		}
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(out.Bytes()))
+	t.Logf("system records=%d bytes=%d sha256=%s", notes, out.Len(), digest)
+	if notes != 100 || out.Len() != 539500 || digest != "9da9397c1ef2df20d29698d62604375e765c7b454c8a983811a54423648c8f78" {
+		t.Fatal("reader system fixture changed")
+	}
+	return out.Bytes()
+}
+
+func TestReaderSystemFilterLatency(t *testing.T) {
+	if os.Getenv("CAPY_FIND_BENCH") != "1" {
+		t.Skip("opt-in reference workload: CAPY_FIND_BENCH=1")
+	}
+	t.Logf("terminal=100x30 Go=%s %s/%s GOMAXPROCS=%d", runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0))
+	m := readerModel(t, vault.PlatformClaudeCode, readerSystemFixture(t))
+	hidden := len(m.viewer.active.rows)
+	// Read from the middle, where half of the system rows shift the window.
+	m.viewer.vp.SetYOffset(hidden / 2)
+	reading := m.viewer.findReadingAnchor()
+	top := strings.TrimSpace(ansi.Strip(m.viewer.active.rows[m.viewer.vp.YOffset]))
+	// A toggle reuses the rows both filters show and renders the system
+	// messages again whenever it shows them. Nothing is cached across toggles,
+	// so the first reveal is logged on its own only to show that.
+	start := time.Now()
+	next, _ := m.Update(keyMsg("s"))
+	m = next.(Model)
+	screen := strings.Split(m.View(), "\n")
+	first := time.Since(start)
+	t.Logf("%-22s n=1   first=%8.3fms", "filter/system first", float64(first)/float64(time.Millisecond))
+	if len(m.viewer.active.rows) != hidden+300 || m.viewer.findReadingAnchor() != reading ||
+		strings.TrimSpace(ansi.Strip(screen[1])) != top || first > 100*time.Millisecond {
+		t.Fatalf("first reveal took %v or shows the wrong rows or reading position", first)
+	}
+	next, _ = m.Update(keyMsg("s"))
+	m = next.(Model)
+	measureFindLatency(t, "filter/system", func() time.Duration {
+		next, cmd := m.Update(keyMsg("s"))
+		if cmd != nil {
+			t.Fatal("filter scheduled unexpected work")
+		}
+		m = next.(Model)
+		screen := strings.Split(m.View(), "\n")
+		rows := hidden
+		if m.prefs.system {
+			rows += 300 // a header, one body row and a separator each
+		}
+		if len(m.viewer.active.rows) != rows || m.viewer.findReadingAnchor() != reading ||
+			strings.TrimSpace(ansi.Strip(screen[1])) != top {
+			t.Fatalf("wrong rows or reading position with system=%v", m.prefs.system)
+		}
+		return 0
+	})
+	if m.prefs.system {
+		t.Fatal("an even number of toggles must end hidden")
+	}
+
+	// Each step selects a hit in another hidden message and replaces the reveal.
+	// The commit before it is the first reveal of this view.
+	start = time.Now()
+	m = findLatencyQuery(t, m, "Away summary")
+	first = time.Since(start)
+	t.Logf("%-22s n=1   first=%8.3fms (open, edit and commit)", "find/hidden first", float64(first)/float64(time.Millisecond))
+	if len(m.viewer.find.view.hits) != 100 || first > 100*time.Millisecond {
+		t.Fatalf("hits = %d, want one a system message; first reveal took %v", len(m.viewer.find.view.hits), first)
+	}
+	if position := selectedFindPosition(t, m.viewer); m.viewer.active.messages[position.message].Role != vault.RoleSystem ||
+		m.viewer.active.shown.reveal != (reveal{message: position.message, active: true}) || !strings.Contains(ansi.Strip(m.View()), "[Away summary]") {
+		t.Fatal("the first hidden occurrence is not revealed")
+	}
+	measureFindLatency(t, "find/hidden-step", func() time.Duration {
+		m = stepFindLatency(t, m, keyMsg("n"))
+		v := m.viewer
+		position := selectedFindPosition(t, v)
+		if v.active.messages[position.message].Role != vault.RoleSystem ||
+			v.active.shown.reveal != (reveal{message: position.message, active: true}) ||
+			len(v.active.rows) != len(v.find.view.ownerProjection.rows) || !strings.Contains(ansi.Strip(m.View()), "[Away summary]") {
+			t.Fatal("the selected hidden occurrence is not the one revealed")
+		}
+		return 0
+	})
+
+	// A change of preference during the committed search is prepared by the
+	// worker and keeps the selected occurrence and the reading row.
+	position, reading := selectedFindPosition(t, m.viewer), m.viewer.findReadingAnchor()
+	plain := len(m.viewer.active.rows)
+	measureFindLatency(t, "find/filter-system", func() time.Duration {
+		m = stepFindLatency(t, m, keyMsg("s"))
+		v := m.viewer
+		rows := plain
+		if m.prefs.system {
+			rows += 99 * 3 // every other note: a header, its one line and a separator
+		}
+		if v.appliedPrefs() != m.prefs || len(v.active.rows) != rows || selectedFindPosition(t, v) != position ||
+			v.findReadingAnchor() != reading || !strings.Contains(ansi.Strip(m.View()), "[Away summary]") {
+			t.Fatalf("wrong rows, selection or reading position with system=%v", m.prefs.system)
+		}
+		return 0
+	})
 }

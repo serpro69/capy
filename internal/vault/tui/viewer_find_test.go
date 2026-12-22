@@ -22,7 +22,7 @@ func findTestViewer(t *testing.T, messages []vault.TranscriptMessage, width, hei
 	v := newViewerModel(DefaultStyles(), width, height)
 	v.sess = vault.Session{UUID: "find-test", Title: "Find test"}
 	v.ready = true
-	rt := renderTranscript(vault.PlatformClaudeCode, messages, v.styles, v.contentWidth())
+	rt := renderTranscript(vault.PlatformClaudeCode, messages, v.styles, v.contentWidth(), visibility{})
 	v.target = viewerTarget{kind: viewerTargetMain, scope: v.sess.UUID,
 		source: viewerTranscriptSource{session: v.sess.UUID, platform: vault.PlatformClaudeCode}}
 	v = v.setActive(rt, 0)
@@ -333,7 +333,7 @@ func TestAppFindAsyncSameSessionReopen(t *testing.T) {
 	old := first()
 	oldEpoch := m.viewer.find.epoch
 	var err error
-	m, err = m.openSession(m.viewer.sess.UUID, modeList, "", 0) // in-TUI opens pass full IDs
+	m, err = m.openSession(m.viewer.sess.UUID, modeList, nil) // in-TUI opens pass full IDs
 	require.NoError(t, err)
 	require.Greater(t, m.viewer.find.epoch, oldEpoch)
 	next, current := m.Update(keyMsg("/"))
@@ -463,7 +463,7 @@ func TestViewerFindReopenDuringRestore(t *testing.T) {
 			v = settleViewerFind(t, v, restore)
 			assert.False(t, v.find.view.plain)
 			assert.Empty(t, v.find.view.query)
-			expected := renderTranscript(v.activePlatform(), v.active.messages, v.styles, v.contentWidth())
+			expected := renderTranscript(v.activePlatform(), v.active.messages, v.styles, v.contentWidth(), visibility{})
 			assert.Equal(t, expected.rows, v.active.rows, "restore must prepare the actual current width")
 		})
 	}

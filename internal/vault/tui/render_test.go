@@ -13,7 +13,7 @@ func TestRenderTranscript_RowMapAndMarkers(t *testing.T) {
 	sess, files := sampleSession(t)
 	ids := sortedSubagentIDs(files)
 	msgs := vault.ParseTranscript(vault.PlatformClaudeCode, sess.RawJSONL, ids)
-	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80)
+	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80, visibility{})
 
 	require.Equal(t, len(msgs), len(rt.msgRowStart))
 	// Row starts are monotonically non-decreasing and the content has as many
@@ -33,7 +33,7 @@ func TestRenderTranscript_RowMapAndMarkers(t *testing.T) {
 func TestRenderTranscript_RowForLine(t *testing.T) {
 	sess, _ := sampleSession(t)
 	msgs := vault.ParseTranscript(vault.PlatformClaudeCode, sess.RawJSONL, nil)
-	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80)
+	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80, visibility{})
 
 	// Source line 3 is the final assistant message ("final answer"); its row must
 	// contain that body once we scroll there.
@@ -64,7 +64,7 @@ func TestRenderTranscript_QueuedUserHeaderAnnotated(t *testing.T) {
 		{Role: vault.RoleUser, Body: "normal turn"},
 		{Role: vault.RoleUser, Body: "in-flight turn", Queued: true},
 	}
-	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 0)
+	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 0, visibility{})
 
 	normalHdr := rt.rows[rt.msgRowStart[0]]
 	queuedHdr := rt.rows[rt.msgRowStart[1]]
@@ -83,8 +83,8 @@ func TestRenderTranscript_AssistantHeaderIsPlatformAware(t *testing.T) {
 		{Role: vault.RoleAssistant, Body: "hello"},
 		{Role: vault.RoleTool, Body: "out", ToolSummary: "exec_command ls"},
 	}
-	claude := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 0)
-	codex := renderTranscript(vault.PlatformCodex, msgs, DefaultStyles(), 0)
+	claude := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 0, visibility{})
+	codex := renderTranscript(vault.PlatformCodex, msgs, DefaultStyles(), 0, visibility{})
 	require.Equal(t, len(claude.rows), len(codex.rows))
 
 	assert.Contains(t, claude.rows[claude.msgRowStart[1]], "Claude")
@@ -106,7 +106,7 @@ func TestMarkerRow_ChildUUIDLabel(t *testing.T) {
 	row := st.markerRow(child, false)
 	assert.Contains(t, row, "subagent "+shortID(codexChildID)+": review")
 	assert.Contains(t, row, "(enter to open)")
-	rt := renderTranscript(vault.PlatformCodex, []vault.TranscriptMessage{child}, st, 80)
+	rt := renderTranscript(vault.PlatformCodex, []vault.TranscriptMessage{child}, st, 80, visibility{})
 	assert.Equal(t, row, rt.rows[0])
 	assert.Equal(t, st.markerRow(child, true), rt.focusedRows[0])
 
@@ -155,7 +155,7 @@ func TestRenderedTranscript_MarkerFromViewport(t *testing.T) {
 func TestRenderTranscript_LineForRowInvertsRowForLine(t *testing.T) {
 	sess, _ := sampleSession(t)
 	msgs := vault.ParseTranscript(vault.PlatformClaudeCode, sess.RawJSONL, nil)
-	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80)
+	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80, visibility{})
 
 	// For each message, the row it starts at maps back to its source line.
 	for i, m := range msgs {

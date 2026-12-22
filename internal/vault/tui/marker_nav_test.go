@@ -300,7 +300,7 @@ func TestRenderTranscript_MarkerRowsAreSingleLine(t *testing.T) {
 		// label is the spawn's task name / prompt and may carry newlines too.
 		{Role: vault.RoleSubagent, Body: "review the commit\nand report back", ChildUUID: codexChildID, Openable: true, SourceLine: 4},
 	}
-	rt := renderTranscript(vault.PlatformCodex, msgs, DefaultStyles(), 80)
+	rt := renderTranscript(vault.PlatformCodex, msgs, DefaultStyles(), 80, visibility{})
 
 	// An embedded newline would move later markers below their recorded rows.
 	for i, row := range rt.rows {

@@ -271,15 +271,84 @@ No open findings and nothing to index. The reviewers inspected source and attrib
 
 ## Task 5. Hide system text and reveal local hits
 
-- **Status:** pending
+- **Status:** done
 - **Depends on:** Task 2, Task 3
 - **Size:** M
 - **Can run in parallel with:** —
 - **Docs:** [Hide system text and reveal local hits](implementation.md#5-hide-system-text-and-reveal-local-hits)
 
-- [ ] 5.1 Add the `s` preference and an ordered visibility projection in `viewer.go` and `visibility.go`. Keep the full canonical scope and restore the nearest visible anchor.
-- [ ] 5.2 Bind plain search rows in `find_render.go` and `viewer_find.go` to canonical owners. Map both directions between ordered rows and canonical hit spans. Preserve one reveal and reject stale results.
-- [ ] 5.3 Test hidden system hits, exact and fuzzy selection, summary and body details, cancel, clear, same-width preference changes, resize and raw return. Find call B after the intervening edit.
+- [x] 5.1 Add the `s` preference and an ordered visibility projection in `viewer.go` and `visibility.go`. Keep the full canonical scope and restore the nearest visible anchor.
+- [x] 5.2 Bind plain search rows in `find_render.go` and `viewer_find.go` to canonical owners. Map both directions between ordered rows and canonical hit spans. Preserve one reveal and reject stale results.
+- [x] 5.3 Test hidden system hits, exact and fuzzy selection, summary and body details, cancel, clear, same-width preference changes, resize and raw return. Find call B after the intervening edit.
+
+### Execution context
+
+2026-12-22 · Started at `0fa05751f573e5b081709dd64f7eb261c36cc2a7` with Tasks 1–4 complete and no staged, unstaged or untracked changes. The viewer shows every decoded message. A system message comes only from a Claude `pr-link` or `away_summary` record. Codex decodes none. Both layouts already share the physical display order from Task 3, and plain find rows already map to canonical lines in both directions. A hit in a collapsed message opens the replaceable detail. Reuse checks compare scope and width only.
+
+**Observed on 2026-12-22.** `TestAppSystemPreference` failed before the change: the opening view painted every system note and no hint. The candidate works as follows.
+
+- **Preference.** The root model holds the one preference set and handles `s` beside its other viewer keys. Each viewer gets a copy. A suspended frame catches up in `restoreTarget`, which now compares the applied preferences as well as the width. A query or a rename editor takes `s` as text, and the list keeps its own `s`.
+- **Projection.** Both layouts keep every display element in order and mark the hidden ones. A hidden element paints no row and sits on the last row of the nearest preceding visible element, or on the first row. That row answers a reading anchor or a source-line jump addressed to a hidden message. A toggle keeps the top element and the reader's row within it.
+- **Reveal.** A frame has at most one. The worker selects the occurrence first, then builds the rows: a collapsed message still opens the detail, any other hidden owner is shown in place and a selection on a visible message reveals nothing. Each applied layout sets the frame's reveal. A draft without a selection keeps it and cancelling restores it. Clearing lands on the selected message and keeps it revealed, but only a message the rows on screen show. The reader's own scroll or marker jump that takes it fully off screen retires it after re-anchoring, and so does showing its category. A resize, a status, a cancelled draft or a restored frame never does.
+- **Stale work.** Layouts record their visibility, platform and width, and reuse checks compare them. A preference change during find reissues the request under a new layout identity. `cancelFind` and `restoreTarget` also refuse rows whose applied preferences differ from the current ones.
+- **Reader's place during find.** A request that re-prepares the plain view on screen lands on a place the controller holds: the top row's source position, its row distance below that position and whether the selected occurrence was on screen. The place is taken when the request is queued, or from a restored frame before the window is fitted to its old rows. The reader's own scrolling replaces it and a resize does not. It applies with the height at application. A width change voids it: a restored frame then resumes from its reading position alone and a committed view follows its occurrence like any resize. `n` and `N` pressed while only such rows are pending supersede that request.
+- **Global results, brought forward from Task 6.** Hiding system messages would otherwise open a global result beside its own text. The root now passes an explicit jump, nil for an ordinary opening. A result reveals the hidden message recorded on exactly its line, line zero included, in the main transcript or a sidecar. A line whose record the viewer does not show resolves to an earlier message and reveals nothing.
+- **Hint and empty state.** The help line leads with `s system off` or `s system on` only for a transcript that has system messages. A transcript whose messages are all hidden shows `no visible messages · s shows system messages`. Find and `c` stay usable there.
+- **5.3, call B.** `TestReaderPhysicalCalls` from Task 3 already finds call B after the intervening edit for both call kinds and still passes. Codex has no system message to hide beside it.
+
+**Timings on 2026-12-22.** Linux amd64, Intel i7-11800H, Go 1.27.2, CGO, temporary home, synthetic keys, GOMAXPROCS=2, 100×30. The frozen fixtures decode no system message, so `readerSystemFixture` adds one Claude away summary after each queued prompt: 800 records, 539500 bytes, SHA-256 `9da9397c1ef2df20d29698d62604375e765c7b454c8a983811a54423648c8f78`. `TestReaderSystemFilterLatency` toggles `s` 100 times from the middle of the transcript, steps `n` through 100 hits that each lie in another hidden message, and toggles `s` 100 times during that committed search. Each sample checks rows, selection and reading position. The first candidate rendered the whole transcript on every toggle and missed the limit in the tagged build. The candidate reuses the rows of every message both filters show. The rows below come from the third candidate (tracked patch `8728577e`). The final candidate changed only where a prepared result lands and was not timed again.
+
+| Action and build | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Filter, full render, FTS5 (first candidate) | 16.629 | 17.978 | 20.683 | 7195710 |
+| Filter, full render, Glamour (first candidate) | 99.519 | 103.296 | 117.418 | 47540403 |
+| Filter, reused rows, FTS5 | 0.993 | 1.440 | 1.996 | 993803 |
+| Filter, reused rows, Glamour | 0.976 | 1.435 | 2.388 | 863270 |
+| Hidden find step, FTS5 | 5.377 | 5.819 | 6.605 | 2608565 |
+| Hidden find step, Glamour | 5.511 | 5.984 | 9.578 | 2608504 |
+| Filter during committed find, FTS5 | 5.492 | 5.841 | 6.740 | 2614872 |
+| Filter during committed find, Glamour | 5.573 | 6.016 | 6.251 | 2614843 |
+
+A first reveal took 1.461 ms (FTS5) and 1.108 ms (Glamour) for the filter, and 14.217 and 13.168 ms for opening, typing and committing the hidden search. The existing checks ran in the same FTS5 run with unchanged fixture digests. Every 100 ms check passed and the largest of 96 classes was 29.921 ms.
+
+| Input and action | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Claude focus | 0.091 | 0.302 | 0.723 | 209070 |
+| Codex focus | 0.091 | 0.252 | 0.672 | 209590 |
+| Claude scroll | 0.093 | 0.260 | 0.615 | 209852 |
+| Codex scroll | 0.117 | 0.342 | 0.702 | 210128 |
+| Find cold projection | 10.770 | 11.642 | 16.714 | 5420226 |
+| Find selected resize | 10.587 | 11.367 | 15.158 | 4605548 |
+
+**Verification on 2026-12-22.** Same host and settings, captured execution. On the third candidate (tracked patch `8728577e`, new files `fd642cec`), `go test -count=1` and `go vet` passed for `./internal/vault ./internal/vault/tui` with `-tags fts5` and for the TUI with `-tags fts5,glamour`. Both packages passed `go test -race -count=1 -tags fts5,glamour -run 'Test(Prose|Transcript|Golden|ParseTranscript|Display|Codex(FileChange|Consumers|Decoder)|Reader|Viewer|AppFind|AppCopy|App_Copy|AppVisibility|AppSystem|AppGlobal|SystemRows|Refiltered)'`. Formatting and `git diff --check` were clean. On the final candidate (tracked patch `7e723d23`, new files `15abf198`), `go vet -tags fts5` was clean. The whole TUI suite passed in both builds before one last test was restructured, and `TestViewerFindVisibilityChange` passed afterwards. Twenty-one faults injected one at a time into the final production code each made a new test fail. A full rerun on the same final candidate then passed (run `ffd8cf8f-aae0-4e8d-9f55-d2cb1022b420`): `go test -count=1 -tags fts5 ./internal/vault ./internal/vault/tui`, `go test -count=1 -tags fts5,glamour ./internal/vault/tui`, `go vet` for both tag sets, formatting and `git diff --check`. The race selection and the latency checks were not rerun on the final candidate. Owner: the next task's implementer. Next action: run the race selection and the latency checks above before starting Task 6. The full repository suite, macOS and a real terminal were not run. No archive, index, export or MCP path changed.
+
+**Run store incident on 2026-12-22.** The host restarted at 13:24 local time while the first full verification run was in flight. That left two runs of this session unfinished and the owner's run store quarantined. The maintainer authorized the implementing agent to recover it in session. The agent stopped the session's only `capy serve`, reviewed the two-run plan and applied it with basis `host_restarted`: receipt `fd2940a4-0d48-4ca4-a63f-e18878f50a43`. A harmless captured command then passed. The working tree matched the candidate recorded before the restart. Later runs went through `capy execute`, because the session's MCP server stayed stopped.
+
+**Reviews on 2026-12-22.** Each review ran an isolated Claude role and a fresh Codex conversation through clink on the same checked evidence, continued in the same conversations for later candidates. Claude authored the task, so Codex is independent of the author. PAL had no API provider, agy was unavailable and Gemini is retired. Reviewers read source and attributed every test result to the implementing run.
+
+| Review | Claude role | Codex | Last candidate seen |
+| --- | --- | --- | --- |
+| Code quality | COMMENT, one P3 | REQUEST_CHANGES, one P2 | Third |
+| Behavior | COMMENT, one P3 | REQUEST_CHANGES, two P2 | Third |
+| Security and privacy | APPROVE | REQUEST_CHANGES, two P2 | Claude third, Codex first |
+
+- **First candidate.** Codex found that cancelling a draft opened over a pending preference change restored the old rows, that clearing a search in an all-hidden transcript revealed message zero, that a filter change could push a visible occurrence off screen, that a cancelled draft could retire a reveal, that a separator top row jumped to its header and that a global result opened beside its hidden text. The Claude roles confirmed three of them. All were traced in source and fixed. The security role asked for escape tests on the new system-text paths, now `TestSystemRowsEscapeControlSequences`.
+- **Second candidate.** Reviewers found the reading place measured at one width or height and applied at another, a pending result undoing later scrolling, line-zero results still hidden and a wheel step that retired a reveal without moving. All fixed.
+- **Third candidate.** Codex found that fitting a restored frame to a taller window lost its saved place and that `n` or `N` was dropped while filtered rows were pending. The Claude roles found that a resize over a pending restoration followed the occurrence. The final candidate fixes these.
+- **Accepted on 2026-12-22 (maintainer, in session).** Stop after three rounds and commit. The final corrections were therefore not reviewed, and the Codex security conversation saw only the first candidate. Its two findings are the first two listed above. Task 24 reviews the complete feature.
+
+**Declined, 2026-12-22.**
+
+- **Cancel after a resize.** Codex asked that a draft cancelled after a width change keep a previously visible occurrence on screen. `TestViewerFindCancelAfterResize` pins the existing contract: the reading position wins even when the occurrence falls below the window. Unchanged.
+- **Rows per hidden step.** A step onto another hidden message rebuilds the plain projection in the worker: 9.6 ms at most and 2.6 MB on the workload. Not optimized. Multi-megabyte transcripts were not measured.
+
+**Known limits and follow-up, 2026-12-22.**
+
+- **For Task 6.** Explicit jump provenance and the exact-line reveal are done, line zero included. Still open: opening a collapsed exact source group as a detail and same-line anchors. `jumpTo` assumes a freshly loaded frame with no search, which holds for its only caller. Its loop over parent frames cannot run there. Owner: whoever implements Task 6. Verified by its tests.
+- **For Task 7.** Visibility is decided per canonical message: `skip`, the header reuse in `refiltered` and `reveal` all assume it. Marker focus stays a position index, which holds only while no marker can be hidden. A tool detail and the detail projection are laid out under the preferences, so an opened detail would lose its rows once tools can be hidden. Owner: whoever implements Task 7. Verified by extending `TestRefilteredMatchesFreshLayout` and by its detail tests.
+- **For Task 11.** During a committed search the filtered rows come from the worker, so the previous rows stay painted and copyable until the result applies. `refilter` renders newly shown messages on Update, which is cheap for system text only. Owner: whoever implements Task 11. Verified by its held-worker tests.
+- **For Task 18.** `docs/reference/vault.md` does not yet describe `s`, the hidden default or the reveal. Describe `s` as a reading filter: hidden text stays in search, the raw view and exports.
+- **Inherited, not changed.** The fuzzy picker header prints the scope, built from the session ID and sidecar path, without `terminal.EscapeField` (`find_picker.go`, `findPickerView`). A merged session ID cannot carry control characters, because `validatePathComponent` rejects them. Sidecar paths were not checked. Plain find, the picker and the raw view also escape with their own code. Owner: unassigned. Next action: escape the displayed scope and decide whether to share one escaping policy. Verified by a hostile scope in `escape_test.go`.
 
 ## Task 6. Open hidden global results
 
