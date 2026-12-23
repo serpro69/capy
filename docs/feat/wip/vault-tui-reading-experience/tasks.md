@@ -531,22 +531,126 @@ All corrections were verified by the runs and the fault injection above. No revi
 
 ## Task 8. Expand a group
 
-- **Status:** pending
+- **Status:** done
 - **Depends on:** Task 7
 - **Size:** M
 - **Can run in parallel with:** —
 - **Docs:** [Expand a group](implementation.md#8-expand-a-group)
 
-- [ ] 8.1 Build runs in physical viewer order in `visibility.go`. Apply the design's exact name mapping, including other and result-only groups. Count linked input once.
-- [ ] 8.2 Add grouped mode to `t` and an expandable, single-row header in `render.go` and `viewer.go`. Preserve individual detail markers and explicit expansion independently of reveals.
-- [ ] 8.3 Test hidden → grouped → full cycling, two groups, unknown tools, hidden boundaries and search through a collapsed group.
-- [ ] 8.4 Reproduce the ordering in `internal/vault/codex_changes_legacy_test.go` through the TUI. Check two groups around an edit, a hidden system boundary, and shell commands without inference from arguments. Task 17 checks `d` and `p` together.
+- [x] 8.1 Build runs in physical viewer order in `visibility.go`. Apply the design's exact name mapping, including other and result-only groups. Count linked input once.
+- [x] 8.2 Add grouped mode to `t` and an expandable, single-row header in `render.go` and `viewer.go`. Preserve individual detail markers and explicit expansion independently of reveals.
+- [x] 8.3 Test hidden → grouped → full cycling, two groups, unknown tools, hidden boundaries and search through a collapsed group.
+- [x] 8.4 Reproduce the ordering in `internal/vault/codex_changes_legacy_test.go` through the TUI. Check two groups around an edit, a hidden system boundary, and shell commands without inference from arguments. Task 17 checks `d` and `p` together.
 
 ### Carried from earlier tasks
 
 - **From Task 3, 2026-12-22.** Decide whether a summary-less call counts as an invocation. It has no row in any mode today. A group or copy target must never start on one, because `CallText` then returns an empty string. Owner: whoever implements Task 8. Verified by its grouping tests.
 - **From Task 6, 2026-12-22.** The saved frame focuses the marker by its position, which is none when the standing message sits inside a collapsed group. Focus must land on the group header. Owner: whoever implements Task 8. Verified by its grouping tests.
 - **From Task 7, 2026-12-22.** `toolMode.next` cycles hidden and full: insert grouped between them and give it a label. `readerPrefs.showsCalls`, `readerPrefs.shows`, `hidesAny` and the `joins` closure of `newTranscriptLayout` treat every mode but hidden as showing each call. A collapsed group hides its members again, so each needs the grouped case. A reveal names a message or one call (`reveal.part`): decide how a hit inside a collapsed group shows it. A marker that `t` hides loses the focus, and the design wants explicitly opened groups remembered across `t` cycles. `newTranscriptLayout` forms runs, decides visibility and emits elements in one function: split run formation from visibility when grouping adds a third case. Owner: whoever implements Task 8. Verified by its grouping tests and by adding grouped mode to `TestRefilteredMatchesFreshLayout`.
+
+### Execution context
+
+2026-12-23 · Started at `46414ca45bdea47a1918dcad014cc8713e94e9ed` with Tasks 1–7 complete and no staged, unstaged or untracked changes. `t` cycled hidden and full. `go test -count=1 ./internal/vault/tui` passed on that revision with `-tags fts5` (run `800f5d7d-ad53-439b-9869-36368ea6121f`) and with `-tags fts5,glamour` in a detached worktree of it (run `3c955bcf-193a-43d2-a10f-1fb00aff9f62`). The host now has Go 1.27.5, where earlier tasks record 1.27.2.
+
+**Observed on 2026-12-23.** With the production change in place and before any test was touched, three existing tests failed: `TestAppToolsPreference`, `TestAppToolsOnlyTranscript` and `TestAppToolsFollowReader` press `t` once and expect full mode. They now press until full (`cycleTools`) and keep their assertions. The final candidate works as follows.
+
+- **Mode.** `t` cycles hidden, grouped and full. The hint reads `t tools off`, `t tools grouped` or `t tools full`.
+- **Runs.** A run is a maximal sequence of tool activity in physical display order: call rows, the inputs linked from them and tool messages that are no edit. A prompt, prose, an edit, a system message or a launch ends a run, also when a filter hides it. Runs are formed after the Codex line sort and before any filter, so a run spans entries and never changes with a preference, a reveal or an open group. `groupKey` names a run by its first and its last member.
+- **Header.** Grouped mode puts one synthetic row before each run: `▸ 12 tool calls · 5 reads · 3 searches · 4 commands  (enter to expand)`. Names map to categories exactly as the [design table](design.md#visibility-and-grouping) lists them, by the decoded call name alone. A linked input or a result adds no call. A run without a call reads `N tool results`. The row holds no transcript text.
+- **Toggle.** A header is a marker like any other. Enter opens its group in place and enter again closes it. The header keeps the focus and its row, and shows `▾` and `(enter to collapse)` while open, `▶` or `▼` under the focus. An open group shows what full mode shows, with each member's own marker. The frame keeps its open groups through every tool mode, and a sidecar or a detail starts with none.
+- **Search.** Header text is in no corpus. A hit inside a closed group shows the element it lies in below the closed header, by the frame's one reveal, and opens no group. A hit in a collapsed result opens its detail as before. The plain view shows headers as structural rows and enter toggles a group there too: the worker prepares the rows again.
+- **Reveal and groups.** A toggle retires the reveal when the reader's open groups, with the preferences, show everything it covers, before or after the toggle (`revealShownBy`). The reader made that text visible themselves, so closing the group hides it with the rest. A committed search reveals its selected occurrence again with the rows it prepares.
+- **Reading position.** A header has a position of its own (`findGroup`): that of its first member, marked as the header. Every relayout resolves it to the header, or to the first member where the rows have no header: a toggle, another filter, a width change, a restored frame and a draft cancelled after a resize. A search started on a header begins at what the header stands for. A member that closes under the reader gives its place to the header. In the plain view a structural row below the first row of its element is anchored to that element, not to the heading of its message, so the separator below an answer stays put when a group of calls above it opens.
+- **Rows that await the reader.** Rows are neither copied nor opened, and a header on them does not toggle, unless they were laid out under the frame's current preferences, open groups and reveal (`rowsFollowReader`). A tool detail always qualifies. Normal rows are replaced on the key that changes them, also while a draft or pending search work stands over them (`applyChoices`). Rows of the plain view are replaced when the worker delivers.
+- **Copy.** `c` on a header sends nothing and reports `a tool group has no text to copy · ]/[ and enter expand it`, or `· its rows are below it` for an open group.
+- **Structure.** `newTranscriptLayout` now calls `addEntry`, `addWhole` and `addCall` for the elements, `visibility.interrupts` for the question the `joins` closure answered, `groupTools` for the runs and `markEnds` for the ends. Markers stay `[]int`: a header is `groupMarker(position in groups)`, which is `-2` or less, so `-1` still means no marker.
+
+**Carried notes, discharged on 2026-12-23.**
+
+- **From Task 3.** A call without a summary is no invocation for a group. It has no element, so it is no member, is not counted and starts no group or copy target. `TestViewerToolGroupSilentCall` and `TestViewerToolGroupNames` pin this.
+- **From Task 6.** `markerOf` resolves a message to its own marker, or to the header of the closed group that hides it. `openSourceDetail` and the focus transfer in `withLayout` use it. A global result on a collapsed result inside a closed group reveals the result first, as in hidden mode, so the saved frame focuses the result's marker. When the reader scrolls it away the focus lands on the header (`TestViewerJumpIntoClosedGroup`).
+- **From Task 7.** `showsCalls` is true in full mode only, so `shows`, `hidesAny` and `revealFor` treat grouped mode as hiding. In grouped mode every call with a row or a detail splits the prose around it, because a header or a launch is painted there. The element order of grouped mode is therefore that of full mode plus the headers. `TestRefilteredMatchesFreshLayout` crosses grouped mode, each group opened alone, all of them and the reveals inside closed groups: 38 filters for the Claude cases and 32 for Codex.
+
+**Decided by the implementing agent, open to the maintainer.** The plan does not settle these.
+
+- A summary-less call is not counted, as above. Counting it would announce more calls than an open group shows.
+- At a width that cannot hold the header, the hint goes first and then the whole breakdown. A partial breakdown would not add up to the total.
+- A header closes the entry of its first member when nothing later of that entry is shown. The blank separator then follows the header whether the group is open or closed. Without this the header moved one row on every toggle, which a later mouse click on the same cell would miss.
+- A focused marker that becomes hidden inside a closed group passes the focus to that group's header.
+- A hit inside a closed group does not open the group. The reveal in grouped mode is computed without consulting open groups, so it can name an element an open group already shows. That changes no row, and the next toggle of that group retires it.
+- An `Edit` call is one `other` call. A Claude edit therefore reads `▸ 1 tool call · 1 other` above its `▸ Edit … (+a −b)` marker.
+- While rows await the frame's reveal, enter on a header does nothing. The window lasts until the worker delivers.
+
+**Timings on 2026-12-23.** Linux amd64, Intel i7-11800H, Go 1.27.5, CGO, temporary home, synthetic keys, GOMAXPROCS=2, 100×30, frozen fixtures with unchanged digests, 100 samples per class through root Update and View, on the final candidate (run `1da1afb5-0ee5-462c-bdf9-93681852ddcc`). `TestReaderToolsLatency` now cycles the three modes from the middle of each transcript, opens and closes the nearest group, repeats that with the other 199 groups open and again in a committed search, then steps the hidden-call search as before. Each fixture has 200 groups. Every sample checks rows, markers, the reading anchor and the top row, and for a toggle the focus, the header's row and the window.
+
+| Class and build | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Tools cycle, Claude, FTS5 | 1.709 | 2.296 | 2.543 | 1219569 |
+| Tools cycle, Codex, FTS5 | 1.725 | 2.264 | 2.434 | 1246809 |
+| Tools cycle, Claude, Glamour | 1.513 | 2.127 | 2.305 | 1088056 |
+| Tools cycle, Codex, Glamour | 1.691 | 2.252 | 2.520 | 1051893 |
+| Group toggle, Claude, FTS5 | 1.588 | 2.231 | 2.627 | 1407545 |
+| Group toggle, Codex, FTS5 | 1.704 | 2.305 | 2.573 | 1434151 |
+| Group toggle, Claude, Glamour | 1.566 | 2.104 | 2.246 | 1270790 |
+| Group toggle, Codex, Glamour | 1.720 | 2.279 | 2.472 | 1206219 |
+| Group toggle, 199 others open, Claude, FTS5 | 2.015 | 2.519 | 2.891 | 1523492 |
+| Group toggle, 199 others open, Codex, FTS5 | 2.194 | 2.652 | 2.843 | 1537904 |
+| Group toggle, 199 others open, Claude, Glamour | 2.008 | 2.675 | 3.301 | 1378569 |
+| Group toggle, 199 others open, Codex, Glamour | 2.105 | 2.669 | 2.848 | 1415043 |
+| Group toggle in a committed search, Claude, FTS5 | 5.691 | 6.122 | 6.540 | 2729072 |
+| Group toggle in a committed search, Codex, FTS5 | 5.540 | 5.924 | 6.195 | 2695283 |
+| Group toggle in a committed search, Claude, Glamour | 5.830 | 6.545 | 7.647 | 2729064 |
+| Group toggle in a committed search, Codex, Glamour | 5.603 | 6.033 | 6.982 | 2695273 |
+| Hidden call step, Claude, FTS5 | 4.958 | 5.423 | 5.924 | 2442334 |
+| Hidden call step, Codex, FTS5 | 4.786 | 5.149 | 5.687 | 2410307 |
+| Hidden call step, Claude, Glamour | 5.055 | 6.197 | 6.351 | 2442300 |
+| Hidden call step, Codex, Glamour | 4.832 | 5.397 | 7.948 | 2410267 |
+| System filter, FTS5 | 1.255 | 1.866 | 1.998 | 1136589 |
+| Claude focus, FTS5 | 0.091 | 0.561 | 1.260 | 209150 |
+| Codex focus, FTS5 | 0.092 | 0.550 | 0.973 | 209672 |
+| Claude scroll, FTS5 | 0.093 | 0.507 | 1.349 | 209932 |
+| Codex scroll, FTS5 | 0.094 | 0.510 | 1.061 | 210206 |
+| Jump to a hidden line, FTS5 | 0.922 | 1.444 | 1.795 | 916218 |
+| Jump opening a detail, FTS5 | 0.928 | 1.343 | 1.486 | 936489 |
+| Open from the list, FTS5 | 17.872 | 18.841 | 19.196 | 10853888 |
+| Open from the list, Glamour | 84.716 | 89.745 | 95.132 | 51180290 |
+
+A first change to grouped mode took 2.5–2.6 ms, a first change to full 2.3–2.7 ms and a first expansion 1.6–2.2 ms. A toggle lays the transcript out again and reuses the rows of every unchanged element. Every 100 ms check passed in both builds. The largest of the limited classes was an existing fuzzy edit: 39.684 ms (FTS5) and 31.688 ms (Glamour). Opening has no limit until Task 11: opening a result on a hidden line peaked at 108.766 ms in the Glamour build. No run of the base under the same conditions was made, so these are not compared with Task 7.
+
+The first latency run failed (run `d6ebdbff-79ed-4de4-bb9b-f5317787b516`): the new toggle check assumed the focused header is the top row, which holds only when the focus had to scroll to it. The check now records the window and expects it unchanged. No production code changed for it.
+
+**Verification on 2026-12-23.** Same host and settings, captured execution, on the final candidate (tracked patch `f1b4d86d`, new file `af64dfc0`, run `1da1afb5-0ee5-462c-bdf9-93681852ddcc`): `go test -count=1 -tags fts5 ./internal/vault ./internal/vault/tui` and `go test -count=1 -tags fts5,glamour ./internal/vault/tui` passed. `go vet` was clean for `./internal/vault ./internal/vault/tui` with `-tags fts5` and for the TUI with `-tags fts5,glamour`. `git diff --check` was clean. Both packages passed `go test -race -count=1 -tags fts5,glamour -run 'Test(Prose|Transcript|Golden|ParseTranscript|Display|Codex(FileChange|Consumers|Decoder|Calls)|Reader|Viewer|AppFind|AppCopy|App_Copy|AppVisibility|AppSystem|AppGlobal|AppTools|AppToolGroup|ToolGroup|OpenGroups|SystemRows|ToolRows|ToolsKeep|PartAt|Refiltered|SourceGroup|AppFrames|Find(Corpus|Exact|Text))'`. Ninety-eight faults injected one at a time into the changed production code, the corrections among them, each made a test fail in that run. Earlier passes left survivors after each round of changes: seven and two build-only on the first candidate, then one to three per correction. Each led to a test, or to simpler code where no input could tell the fault apart. The full repository suite, macOS and a real terminal were not run. No archive, index, export or MCP path changed.
+
+**Formatting.** The gofmt of Go 1.27.5 reports `visibility_test.go` for the `hiddenFindMessages` literal, which the starting revision already has in that form. Not changed here. Owner: unassigned. Next action: run `gofmt -w internal/vault/tui/visibility_test.go` in a change of its own, or with the next task that edits the literal. Verified by `gofmt -l internal/vault/tui` printing nothing.
+
+**Reviews on 2026-12-23.** Each of the three reviews ran an isolated Claude role and a fresh Codex conversation through clink on the same checked copies of the first candidate (tracked patch `c85f2be2`, new file `9af58e32`). Claude authored the task, so Codex is independent of the author. Its provider is assumed from the shipped client name. PAL had no API provider, agy was unavailable and Gemini is retired. Codex returned its file reads for criteria and targets in every conversation. Reviewers read source and attributed every test result to the implementing run. The six first dispatches overlapped instead of running one review after another: each reviewer read the copies, not the worktree. The Codex conversations were continued for the corrected candidates, because the corrections added a position kind that runs through search order, row lookup and restoration, and changed when normal rows are replaced under pending search work. Neither was in the first reviewers' coverage.
+
+| Review | Claude role, first candidate | Codex, first candidate | Codex, later candidates |
+| --- | --- | --- | --- |
+| Code quality | COMMENT, four P3 | REQUEST_CHANGES, one P1 and two P2 | Two follow-ups. Its first three and next three findings resolved, one more P2 on the last candidate it saw (`ee14e6da`) |
+| Behavior | COMMENT, two P3 | REQUEST_CHANGES, two P2 | Two follow-ups. Its first two resolved, one P3 withdrawn as inherited, one P3 resolved, one P2 on the last candidate it saw (`3429f521`) |
+| Security and privacy | COMMENT, one P3 | REQUEST_CHANGES, two P2 | Two follow-ups, on `d6625828` and on the final `f1b4d86d`. Two of its three findings resolved, one P2 kept open for the maintainer |
+
+1. **Stale normal rows under pending search work (Codex quality P1, Codex security P2, Claude security P3).** A fuzzy row accepted and not yet prepared, or a draft cancelled after a resize, leaves search work pending over the normal view. A group closed or a mode changed then reissued that work and left the old rows painted, copyable and openable: the gate required the plain view. The cause predates the task (`rowsAwaitPrefs` and the same branch of `setPrefs`), and the group toggle was a second trigger. Fixed: `applyChoices` replaces normal rows on the key and the gate covers both views. `TestViewerGroupToggleUnderPendingFind` holds both kinds of pending work.
+2. **An open header lost on a width change (all four quality and behavior reviewers).** The header's anchor was its first member's, which is one row below an open header. Fixed by the header's own position, above.
+3. **A reveal kept after the reader opened its group (all four quality and behavior reviewers).** Closing the group again left the revealed call under the closed header. The [plan](implementation.md#5-hide-system-text-and-reveal-local-hits) retires a reveal that is explicitly made visible. Fixed by `revealShownBy`.
+4. **Marker encoding (Claude quality P3).** `groupMarker(0)` was `-1`, the package's value for no marker. Fixed: `-2 - position`.
+5. **Copy hint on an open group (Claude quality P3).** It said to expand. Fixed.
+6. **Found in the corrections by the Codex follow-ups, all fixed.** A header before a result-only group ordered after that result's summary, so a search started there skipped the first result. The reveal retirement read the rows' flags, which a frame restored behind a detail does not have yet. The plain view's saved row distance ran past a header whose separator had moved. A detail that a cleared search leaves open was refused a copy until its normal rows arrived. A reveal retired by a clear kept authorizing copy of its rows until the normal rows arrived: the freshness check compared preferences and groups, not the reveal.
+7. **A separator below an answer, with a group of leading calls opening above it in a committed search (Codex quality P2 and behavior P2, on their last candidates).** The plain view anchored that separator to the message heading, so the reader moved by the rows the group added. The same holds at the base for `t` in a committed search. Fixed in the final candidate: the separator is anchored to its own element. Neither Codex conversation saw this correction. It was verified directly: `TestViewerFindGroupToggle` holds the separator in both directions, the heading row and a row of text in prose that a mode change splits, and six faults injected into those lines each fail it.
+
+Nothing else was re-reviewed after the final candidate. One systemic finding was indexed as `kk:review-findings:vault-tui-reading-experience:pending-find-freshness-gate`.
+
+**Evidence requests.** The Claude quality reviewer asked for the other consumers of `markers`: a search of the package's production files found none outside the reviewed files. Codex security asked for `actions.go`, `render_glamour.go` and `escape_test.go`, received them and reported the clipboard destination checks and the Markdown output validation as established. The Claude behavior and security reviewers' optional requests (`codex_changes_legacy_test.go`, `render_glamour.go`, `escape_test.go`) were not supplied. Neither verdict depended on them, so the Claude behavior reviewer's conclusion on 8.4 rests on the fixture in `TestViewerToolGroupsAroundCodexEdit` alone.
+
+**Declined or deferred, 2026-12-23.**
+
+- **Rows of a closed group stay painted during a committed search until the worker delivers (Codex security P2, kept open by the reviewer).** Moved to [Open decisions](#open-decisions) under Task 24 and recorded under [Task 11](#task-11-reflow-without-blocking-navigation).
+- **A width change returns the reader to the first row of the element they were on (Codex behavior P3, withdrawn by the reviewer as inherited).** That holds for every element at the base, and now for a header and the separator below it. Recorded under [Task 11](#task-11-reflow-without-blocking-navigation).
+- **A root-level `c` in the retired-reveal test (Codex security, suggestion).** `TestViewerFindThroughClosedGroup` checks `showsTranscript`, which `c` consults first. Not added. Owner: unassigned. Next action: drive `c` through the root model with a clipboard buffer in that scenario if the guard moves. Verified by an empty buffer.
+- **`openGroups.has` is a linear scan (Codex quality, observation).** Measured instead of changed: a toggle with 199 other groups open took 3.3 ms at most.
+
+**Known limits and follow-up, 2026-12-23.** Follow-up for later tasks is recorded in those tasks: [Task 9](#task-9-filter-edits-independently), [Task 10](#task-10-style-and-filter-progress-and-times), [Task 11](#task-11-reflow-without-blocking-navigation), [Task 12](#task-12-reuse-layouts-when-switching-modes), [Task 14](#task-14-style-the-conversation), [Task 16](#task-16-browse-prompts-and-help), [Task 18](#task-18-verify-the-keyboard-reader), [Task 20](#task-20-activate-mouse-targets), [Task 21](#task-21-copy-displayed-selections) and [Open decisions](#open-decisions) under Task 24.
 
 ## Task 9. Filter edits independently
 
@@ -563,6 +667,7 @@ All corrections were verified by the runs and the fault injection above. No revi
 
 - **From Task 4, 2026-12-22.** An opened detail has `Edit` set and `Collapsed` cleared. The `d` filter must keep an explicitly opened detail visible and edit jumps must skip tool-only detail frames. Owner: whoever implements those tasks. Verified by their own detail-frame tests.
 - **From Task 7, 2026-12-22.** An opened detail already shows its message under every preference (`visibility.detail`), so the first half of the note above holds once `d` exists. `readerPrefs.shows` returns true for every edit: add the edit preference there. The hint and the empty state name only the toggles that change rows (`hasTools`, `hasSystem`): add edits. Owner: whoever implements Task 9. Verified by its detail and empty-state tests.
+- **From Task 8, 2026-12-23.** Group boundaries do not depend on a preference: `isToolActivity` reads the message, so an edit that `d` hides still ends a run and leaves two headers with nothing between them. A header closes the entry of its first member, and an edit marker has no separator of its own: check the rows around a hidden edit. Owner: whoever implements Task 9. Verified by a grouped case in its tests. Task 17 covers the full matrix.
 
 ## Task 10. Style and filter progress and times
 
@@ -580,6 +685,7 @@ All corrections were verified by the runs and the fault injection above. No revi
 ### Carried from earlier tasks
 
 - **From Task 7, 2026-12-22.** A run of prose is always shown: `newTranscriptLayout` creates it without consulting a preference, and `revealFor` reveals calls only. Hiding commentary must mark the prose runs of a commentary entry hidden while its calls keep their own decision, give a hit in hidden prose a reveal, and keep `copyText` from copying prose the reader hid. The Claude security reviewer of Task 7 named this as the place where filtered prose would otherwise paint. Owner: whoever implements Task 10. Verified by its mixed-entry tests and by adding the preference to `TestRefilteredMatchesFreshLayout`.
+- **From Task 8, 2026-12-23.** A run of prose is an element whether or not it is shown, so hidden commentary still ends a run of tool activity. Keep that when `p` marks a prose run hidden. In grouped mode a header then stands directly below the header of the previous message, and `markEnds` lets a header close an entry that shows nothing else. Owner: whoever implements Task 10. Verified by a grouped case in its mixed-entry tests.
 
 ## Task 11. Reflow without blocking navigation
 
@@ -598,6 +704,9 @@ All corrections were verified by the runs and the fault injection above. No revi
 - **From Task 7, 2026-12-22.** The note above now covers tool activity, which is hidden far more often. Task 7 closed two of its consequences: rows that await new preferences are neither copied nor opened (`rowsAwaitPrefs`), and clearing a search over them reveals only a selected occurrence. Still open, and found by the Codex behavior and security reviews of Task 7: those rows stay painted until the worker delivers, one round trip of 6–14 ms on the 10,000-line workload. Next action: remove newly hidden rows from the frame on the key that hides them, as the Task 11 table requires, and hold a worker in a test to check the intermediate frame. `refilter` also renders on Update the prose a mode change joins or splits. That is Markdown in the tagged build and has no observed input: no assistant message with several text parts was found (Task 3). The `t` cycle took 3.3–5.1 ms at most. Owner: whoever implements Task 11.
 - **From Task 6, 2026-12-22.** Opening lays the session out on Update: about 20 ms in the FTS5 build and 90–114 ms in the Glamour build on the 10,000-line fixture, from the list and from a result alike. An asynchronous opening must resolve the requested jump, its reveal and its detail against the first prepared layout. Owner: whoever implements Task 11. Verified by rerunning `TestReaderJumpLatency` and by its held-worker tests.
 - **From Task 6, 2026-12-22. Inherited.** `jumpTo` returns through any parent frames before it jumps. Only tests reach that loop: the root calls it on a freshly loaded session. Owner: whoever implements Task 11. Next action: when the opening resolves its jump against the first prepared layout, delete the loop with the two tests that exercise it (`TestViewer_JumpToMainLineWhileInSubagentReturns` and the "global jump from nested detail" case of `TestViewerTargetsNested`), or keep it if an already loaded viewer can then receive a jump. Verified by the remaining jump tests.
+- **From Task 8, 2026-12-23.** Opening or closing a group during a committed search prepares the plain rows again in the worker, as a preference change does (`applyChoices`). The old rows stay painted until the result applies, and `rowsAwaitReader` keeps them from being copied or opened. Remove the members of a group from the frame on the key that closes it, with the rows the note above covers. Owner: whoever implements Task 11. Verified by its held-worker tests.
+- **From Task 8, 2026-12-23.** Two more places paint rows of an earlier filter until the worker delivers, both found by the Codex security review of Task 8. A reveal retired by a clear stays painted on the plain rows. `restoreTarget` returns a frame that was suspended with a normal restoration pending without refiltering it, so a preference changed elsewhere shows on it only when the worker delivers. Copy, enter and toggles are refused on all such rows (`rowsFollowReader`). Owner: whoever implements Task 11. Verified by its held-worker tests.
+- **From Task 8, 2026-12-23.** A width change restores the reader to the first row of the element they were on: `rewrap` takes `findReadingAnchor` and `rowForAnchor` returns the element's row. That is so for every element since before this feature, and now for a group header and the separator below it. The plan asks for the element and its row delta. Owner: whoever implements Task 11. Verified by a resize from the separator below a closed header and from a later row of a long answer.
 
 ## Task 12. Reuse layouts when switching modes
 
@@ -614,6 +723,7 @@ All corrections were verified by the runs and the fault injection above. No revi
 ### Carried from earlier tasks
 
 - **From Task 7, 2026-12-22.** `refiltered` reuses rows by `elementKey` (message and part range), which also decides whether a run is literal or Markdown. The key has no width, mode or style: a layout is reused only for the same messages, platform, styles and width. Add the rendering mode to the key, or drop the rows, when `m` lands. `TestToolsKeepProseIdentity` pins that prose no shown call splits keeps one key in both tool modes. When a mode change joins or splits the prose of one message, the reader's row is restored to the element and clamped, not to the same line. Owner: whoever implements Task 12. Verified by its layout-call counts.
+- **From Task 8, 2026-12-23.** A group header is rendered on every layout and never reused: it has no key of its own and shares `elementKey` with its first member, so the reuse map skips headers (`layoutTranscript`). In grouped mode every call with a row splits the prose around it, as in full mode, so prose of a mixed message is literal there. `groupRows` depends on the width. Owner: whoever implements Task 12. Verified by its layout-call counts in grouped mode.
 
 ## Task 13. Pan intact code and tables
 
@@ -638,6 +748,10 @@ All corrections were verified by the runs and the fault injection above. No revi
 
 - [ ] 14.1 Style prompts, assistant continuations, progress and monochrome cues in `styles.go` and `render.go`. Apply the terminal palette to Markdown and highlighting.
 - [ ] 14.2 Check the mockup at 100×30 and 40×9 with ANSI colors and no color. Keep borders and status text outside copy.
+
+### Carried from earlier tasks
+
+- **From Task 8, 2026-12-23.** A group header whose first call heads an entry stands directly above that entry's heading, with no blank row between them, and a header that closes an entry is followed by the entry's separator. The Claude behavior reviewer of Task 8 noted the first as cosmetic. Decide the spacing around headers with the rest of the conversation styling. A header must keep its row when its group is toggled (`markEnds`). Owner: whoever implements Task 14. Verified by its mockup comparison in grouped mode.
 
 ## Task 15. Jump by turn and edit
 
@@ -668,6 +782,10 @@ All corrections were verified by the runs and the fault injection above. No revi
 - [ ] 16.1 Implement `outline.go` using `find_fuzzy.go` and the picker window conventions. Browse all prompts on empty input. Match full prompts, keep chronological turn numbers and handle accept or cancel without stale selection.
 - [ ] 16.2 Route input through `app.go`, including `o` and `?`. Add scrollable contextual help and a compact footer in `viewer.go`.
 - [ ] 16.3 Test truncated and duplicate prompts, overlay resize, narrow and monochrome terminals, action keys during input and cancelling above an active find.
+
+### Carried from earlier tasks
+
+- **From Task 8, 2026-12-23.** Help must name the three tool modes and say that enter on a group header opens or closes the group. The help line already reads `]/[ marker · enter open` whenever a header exists. Owner: whoever implements Task 16. Verified by its help tests.
 
 ## Task 17. Ship Markdown by default
 
@@ -703,6 +821,7 @@ All corrections were verified by the runs and the fault injection above. No revi
 - **From Task 5, 2026-12-22.** `docs/reference/vault.md` does not yet describe `s`, the hidden default or the reveal. Describe `s` as a reading filter: hidden text stays in search, the raw view and exports.
 - **From Task 6, 2026-12-22.** Document that a global result on a collapsed result opens its detail and that back returns to its marker. Describe the behavior as implemented. The multi-result case stays an [open decision](#open-decisions) until Task 24.
 - **From Task 7, 2026-12-22.** `docs/reference/vault.md` still describes call summaries, results and the `exec · input` and `apply_patch · output` markers as always shown. Document `t`, the hidden default and what counts as tool activity. Hidden text stays in search, the raw view and exports. Describe the reveals: a hit shows one hidden call or result in place until the reader leaves its message, a global result shows everything recorded on its line, and the frame behind a search-opened detail keeps that marker. An opened detail ignores the preferences, and `t` pressed inside one changes the preference without a hint there.
+- **From Task 8, 2026-12-23.** Document grouped mode in `docs/reference/vault.md`: the cycle hidden, grouped, full, the header text and its categories by tool name, enter on a header, that a frame remembers its open groups through the cycle, that a hit inside a closed group shows only its own element, and that `c` on a header copies nothing. Add the group toggle to the recorded keyboard classes.
 
 ## Task 19. Route wheel events
 
@@ -727,6 +846,10 @@ All corrections were verified by the runs and the fault injection above. No revi
 - [ ] 20.1 In `app.go` and `viewer.go`, translate visible coordinates into marker and outline identities. Reuse keyboard actions only on stationary release over the original target.
 - [ ] 20.2 Test scrolled and unfocused targets, blocked clicks behind overlays, stale release after resize and a drag beginning on a marker.
 
+### Carried from earlier tasks
+
+- **From Task 8, 2026-12-23.** A click on a group header must toggle that header, not the focused marker: `openFocusedMarker` acts on the focus, and `toggleGroup` takes the key of any group. A header keeps its row when toggled, so a second click on the same cell closes it. During a committed search the rows change only when the worker delivers: drop a pending click then, as for any layout replacement. Owner: whoever implements Task 20. Verified by a click on an unfocused header, twice.
+
 ## Task 21. Copy displayed selections
 
 - **Status:** pending
@@ -739,6 +862,10 @@ All corrections were verified by the runs and the fault injection above. No revi
 - [ ] 21.2 Route a completed drag and `c` through `app.go` and `actions.go`. Send one OSC-52 request, ignore superseded errors and retain the highlight through current status updates.
 - [ ] 21.3 Check exact displayed bytes, reverse and multiline drags, Unicode, escaped controls, no hidden text, cancellation on pan or reflow, repeat copy and original Markdown without a selection.
 - [ ] 21.4 Use `requestCopy` on both paths. Verify automatic and explicit requests are suppressed with terminal stdout and redirected stderr, including file and pipe cases.
+
+### Carried from earlier tasks
+
+- **From Task 8, 2026-12-23.** A group header is synthetic displayed text with no message behind it. Decide whether a drag over it selects its label or treats it as decoration, and keep `c` without a selection on a header a refusal with the hint. Owner: whoever implements Task 21. Verified by a drag across a header.
 
 ## Task 22. Extend a drag beyond the viewport
 
@@ -790,6 +917,7 @@ Record commands, all results, matched baseline comparisons and Linux and macOS t
 - [ ] **From Task 6, 2026-12-22. Several tool results on one line.** Owner: the maintainer. One Claude user record can carry several `tool_result` blocks, and the index has one row per block on the same line. A result that matched an earlier block opens the last block's detail when that block is collapsed, which does not contain the match. Both Claude reviewers noted it. It follows the plan as written ("open the chosen collapsed message") and `TestViewerJumpSameLineAnchors` pins it. Before this task the result landed on the last block's marker with the earlier blocks above the window. Hypothetical: no archive was checked for such a record. Smallest alternative: open the detail only when the collapsed message is alone on its line, and otherwise scroll as before. Next action: decide during final verification, with the review findings (24.7). Verified by the two-result cases in that test.
 - [ ] **From Task 4 and Task 7, 2026-12-22. A Claude `Write` that creates a file is hidden by default.** Owner: the maintainer. Observed on 2026-12-22 in the implementing session's own Claude Code transcript, field names and lengths only: a `Write` that creates a file records `toolUseResult` with `type: "create"`, the `content`, a null `originalFile` and an empty `structuredPatch`. A `Write` that overwrites one records `type: "update"` with hunks. `diffBodyFromToolResult` returns no diff for the empty patch, so the creation is tool activity under the [design rule](design.md#transcript-and-identity) and Task 7 hides it at opening, while a Codex addition stays visible as an edit. The acceptance criterion says edit outcomes remain visible. Smallest alternatives: accept the gap, since `t` and search still reach the creation, or amend the design and derive an all-added diff from `content` when `type` is `create` in `claude_decoder.go`. The second changes which evidence counts as an edit and what `Entry.Diff` holds for Claude. Next action: the maintainer decides. Verified when a create-only `Write` has an explicit expected classification in `transcript_edit_test.go` and a default-preference case in the TUI tests.
 - [ ] **From Task 7, 2026-12-22. Find rows escape with their own code.** Owner: unassigned. Inherited, raised by the Codex security review of Task 7 at P2 and already noted under Task 5. Plain find rows and the fuzzy picker make text safe with `findGlyph`, not with `terminal.EscapeText` or `terminal.EscapeField`. `findGlyph` shows C0 and C1 controls and invalid bytes as text. The reviewer reports that it lets Unicode format and directional controls through, which `terminal.EscapeField` rejects, so a line could be displayed misleadingly on a terminal that honors them. No escape sequence reaches the terminal. Not reproduced by the implementing agent. Next action: reproduce with a directional override in a transcript body, then decide whether the three surfaces share one policy while keeping original byte offsets for search. Verified by a case in `escape_test.go` for the find view and the picker rows.
+- [ ] **From Task 8, 2026-12-23. Rows of a closed group stay painted during a committed search.** Owner: the maintainer. Closing a group in the plain find view prepares the rows again in the worker, and the old rows stay on screen until it delivers: 5.5–5.8 ms at the median and 7.6 ms at most on the 10,000-line workload. Copy, enter and toggles are refused on them. The Codex security review of Task 8 holds this at P2 against the [design](design.md#layout-and-rendering), which removes hidden content immediately, and would accept a deferral only on the maintainer's word. The same has held for `t` and `s` since Task 7, where it was recorded for Task 11, whose [plan](implementation.md#11-reflow-without-blocking-navigation) removes newly hidden rows on the key. Observed in source and in `TestViewerFindGroupToggle`, which holds the worker. Smallest alternatives: leave it with Task 11 as recorded there, or blank the plain rows of a closed group on the key in a change of its own before Task 11. Next action: the maintainer decides. Verified by a held-worker test that inspects the frame between the key and the result.
 
 ## Dependency Graph
 

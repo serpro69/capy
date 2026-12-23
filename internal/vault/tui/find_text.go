@@ -15,6 +15,10 @@ type findField uint8
 const (
 	findSummary findField = iota + 1 // summaries precede bodies in corpus order
 	findBody
+	// findGroup names the header of the tool group whose first member starts
+	// at the offset in its message's body. It is a reading position only
+	// (displayElement.position): no corpus line or hit has it.
+	findGroup
 )
 
 // Positions use message ordinals, never SourceLine (several display messages
@@ -30,10 +34,23 @@ func (p findPosition) before(q findPosition) bool {
 	if p.message != q.message {
 		return p.message < q.message
 	}
-	if p.field != q.field {
-		return p.field < q.field
+	if p.rank() != q.rank() {
+		return p.rank() < q.rank()
 	}
 	return p.offset < q.offset
+}
+
+// rank is the place of a position's field in corpus order. A group header
+// orders as the place its first member starts at: the body offset of a call,
+// or the start of a message that is one element, before its summary.
+func (p findPosition) rank() findField {
+	switch {
+	case p.field != findGroup:
+		return p.field
+	case p.offset == 0:
+		return 0
+	}
+	return findBody
 }
 
 type findLine struct {

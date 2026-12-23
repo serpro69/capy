@@ -31,6 +31,9 @@ func fullToolsViewer(width, height int) viewerModel {
 	return v
 }
 
+// appliedPrefs returns the preferences of the rows on screen.
+func (m viewerModel) appliedPrefs() readerPrefs { return m.appliedShown().prefs }
+
 // showTools selects full tool mode for the whole invocation, as t does.
 func showTools(m Model) Model {
 	m.prefs = fullTools

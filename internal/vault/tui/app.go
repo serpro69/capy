@@ -928,6 +928,13 @@ func (m Model) updateView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.quitting || !m.viewer.showsTranscript() {
 			return m.withStatus("no transcript row is visible to copy"), nil
 		}
+		if open, ok := m.viewer.groupOnTop(); ok {
+			hint := "]/[ and enter expand it"
+			if open {
+				hint = "its rows are below it"
+			}
+			return m.withStatus("a tool group has no text to copy · " + hint), nil
+		}
 		text, ok := m.viewer.copyText()
 		if !ok {
 			return m.withStatus("nothing to copy"), nil

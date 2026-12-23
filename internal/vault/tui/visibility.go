@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -12,7 +13,8 @@ import (
 type toolMode uint8
 
 const (
-	toolsHidden toolMode = iota // the opening state
+	toolsHidden  toolMode = iota // the opening state
+	toolsGrouped                 // a header for each run of activity, which enter opens
 	toolsFull
 )
 
@@ -20,7 +22,10 @@ const (
 func (t toolMode) next() toolMode { return (t + 1) % (toolsFull + 1) }
 
 func (t toolMode) label() string {
-	if t == toolsFull {
+	switch t {
+	case toolsGrouped:
+		return "grouped"
+	case toolsFull:
 		return "full"
 	}
 	return "off"
@@ -47,11 +52,15 @@ func (p readerPrefs) shows(m vault.TranscriptMessage) bool {
 	return true
 }
 
-// showsCalls reports whether a call inside an assistant message has a row.
-func (p readerPrefs) showsCalls() bool { return p.tools != toolsHidden }
+// showsCalls reports whether the preferences alone give every call inside an
+// assistant message a row. In grouped mode a call has one only while the
+// reader keeps its group open.
+func (p readerPrefs) showsCalls() bool { return p.tools == toolsFull }
 
 // hidesAny reports whether the preferences hide the message or one of its
-// calls. The details linked from a call are messages of their own.
+// calls. The details linked from a call are messages of their own. A group the
+// reader opened is not consulted: a reveal over rows it already shows changes
+// nothing.
 func (p readerPrefs) hidesAny(m vault.TranscriptMessage) bool {
 	if len(m.Parts) == 0 {
 		return !p.shows(m)
@@ -85,7 +94,8 @@ func (p readerPrefs) jumpReveal(messages []vault.TranscriptMessage, g sourceGrou
 // preferences: none when they already show it. A position inside a call of a
 // mixed message reveals that call alone, and any other its whole message.
 func (p readerPrefs) revealFor(messages []vault.TranscriptMessage, pos findPosition) reveal {
-	if pos.message < 0 || pos.message >= len(messages) {
+	// A group header is synthetic: it shows no text a preference could hide.
+	if pos.message < 0 || pos.message >= len(messages) || pos.field == findGroup {
 		return reveal{}
 	}
 	m := messages[pos.message]
@@ -152,10 +162,17 @@ func (r reveal) coversCall(i, part int) bool {
 type visibility struct {
 	prefs  readerPrefs
 	reveal reveal
+	// opened are the tool groups the reader opened in this frame. They show
+	// their members in grouped mode only and are remembered in the others.
+	opened *openGroups
 	// detail marks a tool detail the reader or a search opened. It shows its
 	// one message whatever the preferences hide.
 	detail bool
 }
+
+// grouped reports whether runs of tool activity are laid out under a header.
+// A tool detail is one message and has none.
+func (v visibility) grouped() bool { return !v.detail && v.prefs.tools == toolsGrouped }
 
 func (v visibility) shows(i int, m vault.TranscriptMessage) bool {
 	return v.detail || v.prefs.shows(m) || v.reveal.covers(i)
@@ -172,9 +189,24 @@ func (v visibility) showsLinked(owner, part, i int, m vault.TranscriptMessage) b
 	return v.shows(i, m) || v.reveal.part != 0 && v.reveal.coversCall(owner, part)
 }
 
+// interrupts reports whether a call paints a row between the prose around it:
+// its own, the detail it links to or, in grouped mode, the header of its
+// group. A call without a summary paints nothing in any mode.
+func (v visibility) interrupts(messages []vault.TranscriptMessage, mi, i int) bool {
+	part := messages[mi].Parts[i]
+	if part.Silent() {
+		return false
+	}
+	if v.grouped() || part.Start < part.End && v.showsCall(mi, i) {
+		return true
+	}
+	di := mi + part.Detail
+	return part.Detail != 0 && v.showsLinked(mi, i, di, messages[di])
+}
+
 // wanted is the visibility of the active frame's normal layout.
 func (m viewerModel) wanted() visibility {
-	return visibility{prefs: m.prefs, reveal: m.reveal, detail: m.target.kind == viewerTargetTool}
+	return visibility{prefs: m.prefs, reveal: m.reveal, opened: m.opened, detail: m.target.kind == viewerTargetTool}
 }
 
 // revealAt is the reveal that keeps a position of the active frame's own scope
@@ -195,13 +227,23 @@ func (m viewerModel) canonicalMessages() []vault.TranscriptMessage {
 	return m.active.messages
 }
 
-// appliedPrefs returns the preferences of the rows on screen. A plain find
-// view records them on its owner projection, which a detail never replaces.
-func (m viewerModel) appliedPrefs() readerPrefs {
+// appliedShown returns the filter of the rows on screen. A plain find view
+// records it on its owner projection, which a detail never replaces.
+func (m viewerModel) appliedShown() visibility {
 	if f := m.find.view; f.plain && f.ownerProjection != nil {
-		return f.ownerProjection.transcript.shown.prefs
+		return f.ownerProjection.transcript.shown
 	}
-	return m.active.shown.prefs
+	return m.active.shown
+}
+
+// rowsFollowReader reports whether the rows on screen were laid out under the
+// frame's current filter: the reader's preferences, the groups they opened and
+// the frame's reveal. A reveal that was retired while its rows are still on
+// screen shows nothing the reader may copy or open any longer. A tool detail
+// shows its one message under every filter.
+func (m viewerModel) rowsFollowReader() bool {
+	applied := m.appliedShown()
+	return applied.detail || applied.prefs == m.prefs && applied.opened == m.opened && applied.reveal == m.reveal
 }
 
 // setPrefs applies the invocation's preferences to the active frame. Suspended
@@ -214,11 +256,37 @@ func (m viewerModel) setPrefs(p readerPrefs) viewerModel {
 	if !m.ready {
 		return m
 	}
-	m = m.retireShownReveal()
-	if m.find.editing || m.find.view.plain || m.find.latest != nil {
+	return m.retireShownReveal().applyChoices()
+}
+
+// toggleGroup opens or closes one tool group of the active frame. The frame
+// remembers it through every tool mode. The reveal is retired when the
+// reader's own groups show everything it covers, before or after the change:
+// they made that text visible themselves, so closing a group hides it like
+// the rest. A search then reveals its selected occurrence again with the rows
+// it prepares.
+func (m viewerModel) toggleGroup(key groupKey) viewerModel {
+	before := m.opened
+	m.opened = before.toggled(key)
+	if m.active.revealShownBy(m.reveal, before) || m.active.revealShownBy(m.reveal, m.opened) {
+		m.reveal = reveal{}
+	}
+	return m.applyChoices()
+}
+
+// applyChoices lays the frame out again after the reader changed a preference
+// or a group. Normal rows are replaced on the key that changes them, also
+// while a draft or pending search work stands over them. A plain find view
+// has its rows prepared in the worker (rowsAwaitReader).
+func (m viewerModel) applyChoices() viewerModel {
+	searching := m.find.editing || m.find.view.plain || m.find.latest != nil
+	if !m.find.view.plain {
+		m = m.refilter()
+	}
+	if searching {
 		return m.reissueFind(true)
 	}
-	return m.refilter()
+	return m
 }
 
 // refilter lays the normal view out again after a preference or reveal change
@@ -236,8 +304,9 @@ func (m viewerModel) refilter() viewerModel {
 	if !ok {
 		return m.withLayout(rt, m.wrapWidth, 0)
 	}
-	// A header belongs to its message, whichever element it now heads. Any
-	// other row is counted from the start of its element's own text.
+	// A message header belongs to its message, whichever element it now
+	// heads. Any other row is counted from the start of its element's own
+	// text: for a group header that is its one row and the separator below it.
 	inText := m.vp.YOffset - top.row - top.headerRows()
 	pos := findPosition{message: top.message}
 	if inText >= 0 {
@@ -247,7 +316,9 @@ func (m viewerModel) refilter() viewerModel {
 	if i := rt.elementFor(pos); i >= 0 {
 		e := rt.elements[i]
 		row = e.row
-		if !e.hidden && inText >= 0 {
+		// The member that stands for a header these rows no longer have
+		// starts on its own first row.
+		if !e.hidden && inText >= 0 && e.header == top.header {
 			row += min(e.headerRows()+inText, rt.end(i)-e.row-1)
 		}
 	}
@@ -285,6 +356,163 @@ func (m viewerModel) retireLeftReveal() viewerModel {
 	}
 	m.reveal = reveal{}
 	return m.refilter()
+}
+
+// A groupKey names one run of tool activity by its first and its last member.
+// Runs are formed before any filter applies, so the key holds in every layout
+// of the frame's transcript.
+type groupKey struct{ first, last elementKey }
+
+// openGroups is an immutable set of the groups the reader opened. A frame
+// replaces it on every change, so two frames never share a mutable set and
+// the pointer identifies its contents. Nil is the empty set.
+type openGroups struct{ keys []groupKey }
+
+func (o *openGroups) has(key groupKey) bool {
+	return o != nil && slices.Contains(o.keys, key)
+}
+
+// toggled returns the set with key added or removed.
+func (o *openGroups) toggled(key groupKey) *openGroups {
+	if !o.has(key) {
+		next := &openGroups{}
+		if o != nil {
+			next.keys = slices.Clone(o.keys)
+		}
+		next.keys = append(next.keys, key)
+		return next
+	}
+	if len(o.keys) == 1 {
+		return nil
+	}
+	return &openGroups{keys: slices.DeleteFunc(slices.Clone(o.keys), func(k groupKey) bool { return k == key })}
+}
+
+// toolCategory is a kind of call a group header counts, in the order the
+// header names them.
+type toolCategory uint8
+
+const (
+	toolReads toolCategory = iota
+	toolSearches
+	toolCommands
+	toolOther
+	toolCategories
+)
+
+// categoryOf classifies a call by its structured name alone. A search run
+// through a shell is a command: arguments are never inspected. Unknown and
+// absent names are other calls.
+func categoryOf(name string) toolCategory {
+	switch name {
+	case "Read", "NotebookRead":
+		return toolReads
+	case "Grep", "Glob", "WebSearch", "web_search":
+		return toolSearches
+	case "Bash", "exec", "exec_command", "shell", "shell_command":
+		return toolCommands
+	}
+	return toolOther
+}
+
+// A toolGroup is one run of consecutive tool activity in display order: call
+// rows, the inputs linked from them and results. A prompt, prose, an edit, a
+// system message or a launch ends a run, also when a filter hides it.
+type toolGroup struct {
+	key    groupKey
+	header int // index of its header in the layout's elements
+	open   bool
+	// calls counts each invocation once, by category. An input or a result
+	// adds no call. results counts the member messages, inputs and results
+	// alike: it names a run without a call, which holds results alone.
+	calls   [toolCategories]int
+	results int
+}
+
+// isToolActivity reports whether an element is a call row or a message the
+// tool preference hides.
+func (r renderedTranscript) isToolActivity(e displayElement) bool {
+	m := r.messages[e.message]
+	if e.limit == 0 {
+		return m.Role == vault.RoleTool && !m.Edit
+	}
+	return m.Parts[e.first].Call
+}
+
+// groupTools forms the runs of tool activity over the complete display order
+// and puts a header before each. A member is shown while the reader keeps its
+// group open, or by the layout's reveal. A call without a summary has no
+// element: it is no member, is not counted and never starts a group.
+func (r *renderedTranscript) groupTools() {
+	elements := make([]displayElement, 0, len(r.elements)+len(r.elements)/4)
+	for i := 0; i < len(r.elements); {
+		if !r.isToolActivity(r.elements[i]) {
+			elements = append(elements, r.elements[i])
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(r.elements) && r.isToolActivity(r.elements[end]) {
+			end++
+		}
+		g := toolGroup{key: groupKey{first: r.elements[i].key(), last: r.elements[end-1].key()}, header: len(elements)}
+		g.open = r.shown.opened.has(g.key)
+		header := r.elements[i]
+		header.header, header.group, header.hidden, header.revealed = true, len(r.groups)+1, false, false
+		elements = append(elements, header)
+		for _, e := range r.elements[i:end] {
+			e.group = header.group
+			e.hidden = e.hidden && !g.open
+			if e.limit != 0 {
+				g.calls[categoryOf(r.messages[e.message].Parts[e.first].Name)]++
+			} else {
+				g.results++
+			}
+			elements = append(elements, e)
+		}
+		r.groups = append(r.groups, g)
+		i = end
+	}
+	r.elements = elements
+}
+
+// groupIndex returns the position in groups of the run a key names, or -1.
+func (r renderedTranscript) groupIndex(key groupKey) int {
+	return slices.IndexFunc(r.groups, func(g toolGroup) bool { return g.key == key })
+}
+
+// revealShownBy reports whether a set of opened groups, with the preferences,
+// shows everything a reveal covers, so that the reveal adds nothing to it. The
+// members of a group do not depend on a reveal: any grouped rows of the
+// transcript answer for any reveal of it, also one they were not laid out
+// with, as in a frame restored while its rows are still being prepared.
+func (r renderedTranscript) revealShownBy(shown reveal, opened *openGroups) bool {
+	if !shown.active {
+		return true
+	}
+	for _, e := range r.elements {
+		m := r.messages[e.message]
+		var covered bool
+		switch {
+		case e.header:
+		case e.limit == 0:
+			// The detail linked from a call revealed alone is a member of
+			// that call's group, which answers for both.
+			covered = shown.covers(e.message)
+		case m.Parts[e.first].Call:
+			covered = shown.coversCall(e.message, e.first)
+		}
+		switch {
+		case !covered:
+		case e.group != 0:
+			if !opened.has(r.groups[e.group-1].key) {
+				return false
+			}
+		case e.limit == 0 && !r.shown.prefs.shows(m):
+			return false // a system message: no group shows it
+		}
+	}
+	return true
 }
 
 // emptyState tells the reader why a transcript with messages shows no rows,
