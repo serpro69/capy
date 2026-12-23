@@ -409,6 +409,167 @@ func TestReaderToolsLatency(t *testing.T) {
 	})
 }
 
+// d hides and shows every edit marker of the frozen workload from the middle
+// of the transcript. A search then steps through hits that each lie in another
+// hidden edit, whose detail it opens, and d is pressed during a committed
+// search of the prose. The first transition each way is timed on its own.
+func TestReaderEditsLatency(t *testing.T) {
+	readerLatency(t, func(t *testing.T, m Model) {
+		shown := m.viewer.active
+		edits := 0
+		for _, msg := range shown.messages {
+			if msg.Edit {
+				edits++
+			}
+		}
+		// Tools are hidden at opening, so every marker is an edit.
+		if edits < 100 || len(shown.markers) != edits {
+			t.Fatalf("edits = %d, markers = %d", edits, len(shown.markers))
+		}
+		m.viewer.vp.SetYOffset(len(shown.rows) / 2)
+		if msg, ok := m.viewer.currentMessage(); !ok || msg.Edit {
+			t.Fatal("the reader starts on a marker that the filter removes")
+		}
+		reading := m.viewer.findReadingAnchor()
+		top := strings.TrimSpace(ansi.Strip(shown.rows[m.viewer.vp.YOffset]))
+		// first times one transition and holds it to the interaction limit.
+		first := func(name string, transition func()) {
+			t.Helper()
+			before := len(m.viewer.active.rows)
+			start := time.Now()
+			transition()
+			took := time.Since(start)
+			t.Logf("%-22s n=1   first=%8.3fms rows=%d→%d", name, float64(took)/float64(time.Millisecond), before, len(m.viewer.active.rows))
+			if took > 100*time.Millisecond {
+				t.Fatalf("%s took %v", name, took)
+			}
+		}
+		// A toggle reuses the rows both filters show and renders the markers
+		// again whenever it shows them.
+		toggle := func() {
+			t.Helper()
+			next, cmd := m.Update(keyMsg("d"))
+			if cmd != nil {
+				t.Fatal("the filter scheduled unexpected work")
+			}
+			m = next.(Model)
+			screen := strings.Split(m.View(), "\n")
+			rows, markers := len(shown.rows), edits
+			if m.prefs.hideEdits {
+				rows, markers = rows-edits, 0 // a marker is one row
+			}
+			v := m.viewer
+			if len(v.active.rows) != rows || len(v.active.markers) != markers {
+				t.Fatalf("edits hidden=%v: rows = %d, want %d; markers = %d, want %d", m.prefs.hideEdits, len(v.active.rows), rows, len(v.active.markers), markers)
+			}
+			if at := strings.TrimSpace(ansi.Strip(screen[1])); v.findReadingAnchor() != reading || at != top {
+				t.Fatalf("edits hidden=%v: reading %+v on %q, want %+v on %q", m.prefs.hideEdits, v.findReadingAnchor(), at, reading, top)
+			}
+		}
+		first("filter/edits first hide", toggle)
+		if !m.prefs.hideEdits {
+			t.Fatal("the first filter hid nothing")
+		}
+		first("filter/edits first show", toggle)
+		measureFindLatency(t, "filter/edits", func() time.Duration {
+			toggle()
+			return 0
+		})
+		if m.prefs.hideEdits {
+			t.Fatal("an even number of toggles must end shown")
+		}
+		toggle()
+
+		// Each turn has one edit that adds this line. A hit in it opens the
+		// detail of that edit, which the next hit replaces.
+		first("find/hidden-edit first", func() { m = findLatencyQuery(t, m, "+after") })
+		hits := len(m.viewer.find.view.hits)
+		if hits != 100 {
+			t.Fatalf("hits = %d, want one in each turn", hits)
+		}
+		// opened says what is wrong with the detail on screen, or nothing.
+		opened := func() string {
+			v := m.viewer
+			position := selectedFindPosition(t, v)
+			owner := v.find.view.ownerProjection.transcript
+			switch {
+			case !v.find.view.normal.messages[position.message].Edit:
+				return "the selected occurrence is in no edit"
+			case !v.target.searchSelected || v.target.origin.message != position.message || !v.active.shown.detail:
+				return "the detail of the selected edit is not open"
+			case len(v.parents) != 1:
+				return fmt.Sprintf("%d frames behind the detail, want the owner alone", len(v.parents))
+			case owner.shown != (visibility{prefs: m.prefs}) || len(owner.markers) != 0:
+				return "the owner's rows show an edit"
+			case !strings.Contains(ansi.Strip(m.View()), "[+after]"):
+				return "the occurrence is not on screen"
+			}
+			return ""
+		}
+		if reason := opened(); reason != "" {
+			t.Fatal("first hidden edit: " + reason)
+		}
+		measureFindLatency(t, "find/hidden-edit-step", func() time.Duration {
+			previous := m.viewer.find.view.selected
+			m = stepFindLatency(t, m, keyMsg("n"))
+			if selected := m.viewer.find.view.selected; selected != (previous+1)%hits {
+				t.Fatalf("n selected occurrence %d after %d of %d", selected, previous, hits)
+			}
+			if reason := opened(); reason != "" {
+				t.Fatal("hidden edit step: " + reason)
+			}
+			return 0
+		})
+
+		// A change of the preference during a committed search of the prose is
+		// prepared by the worker and keeps the occurrence and the reading row.
+		for _, key := range []string{"esc", "q"} {
+			m = stepFindLatency(t, m, keyMsg(key))
+		}
+		if m.viewer.target.kind != viewerTargetMain || m.viewer.find.view.plain {
+			t.Fatal("the reader did not return from the detail")
+		}
+		m = findLatencyQuery(t, m, "Done.")
+		if !m.viewer.find.view.plain || len(m.viewer.find.view.hits) != 100 || m.viewer.reveal.active {
+			t.Fatalf("hits = %d, want the closing word of each answer and no reveal", len(m.viewer.find.view.hits))
+		}
+		position, place := selectedFindPosition(t, m.viewer), m.viewer.findReadingAnchor()
+		// The plain view gives a shown edit its marker and the rows around it.
+		rows := map[bool]int{true: len(m.viewer.active.rows)}
+		filter := func() {
+			t.Helper()
+			m = stepFindLatency(t, m, keyMsg("d"))
+			v := m.viewer
+			if _, seen := rows[m.prefs.hideEdits]; !seen {
+				rows[m.prefs.hideEdits] = len(v.active.rows)
+			}
+			markers := edits
+			if m.prefs.hideEdits {
+				markers = 0
+			}
+			if v.appliedPrefs() != m.prefs || v.rowsAwaitReader() {
+				t.Fatalf("edits hidden=%v: the rows on screen were laid out under %+v", m.prefs.hideEdits, v.appliedPrefs())
+			}
+			if len(v.active.rows) != rows[m.prefs.hideEdits] || len(v.active.markers) != markers {
+				t.Fatalf("edits hidden=%v: rows = %d, want %d; markers = %d, want %d", m.prefs.hideEdits,
+					len(v.active.rows), rows[m.prefs.hideEdits], len(v.active.markers), markers)
+			}
+			if at := selectedFindPosition(t, v); at != position || v.findReadingAnchor() != place || !strings.Contains(ansi.Strip(m.View()), "[Done.]") {
+				t.Fatalf("edits hidden=%v: selected %+v reading %+v, want %+v reading %+v on screen", m.prefs.hideEdits, at, v.findReadingAnchor(), position, place)
+			}
+		}
+		first("find/filter-edits first show", filter)
+		if rows[false] < rows[true]+edits {
+			t.Fatalf("showing %d edits added %d rows to the plain view", edits, rows[false]-rows[true])
+		}
+		first("find/filter-edits first hide", filter)
+		measureFindLatency(t, "find/filter-edits", func() time.Duration {
+			filter()
+			return 0
+		})
+	})
+}
+
 // The frozen inputs decode no system message, and Codex has none to decode.
 // This companion adds one Claude away summary after each queued prompt, so the
 // s preference and a search step onto a hidden message have rows to change.

@@ -938,10 +938,10 @@ func TestAppVisibilityReturns(t *testing.T) {
 
 // Reusing prepared rows must give exactly the layout a fresh render gives,
 // from and to every filter: each preference, a revealed message, a revealed
-// call of a mixed message and a revealed group, over markers, results and
-// entries whose prose a call splits, leads or follows, in both display orders.
-// Grouped mode adds each tool group opened alone, all of them opened, and the
-// reveals inside closed groups.
+// call of a mixed message and a revealed group, over markers, results, edits
+// and entries whose prose a call splits, leads or follows, in both display
+// orders. Grouped mode adds each tool group opened alone, all of them opened,
+// and the reveals inside closed groups. Hidden edits add a revealed edit.
 func TestRefilteredMatchesFreshLayout(t *testing.T) {
 	sess, _ := sampleSession(t)
 	raw := append(jsonlLines(t, systemLine("leading note")), sess.RawJSONL...)
@@ -952,6 +952,9 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 		assistantLine("led", []map[string]any{bashUse("t2", "ls"), textBlock("after a leading call"), bashUse("t3", "pwd")}),
 		toolResultFor("t2", "short result"),
 		assistantLine("calls", []map[string]any{bashUse("t4", "true")}),
+		assistantLine("fix", []map[string]any{textBlock("fixing it"), {"type": "tool_use", "id": "t5", "name": "Edit",
+			"input": map[string]any{"file_path": "/p/a.go", "old_string": "before", "new_string": "after"}}}),
+		editResult("t5", "/p/a.go"),
 		assistantLine("tail", []map[string]any{textBlock("closing answer")}),
 		systemLine("trailing note"))...)
 	// Codex shows calls on their own physical lines, around the edit recorded
@@ -972,22 +975,29 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 		groups   int // runs of tool activity
 		filters  int
 	}{
-		{"Claude order", vault.PlatformClaudeCode, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 5, 4, 38},
-		{"Claude messages in Codex order", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 5, 4, 38},
-		{"Codex", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformCodex, codex.RawJSONL, nil), 3, 2, 32},
+		{"Claude order", vault.PlatformClaudeCode, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 6, 5, 50},
+		{"Claude messages in Codex order", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 6, 5, 50},
+		{"Codex", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformCodex, codex.RawJSONL, nil), 3, 2, 37},
 	} {
 		platform, messages := tc.platform, tc.messages
 		var filters []visibility
-		for _, prefs := range []readerPrefs{{}, {system: true}, fullTools, {system: true, tools: toolsFull}, groupedTools, {system: true, tools: toolsGrouped}} {
+		groupedNoEdits := readerPrefs{tools: toolsGrouped, hideEdits: true}
+		for _, prefs := range []readerPrefs{{}, {system: true}, fullTools, {system: true, tools: toolsFull}, groupedTools, {system: true, tools: toolsGrouped},
+			hiddenEdits, groupedNoEdits, {system: true, tools: toolsFull, hideEdits: true}} {
 			filters = append(filters, visibility{prefs: prefs})
 		}
-		calls := 0
+		calls, edits := 0, 0
 		for i, m := range messages {
 			if m.Role == vault.RoleSystem || m.Role == vault.RoleTool {
 				filters = append(filters, visibility{reveal: reveal{message: i, active: true}})
 			}
 			if m.Role == vault.RoleTool {
 				filters = append(filters, visibility{prefs: groupedTools, reveal: reveal{message: i, active: true}})
+			}
+			if m.Edit {
+				edits++
+				filters = append(filters, visibility{prefs: hiddenEdits, reveal: reveal{message: i, active: true}},
+					visibility{prefs: groupedNoEdits, reveal: reveal{message: i, active: true}})
 			}
 			for part := range m.Parts {
 				if m.Parts[part].Call {
@@ -1010,6 +1020,7 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 		filters = append(filters, visibility{prefs: groupedTools, opened: all},
 			visibility{prefs: readerPrefs{system: true}, opened: all}) // remembered and not applied while tools are hidden
 		require.Equal(t, tc.calls, calls, tc.name)
+		require.Equal(t, 1, edits, tc.name)
 		require.Len(t, groups, tc.groups, tc.name)
 		require.Len(t, filters, tc.filters, tc.name)
 		st := DefaultStyles()

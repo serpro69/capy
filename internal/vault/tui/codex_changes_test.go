@@ -68,15 +68,17 @@ func TestViewerCodexFileChanges(t *testing.T) {
 	assert.Contains(t, ansi.Strip(v.View()), "[new example]")
 }
 
-// A recorded edit shows its outcome on the marker whether or not hunks exist.
-// Only ordinary collapsed results report an omitted line count.
-func TestViewerEditOutcomeMarkers(t *testing.T) {
+// editOutcome is one state a Codex file-change event records, with the text
+// its marker shows.
+type editOutcome struct {
+	name, status string
+	changes      any
+	marker       string
+}
+
+func editOutcomes() []editOutcome {
 	update := map[string]any{"/archive/project/a": map[string]any{"type": "update", "unified_diff": "@@ -1 +1 @@\n-old\n+new\n"}}
-	for _, tc := range []struct {
-		name, status string
-		changes      any
-		marker       string
-	}{
+	return []editOutcome{
 		{"failed", "failed", update, "Patch failed"},
 		{"declined", "declined", update, "Patch declined"},
 		{"unconfirmed", "", update, "Patch unconfirmed"},
@@ -84,13 +86,24 @@ func TestViewerEditOutcomeMarkers(t *testing.T) {
 		{"empty file list", "completed", map[string]any{}, "Patch completed · no file changes recorded"},
 		{"incomplete", "completed", map[string]any{"a": nil}, "1 file changed · diff incomplete"},
 		{"complete", "completed", update, "1 file changed (+1 −1)"},
-	} {
+	}
+}
+
+// event is the record of the outcome, without an envelope timestamp.
+func (o editOutcome) event() map[string]any {
+	item := map[string]any{"type": "FileChange", "id": "edit", "changes": o.changes}
+	if o.status != "" {
+		item["status"] = o.status
+	}
+	return map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}}
+}
+
+// A recorded edit shows its outcome on the marker whether or not hunks exist.
+// Only ordinary collapsed results report an omitted line count.
+func TestViewerEditOutcomeMarkers(t *testing.T) {
+	for _, tc := range editOutcomes() {
 		t.Run(tc.name, func(t *testing.T) {
-			item := map[string]any{"type": "FileChange", "id": "edit", "changes": tc.changes}
-			if tc.status != "" {
-				item["status"] = tc.status
-			}
-			raw := jsonlLines(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}})
+			raw := jsonlLines(t, tc.event())
 			v := newViewerModel(DefaultStyles(), 100, 24).loadSession(vault.Session{
 				UUID: "edit-outcome", Platform: vault.PlatformCodex, RawJSONL: raw}, nil)
 			require.Len(t, v.active.markers, 1)
