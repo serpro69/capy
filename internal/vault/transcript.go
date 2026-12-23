@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 )
 
 // transcript.go is the TUI viewer's consumer over the transcript model. Like
@@ -109,6 +110,15 @@ type TranscriptMessage struct {
 	// (A2) — a prompt the user submitted while the assistant was mid-turn. The
 	// viewer annotates its header "· queued"; it is otherwise a normal user turn.
 	Queued bool
+
+	// Time is the recorded time of the entry the message stands for, zero when
+	// the entry carries none. A marker appended for one call of an assistant
+	// entry has none: the entry's time belongs to its message alone. Progress
+	// marks an assistant message decoded as interim commentary
+	// (Entry.Commentary), which the viewer subdues and can hide. Both are kept
+	// out of JSON so the transcript goldens are unchanged.
+	Time     time.Time `json:"-"`
+	Progress bool      `json:"-"`
 }
 
 // SubagentRelPath returns the vault_files relative path that stores a subagent
@@ -163,6 +173,8 @@ func ParseTranscript(p Platform, raw []byte, subagentIDs []string) []TranscriptM
 //     placeholders for long executable inputs. Input and launch markers
 //     follow the body in call order (D19).
 //   - A System entry is shown unless SearchOnly (D7).
+//   - The message that stands for an entry carries its recorded time, and an
+//     assistant message its commentary phase (Time, Progress).
 //
 // Output for Claude sessions is byte-identical to the pre-model parser
 // (golden_test.go, parity_canary_test.go). A nil transcript yields nil. An entry
@@ -187,7 +199,7 @@ func transcriptMessages(t *Transcript, subagentIDs []string) []TranscriptMessage
 				msgs = append(msgs, viewerFileChangeMessage(e, t.Meta.CWD))
 			}
 		case EntryHuman:
-			msgs = append(msgs, TranscriptMessage{Role: RoleUser, Body: e.Text, SourceLine: e.LineIndex, Queued: e.Queued})
+			msgs = append(msgs, TranscriptMessage{Role: RoleUser, Body: e.Text, SourceLine: e.LineIndex, Queued: e.Queued, Time: e.Timestamp})
 
 		case EntryToolResult:
 			if alias := outputAliases[e.CallID]; alias != "" {
@@ -196,7 +208,7 @@ func transcriptMessages(t *Transcript, subagentIDs []string) []TranscriptMessage
 			if e.FileChangeID != "" && e.ReportedSuccess && e.Body != "" && changeStates[e.FileChangeID] == FileChangeCompleted {
 				msgs = append(msgs, TranscriptMessage{
 					Role: RoleTool, Body: e.Body, SourceLine: e.LineIndex, Heading: "Tool result",
-					Collapsed: true, ToolSummary: "apply_patch · output",
+					Collapsed: true, ToolSummary: "apply_patch · output", Time: e.Timestamp,
 				})
 				continue
 			}
@@ -221,7 +233,7 @@ func transcriptMessages(t *Transcript, subagentIDs []string) []TranscriptMessage
 			if e.SearchOnly {
 				continue
 			}
-			msgs = append(msgs, TranscriptMessage{Role: RoleSystem, Body: e.Text, SourceLine: e.LineIndex})
+			msgs = append(msgs, TranscriptMessage{Role: RoleSystem, Body: e.Text, SourceLine: e.LineIndex, Time: e.Timestamp})
 
 		default:
 			// Fail loud, not silent: an unknown Kind (including the EntryUnknown
@@ -261,6 +273,7 @@ func viewerToolMessage(e Entry) (TranscriptMessage, bool) {
 			ToolSummary: fmt.Sprintf("%s (+%d −%d)", e.CallSummary, e.Diff.Added, e.Diff.Removed),
 			Edit:        true,
 			Diff:        true,
+			Time:        e.Timestamp,
 		}, true
 	}
 	if e.Body == "" {
@@ -271,10 +284,10 @@ func viewerToolMessage(e Entry) (TranscriptMessage, bool) {
 		// summary + line count (see tui toolMarkerRow).
 		return TranscriptMessage{
 			Role: RoleTool, Body: e.Body, SourceLine: e.LineIndex,
-			Collapsed: true, ToolSummary: e.CallSummary,
+			Collapsed: true, ToolSummary: e.CallSummary, Time: e.Timestamp,
 		}, true
 	}
-	return TranscriptMessage{Role: RoleTool, Body: prefixToolResult(e.CallSummary, e.Body), SourceLine: e.LineIndex}, true
+	return TranscriptMessage{Role: RoleTool, Body: prefixToolResult(e.CallSummary, e.Body), SourceLine: e.LineIndex, Time: e.Timestamp}, true
 }
 
 // overCollapseThreshold reports whether a tool result or executable input is

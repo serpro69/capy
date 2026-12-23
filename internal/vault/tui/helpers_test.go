@@ -19,6 +19,11 @@ func displayWidth(s string) int { return lipgloss.Width(s) }
 // firstLine returns the first row of a rendered view.
 func firstLine(s string) string { return strings.SplitN(s, "\n", 2)[0] }
 
+// fixtureClock is what a header shows beside its label for the fixture lines
+// of this package, which were all recorded within one minute: the local HH:MM,
+// as the viewer prints it.
+var fixtureClock = " · " + time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC).Local().Format("15:04")
+
 // fullTools are the preferences of a reader that shows tool activity. A reader
 // opens with it hidden, so a test of how calls, inputs and results are
 // presented selects this mode.

@@ -322,7 +322,7 @@ func TestViewerEditsKeepFocusAndPlace(t *testing.T) {
 	hidden := v.setPrefs(hiddenEdits)
 	assert.Equal(t, rowNamed(t, hidden.active, "Fixing it.")+1, hidden.vp.YOffset)
 	assert.Empty(t, top(hidden))
-	assert.Equal(t, "▌ Claude", ansi.Strip(hidden.active.rows[hidden.vp.YOffset+1]), "the next answer follows it directly")
+	assert.Equal(t, "▌ Claude"+fixtureClock, ansi.Strip(hidden.active.rows[hidden.vp.YOffset+1]), "the next answer follows it directly")
 
 	// Below it: the same row of the same text.
 	v.vp.SetYOffset(rowNamed(t, v.active, "Asking for a review."))
@@ -360,7 +360,7 @@ func TestViewerHiddenEditBetweenGroups(t *testing.T) {
 	assert.Equal(t, []int{groupMarker(0), groupMarker(1)}, v.active.markers)
 	assert.Zero(t, rowsNamed(v.active, "file changed"))
 	first := v.active.rowForMarker(0)
-	assert.Equal(t, []string{"Working.", headers[0], headers[1], "", "▌ Codex"}, stripRows(v.active.rows[first-1:first+4]),
+	assert.Equal(t, []string{"Working.", headers[0], headers[1], "", "▌ Codex" + fixtureClock}, stripRows(v.active.rows[first-1:first+4]),
 		"nothing is painted between the two headers, and the second closes their entry")
 
 	// Each group opens on its own members, and its header keeps its row. A
@@ -402,7 +402,7 @@ func TestViewerHiddenEditBetweenGroups(t *testing.T) {
 	assert.NotContains(t, full, "file changed")
 	prose := v.setPrefs(hiddenEdits)
 	assert.Empty(t, prose.active.markers)
-	assert.Equal(t, []string{"▌ You", "go", "", "▌ Codex", "Working.", "", "▌ Codex", "Done.", ""}, stripRows(prose.active.rows))
+	assert.Equal(t, []string{"▌ You" + fixtureClock, "go", "", "▌ Codex" + fixtureClock, "Working.", "", "▌ Codex" + fixtureClock, "Done.", ""}, stripRows(prose.active.rows))
 
 	// Claude records the edit as the result of a call. The header of that
 	// call's group closes its entry in either state, so no row but the marker
@@ -410,12 +410,12 @@ func TestViewerHiddenEditBetweenGroups(t *testing.T) {
 	claude, _ := toolsSession(t)
 	c := groupedViewer(80, 40).loadSession(claude, nil)
 	at := rowNamed(t, c.active, "Fixing it.")
-	assert.Equal(t, []string{"Fixing it.", "▸ 1 tool call · 1 other" + expandHint, "", "▸ Edit /p/a.go (+1 −1)" + expandHint, "▌ Claude"},
+	assert.Equal(t, []string{"Fixing it.", "▸ 1 tool call · 1 other" + expandHint, "", "▸ Edit /p/a.go (+1 −1)" + expandHint, "▌ Claude" + fixtureClock},
 		stripRows(c.active.rows[at:at+5]))
 	c = c.setPrefs(grouped)
-	assert.Equal(t, []string{"Fixing it.", "▸ 1 tool call · 1 other" + expandHint, "", "▌ Claude"}, stripRows(c.active.rows[at:at+4]))
+	assert.Equal(t, []string{"Fixing it.", "▸ 1 tool call · 1 other" + expandHint, "", "▌ Claude" + fixtureClock}, stripRows(c.active.rows[at:at+4]))
 	open := findKey(t, focusGroup(t, c, 1), "enter")
-	assert.Equal(t, []string{"Fixing it.", "▾ 1 tool call · 1 other" + collapseHint, "→ Edit /p/a.go", "", "▌ Claude"}, stripRows(open.active.rows[at:at+5]))
+	assert.Equal(t, []string{"Fixing it.", "▾ 1 tool call · 1 other" + collapseHint, "→ Edit /p/a.go", "", "▌ Claude" + fixtureClock}, stripRows(open.active.rows[at:at+5]))
 }
 
 // stripRows returns display rows without styling or the padding a renderer

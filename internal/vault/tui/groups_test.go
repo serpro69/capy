@@ -468,7 +468,7 @@ func TestViewerToolGroupBeforeProse(t *testing.T) {
 	command := "▸ 1 tool call · 1 command" + expandHint
 	require.Equal(t, []string{command, command}, groupHeaders(v.active))
 	first := v.active.rowForMarker(0)
-	assert.Equal(t, []string{"▌ Claude", "Prepared."}, []string{ansi.Strip(v.active.rows[first+1]), strings.TrimSpace(ansi.Strip(v.active.rows[first+2]))})
+	assert.Equal(t, []string{"▌ Claude" + fixtureClock, "Prepared."}, []string{ansi.Strip(v.active.rows[first+1]), strings.TrimSpace(ansi.Strip(v.active.rows[first+2]))})
 	assert.Equal(t, first+1, v.active.msgRowStart[1], "the entry starts on its own header")
 	assert.Equal(t, 2, strings.Count(ansi.Strip(v.active.content()), "▌ Claude"), "one header an entry")
 	assert.Equal(t, first+3, v.active.rowForMarker(1), "the second header follows the text of its entry")
@@ -486,7 +486,7 @@ func TestViewerToolGroupBeforeProse(t *testing.T) {
 
 	open := findKey(t, findKey(t, v, "]"), "enter")
 	assert.Equal(t, first, open.active.rowForMarker(0))
-	assert.Equal(t, []string{"▌ Claude", "→ Bash prepare", "Prepared."}, []string{ansi.Strip(open.active.rows[first+1]),
+	assert.Equal(t, []string{"▌ Claude" + fixtureClock, "→ Bash prepare", "Prepared."}, []string{ansi.Strip(open.active.rows[first+1]),
 		strings.TrimSpace(ansi.Strip(open.active.rows[first+2])), strings.TrimSpace(ansi.Strip(open.active.rows[first+3]))})
 	assert.Equal(t, 2, strings.Count(ansi.Strip(open.active.content()), "▌ Claude"))
 }
@@ -723,7 +723,7 @@ func TestViewerFindGroupToggle(t *testing.T) {
 	v = focusGroup(t, v, 1)
 	assert.Contains(t, ansi.Strip(v.View()), "▶ 1 tool call · 1 command")
 	header := v.active.rowForMarker(v.focusedMarker)
-	assert.Equal(t, []string{"", "▌ Claude"}, []string{v.active.rows[header+1], ansi.Strip(v.active.rows[header+2])},
+	assert.Equal(t, []string{"", "▌ Claude" + fixtureClock}, []string{v.active.rows[header+1], ansi.Strip(v.active.rows[header+2])},
 		"the plain view closes the entry below its header, as the normal view does")
 
 	pending, cmd, action := v.Update(keyMsg("enter"))

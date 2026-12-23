@@ -763,22 +763,120 @@ The corrections were verified by the runs and the fault injection above. No revi
 
 ## Task 10. Style and filter progress and times
 
-- **Status:** pending
+- **Status:** done
 - **Depends on:** Task 5
 - **Size:** M
 - **Can run in parallel with:** —
 - **Docs:** [Style and filter progress and times](implementation.md#10-style-and-filter-progress-and-times)
 
-- [ ] 10.1 Carry optional Codex commentary through `internal/vault/codex_types.go`, `internal/vault/codex_decoder.go` and `internal/vault/transcript_model.go`. Forward it with the existing recorded time in `internal/vault/transcript.go`.
-- [ ] 10.2 Dim commentary and support `T` using the shared preferences. Omit unknown times and preserve ordinary prose for absent or unknown phases.
-- [ ] 10.3 Test Claude snapshots, queued prompts, Codex phase variants, mixed messages and unchanged scanner/export goldens.
-- [ ] 10.4 Wire `p` in `viewer.go` independently of tool activity. Check that hiding commentary never hides a visible call.
+- [x] 10.1 Carry optional Codex commentary through `internal/vault/codex_types.go`, `internal/vault/codex_decoder.go` and `internal/vault/transcript_model.go`. Forward it with the existing recorded time in `internal/vault/transcript.go`.
+- [x] 10.2 Dim commentary and support `T` using the shared preferences. Omit unknown times and preserve ordinary prose for absent or unknown phases.
+- [x] 10.3 Test Claude snapshots, queued prompts, Codex phase variants, mixed messages and unchanged scanner/export goldens.
+- [x] 10.4 Wire `p` in `viewer.go` independently of tool activity. Check that hiding commentary never hides a visible call.
 
 ### Carried from earlier tasks
 
 - **From Task 7, 2026-12-22.** A run of prose is always shown: `newTranscriptLayout` creates it without consulting a preference, and `revealFor` reveals calls only. Hiding commentary must mark the prose runs of a commentary entry hidden while its calls keep their own decision, give a hit in hidden prose a reveal, and keep `copyText` from copying prose the reader hid. The Claude security reviewer of Task 7 named this as the place where filtered prose would otherwise paint. Owner: whoever implements Task 10. Verified by its mixed-entry tests and by adding the preference to `TestRefilteredMatchesFreshLayout`.
 - **From Task 8, 2026-12-23.** A run of prose is an element whether or not it is shown, so hidden commentary still ends a run of tool activity. Keep that when `p` marks a prose run hidden. In grouped mode a header then stands directly below the header of the previous message, and `markEnds` lets a header close an entry that shows nothing else. Owner: whoever implements Task 10. Verified by a grouped case in its mixed-entry tests.
 - **From Task 9, 2026-12-23.** The help line leads with `t tools …`, then `d edits on` or `d edits off`, then `s system …`. The design mock-up puts `p progress` after `d`. Each hint shows only where its key changes rows (`hasTools`, `hasEdits`, `hasSystem`) and the empty state names the same keys in the same order. Owner: whoever implements Task 10. Verified by its hint tests.
+
+### Execution context
+
+2026-12-23 · Started at `a3e99bb00bde40973d3685d6db0c3073b196d38e` with Tasks 1–9 complete and no staged, unstaged or untracked changes. The Codex decoder did not read the assistant phase, a viewer message carried no time, every run of prose was shown and `p` and `T` were bound nowhere in the viewer. `go test -count=1 -tags fts5 ./internal/vault ./internal/vault/tui` and `go test -count=1 -tags fts5,glamour ./internal/vault/tui` passed on that revision in a detached worktree before any edit (run `94aaaa77-8862-42c5-aba6-238fde9e49ea`).
+
+**Observed on 2026-12-23.** A counts-only scan of the maintainer's local Codex archives read 3,048 rollout files and 33,049 assistant `response_item` messages. Every one carries a string phase, 13,776 `commentary` and 19,273 `final_answer`, and an envelope timestamp. No other value or JSON type was found. No content was copied. With the production change in place and before any test was touched, five existing tests failed: each compares an exact heading row, which now ends in the fixture's time (`fixtureClock`). Two more tests call `transcriptMessageHeader` and pass its new arguments. No other existing assertion changed. The candidate works as follows.
+
+- **Decoder.** `codexMessage.Phase` is kept as raw JSON, so a value of another type cannot fail its message. An assistant message whose phase is exactly the string `commentary` sets `Entry.Commentary`. Every other value, none, and Claude leave it false. The scanner and the exports do not read it. A call attaches to the open assistant entry, so a commentary entry holds its prose and the calls after it.
+- **Viewer messages.** `TranscriptMessage.Time` is the recorded time of the entry a message stands for: a prompt, an assistant message, a system message, a result or an edit. A marker appended for a call of an assistant entry, a launch or an executable input, has none. `TranscriptMessage.Progress` is the entry's commentary flag. Both stay out of JSON, as `Entry.Commentary` does, so the goldens did not change.
+- **Preferences.** `readerPrefs.hideProgress` and `hideTimes` are false at opening. `p` and `T` toggle them in the root model beside `s`, `t` and `d`. A query, the fuzzy picker and a rename editor take both as text.
+- **What `p` hides.** The runs of prose of a `Progress` message and nothing else. Its calls follow `t`. An entry that shows nothing else loses its heading and its separator with the prose. Where a call stays on screen, it heads the entry instead. Runs of tool activity are formed as before, so hidden commentary still ends one: in grouped mode the headers of two runs then follow one another, each closing its own entry.
+- **Dimming.** Commentary is laid out as any assistant prose and its rows then pass through `Styles.subdued`, which adds the faint attribute and applies it again after each reset inside a row. Markdown in the tagged build keeps its structure that way. A terminal that takes no styling gets the rows unchanged. The plain find view does not dim.
+- **Times.** A heading ends in ` · HH:MM`, local time, when its message has a time, the reader shows times and the content width holds it. A missing time shows nothing. The time is never clipped and never wraps. The plain find view shows it in its headings too. Headings are structural rows, so no search matches a time. A heading is rendered on every layout and `T` adds or removes no row.
+- **Reach.** A hit inside hidden commentary shows the run of prose it lies in, by the frame's one reveal (`reveal.part` now names a call or a prose part). The calls of the same entry stay as the tool mode has them. Clearing the search keeps the run readable until the reader scrolls it away or presses `p`, also when the search is cleared a second time with no selected occurrence. A global result on a commentary line reveals everything recorded on that line, as for other hidden text. A group toggled elsewhere keeps a commentary reveal, because no group shows prose.
+- **Retiring a reveal.** `retireShownReveal` now asks whether the preferences hide the one part a reveal names (`readerPrefs.hides`). Before, it asked about the whole message, so a revealed call of a commentary entry would have stayed revealed after `t` showed it while `p` hid the prose beside it. In grouped mode no preference shows a call, so `refilter` also retires a reveal once the reader's open groups and the preferences show all it covers (`revealShownBy`). The next `p`, `d` or `s` then hides that text with the rest.
+- **Details.** A tool detail shows its one message under every filter, and its heading now has a time. Its rows therefore follow `hideTimes` and no other preference (`readerPrefs.forDetail`): the cached projection of a search-opened detail is prepared again when it changes, and `rowsFollowReader` no longer takes every detail as current.
+- **Copy.** `c` on a call of a commentary entry copies the call, also on the heading above it. Where the applied filter hides the prose of a message and a search revealed one run of it, `c` copies that run alone.
+- **Reading position.** A reader on a row that `p` removes lands on the last row of the text before it. Any other row keeps its place.
+- **Committed search.** `p` and `T` reissue the plain rows in the worker and keep the selected occurrence and the reading row. Until the worker delivers, the old rows are neither copied nor opened (`rowsFollowReader`). Recorded for [Task 11](#task-11-reflow-without-blocking-navigation) with `t`, `s` and `d`.
+- **Hint and empty state.** The help line reads `p progress on` or `p progress off` after the edit hint, where the transcript has commentary. A transcript that shows nothing names `p shows progress` after `d shows edits`. No decoder gives one transcript both commentary and system messages, so `TestViewerProgressHintOrder` builds its messages by hand.
+
+**Carried notes, discharged on 2026-12-23.**
+
+- **From Task 7.** A run of prose of a commentary entry is marked hidden (`visibility.showsProse`) while its calls keep their own decision. `revealFor` gives a hit in hidden prose a reveal. `copyText` does not copy prose the reader hid. `TestRefilteredMatchesFreshLayout` crosses both preferences with the earlier ones, a revealed commentary message and each revealed run of its prose, and adds Claude-shaped messages marked as commentary, whose prose a call splits, leads or follows: 54 filters for the Claude cases, 44 for Codex and 75 for the commentary case.
+- **From Task 8.** `TestViewerHiddenProgressBetweenGroups` checks the rows around hidden commentary in grouped mode and each group opened alone. The two headers are separated by the blank row that closes the first entry, not adjacent as the note expected: a header closes the entry of its first member.
+- **From Task 9.** The hints and the empty state name `t`, `d`, `p`, `s` in that order, each only where it changes rows (`hasProgress`).
+
+**Decided by the implementing agent, open to the maintainer.** The plan does not settle these.
+
+- The time stands in the heading of the message that stands for its entry, also on a tool result and on an opened result or edit detail. A marker row has no heading and shows none. The [design](design.md#what-the-reader-sees) shows times at the right edge of the first row, which is [Task 14](#task-14-style-the-conversation).
+- `T` has no hint on the help line, as in the design mock-up. The `p` hint shows only where the key changes rows, as the other hints do.
+- Commentary is dimmed by the faint attribute over rendered rows, not by a style of its own. Some terminals ignore that attribute, and a monochrome cue is Task 14.
+- A hit in hidden commentary reveals its run of prose and not the calls of its entry.
+- The fields are negative (`hideProgress`, `hideTimes`) because the zero value of the preferences is the opening state.
+
+**Timings on 2026-12-23.** Linux amd64, Intel i7-11800H, Go 1.27.5, CGO, temporary home, synthetic keys, GOMAXPROCS=2, 100×30, frozen fixtures with unchanged digests, 100 samples per class through root Update and View, on the final candidate (run `3c7ddec4-7e68-4b2b-bfdd-7954830bff44`). `TestReaderProgressLatency` toggles `T` from the middle of each transcript. On the Codex workload, whose 100 progress notes are explicit commentary, it then toggles `p`, steps a search through 100 hits that each lie in another hidden note, and toggles `p` during a committed search of the answers. Every sample checks the rows, the heading or the reveal, the reading anchor and the top row. Claude records no phase, so only `T` runs there.
+
+| Class and build | Median ms | p95 ms | Max ms | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Times toggle, Claude, FTS5 | 1.199 | 1.609 | 1.770 | 1050349 |
+| Times toggle, Codex, FTS5 | 1.341 | 1.850 | 2.333 | 1084606 |
+| Times toggle, Claude, Glamour | 1.196 | 1.498 | 1.714 | 928229 |
+| Times toggle, Codex, Glamour | 1.313 | 1.799 | 2.113 | 855983 |
+| Progress filter, Codex, FTS5 | 1.616 | 2.079 | 2.354 | 1128795 |
+| Progress filter, Codex, Glamour | 1.845 | 3.639 | 4.873 | 2111341 |
+| Hidden note step, Codex, FTS5 | 4.777 | 5.162 | 5.215 | 2458234 |
+| Hidden note step, Codex, Glamour | 4.953 | 5.438 | 5.671 | 2458170 |
+| Progress filter in a committed search, Codex, FTS5 | 4.977 | 5.365 | 5.527 | 2464555 |
+| Progress filter in a committed search, Codex, Glamour | 5.156 | 5.626 | 5.726 | 2464522 |
+| Tools cycle, Codex, FTS5 | 2.020 | 2.697 | 2.813 | 1299876 |
+| Group toggle, Codex, FTS5 | 2.027 | 2.638 | 2.726 | 1491922 |
+| Edit filter, Codex, FTS5 | 1.345 | 1.793 | 1.935 | 1033116 |
+| System filter, FTS5 | 1.642 | 2.203 | 2.456 | 1195131 |
+| Claude focus, FTS5 | 0.095 | 0.432 | 0.925 | 226041 |
+| Claude scroll, FTS5 | 0.097 | 0.398 | 0.727 | 226484 |
+| Jump to a hidden line, FTS5 | 1.187 | 1.639 | 1.891 | 953172 |
+| Open from the list, FTS5 | 17.882 | 18.349 | 19.015 | 11061800 |
+| Open from the list, Glamour | 84.698 | 88.208 | 96.029 | 51440114 |
+
+First transitions, each timed on its own and held to the limit: a first `T` took 1.3–2.6 ms, a first hide of progress 1.1–1.3 ms and a first show 1.6–3.0 ms. A first search into a hidden note took 12.3 ms, opening, typing and committing it. In a committed search a first show took 5.4–5.7 ms and a first hide 4.7–4.9 ms. Showing progress in the tagged build renders the notes as Markdown again, which is the 3.6 ms at p95. Every 100 ms check passed in both builds. The largest of the limited classes was an existing fuzzy edit, 30.970 ms in the FTS5 run. Opening has no limit until Task 11. No run of the base under the same conditions was made, so the existing classes are not compared with Task 9. Focus and scroll allocate about 17 KB more per sample than Task 9 recorded: the transcript model holds a time for every message.
+
+The first run of the new check failed its own position assertion in both builds (run `8a30c325-4e88-41bd-a9ec-434f127a0442`): the middle of each transcript is a heading row, which `T` changes. The check now starts on the text row below it. No production code changed for it.
+
+**Verification on 2026-12-23.** Same host and settings, captured execution, on the final candidate (run `3c7ddec4-7e68-4b2b-bfdd-7954830bff44`): `go test -count=1 -tags fts5 ./internal/vault ./internal/vault/tui` and `go test -count=1 -tags fts5,glamour ./internal/vault/tui` passed. `go vet` was clean for `./internal/vault ./internal/vault/tui` with `-tags fts5` and for the TUI with `-tags fts5,glamour`. `git diff --check` was clean. Both packages passed `go test -race -count=1 -tags fts5,glamour -run 'Test(Prose|Transcript|Golden|ParseTranscript|Display|Codex(FileChange|Consumers|Decoder|Calls)|ClaudeDecoder|Progress|Subdued|Reader|Viewer|AppFind|AppCopy|App_Copy|AppVisibility|AppSystem|AppGlobal|AppTools|AppToolGroup|AppEdits|AppProgress|ToolGroup|OpenGroups|SystemRows|ToolRows|ToolsKeep|PartAt|Refiltered|SourceGroup|AppFrames|Find(Corpus|Exact|Text))'`. The files did not change during the run. The full repository suite, macOS and a real terminal were not run, so the faint attribute was not seen on a screen. No archive, index, export or MCP path changed.
+
+Faults were injected one at a time into the changed production lines, in a copy of the candidate. Of 76 in the first candidate, 63 made a new test fail, three of them after the fault was rewritten to compile, and three more failed existing tests of the whole TUI suite. Tests were added for eight: a reveal that names one part (two faults), the order of the hints, the empty state of a transcript without commentary, a time on rows that are not wrapped, the standard dimming style, a call reveal retired by `t` and a whole-message reveal retired by an open group. Two survive. Dropping the preference from the `p shows progress` condition changes nothing a current layout can show, as for `d` in [Task 9](#task-9-filter-edits-independently). Binding one more key to the `T` action is no fault a test can name. Of 12 more faults in the corrections below, 10 made a test fail. The two survivors change nothing a test can see: the reveal guard before the second layout in `refilter` saves that layout and decides nothing, and resolving an anchor that already names a part of its message lands on the same element.
+
+**Formatting.** `gofmt -l internal/vault/tui` still lists `visibility_test.go` for the `hiddenFindMessages` literal alone, as [Task 8](#task-8-expand-a-group) records. This task edits that file and not that literal.
+
+**Run store and disk on 2026-12-23.** The volume that holds the home directory filled up during the first fault-injection rounds: they added about 2.4 GB of test binaries to a Go build cache of 27 GB. Capture then refused new commands (`run storage is unavailable`, no quarantine and no incident recorded). One rerun of the latency checks ran outside capture, with a build cache under `/tmp`, and its results were superseded by the captured run above. The maintainer cleared the cache with `go clean -cache` and capture worked again. Later builds of this task kept their cache under `/tmp`.
+
+**Reviews on 2026-12-23.** Each of the three reviews ran an isolated Claude role and a fresh Codex conversation through clink on the same checked copies of one candidate (patch `78332884`, 20 modified files and the two new test files), one review after another. Claude authored the task, so Codex is independent of the author. Its provider is assumed from the shipped client name. PAL had no API provider, agy was unavailable and Gemini is retired. Codex returned its file reads for criteria and targets in every conversation. Reviewers read source and attributed every test result to the implementing run. Corrections started once all six had been dispatched, while the two security reviewers were still reading their copies.
+
+| Review | Claude role | Codex | Findings |
+| --- | --- | --- | --- |
+| Code quality | COMMENT, two P3 | REQUEST_CHANGES, two P2 | 1, 2, 5 and 6 below |
+| Behavior | COMMENT, two P3 | REQUEST_CHANGES, two P2 and one P3 | 1–4 below |
+| Security and privacy | APPROVE, one P3 | APPROVE | 7 below. Codex names finding 1 as a presentation defect without disclosure |
+
+1. **A stale time in a search-opened detail (Codex quality and behavior P2, Claude behavior P3).** The worker reused the detail's projection by message and width alone, so `T` pressed there kept the old heading until a resize or another hit. Before this task no preference changed a detail. Fixed by `forDetail` in the reuse check. `TestViewerDetailTimesFollowReader` fails without it.
+2. **A global reveal that outlived the reader's own choices (Codex quality and behavior P2).** In grouped mode with progress hidden, a result on a commentary line reveals the note and its call. After the reader opened that call's group and pressed `p`, the reveal stayed, because `retireShownReveal` reads the preferences alone and they show no call in grouped mode. A second `p` then left the note on screen. The same held for `d` and `s` since Task 8. Fixed in `refilter`, as above. `TestViewerProgressRevealRetires` fails without it.
+3. **An old heading after a cancelled draft (Codex behavior P3).** In a detail the reader opened, with a committed search and `T` pending, a draft started and cancelled took the detail's old rows for current and cancelled their replacement. Fixed by `forDetail` in `rowsFollowReader`. The same test holds it.
+4. **A note hidden again by a second clear (Claude behavior P3).** A row of a message's leading element names the message alone, so clearing a search with no selected occurrence, by an empty query or after no match, computed no reveal for the note the reader was on. A revealed call that leads its message had the same fate since Task 7. Fixed: `clearFindAt` resolves such an anchor to the element the reader saw. `TestViewerFindHiddenProgress` fails without it.
+5. **One decision written three times (Claude quality P3).** Fixed: `readerPrefs.hidesPart` serves `hidesAny`, `hides` and `revealFor`.
+6. **Dimming applied again only after `ESC[0m` (Claude quality P3).** The reviewer could not tell which resets the Markdown renderer emits. The pinned termenv 0.16.0 and chroma 2.14.0 emit that one reset. Not changed. `TestSubduedCoversStyledMarkdown` now renders prose, inline code, a list, a link, a highlighted fence and a table through the tagged renderer with a styled theme and checks that no visible cell is left at full intensity.
+7. **No escape test over dimmed rows (Claude security P3).** Not a defect: the escaping runs before the dimming in both builds. `TestProgressRowsEscapeControlSequences` now sends hostile commentary, a dimming sequence and a reset of its own among it, through the dimming with styling forced, laid out whole and split by a call.
+
+The corrections were verified by the runs and the fault injection above. No review was repeated: each correction is the one its reviewer proposed, findings 2 and 4 widen it to the inherited cases they name, and each has a test that fails without it. Findings 1 and 4 are corroborated by a Claude role and Codex, the first on the assumption that Codex's provider is OpenAI. Nothing qualified for indexing as a systemic P0 or P1 finding. Two test patterns were indexed: `kk:test-patterns:capy:lipgloss-forced-styling-in-tests` and `kk:test-patterns:capy:vault-tui-heading-times`.
+
+**Evidence requests.** None was needed for a verdict. Codex behavior named `find_picker.go`, `raw.go` and the MCP transcript consumer as optional reads for wider confidence. They were not supplied: `TestViewerFindEditsPreference` already drives the picker through the same reveal path, and no MCP code reads the new fields. The Claude roles did not read every supplied file in full and say which.
+
+**Declined or deferred, 2026-12-23.**
+
+- **Rows painted until the worker delivers.** Inherited, recorded under [Task 11](#task-11-reflow-without-blocking-navigation). `p` and `T` are two more keys for it. Not changed here.
+- **A cue for progress without color, and the time at the right edge.** [Task 14](#task-14-style-the-conversation).
+- **A reveal inside an open group after a search is cleared.** In grouped mode a cleared search can leave a reveal that an open group already shows, until the next relayout on Update retires it. It changes no row. Recorded under Task 11 with the worker's normal restoration.
+
+**Known limits and follow-up, 2026-12-23.** Follow-up for later tasks is recorded in those tasks: [Task 11](#task-11-reflow-without-blocking-navigation), [Task 12](#task-12-reuse-layouts-when-switching-modes), [Task 13](#task-13-pan-intact-code-and-tables), [Task 14](#task-14-style-the-conversation), [Task 16](#task-16-browse-prompts-and-help), [Task 17](#task-17-ship-markdown-by-default), [Task 18](#task-18-verify-the-keyboard-reader) and [Task 21](#task-21-copy-displayed-selections).
 
 ## Task 11. Reflow without blocking navigation
 
@@ -801,6 +899,7 @@ The corrections were verified by the runs and the fault injection above. No revi
 - **From Task 8, 2026-12-23.** Two more places paint rows of an earlier filter until the worker delivers, both found by the Codex security review of Task 8. A reveal retired by a clear stays painted on the plain rows. `restoreTarget` returns a frame that was suspended with a normal restoration pending without refiltering it, so a preference changed elsewhere shows on it only when the worker delivers. Copy, enter and toggles are refused on all such rows (`rowsFollowReader`). Owner: whoever implements Task 11. Verified by its held-worker tests.
 - **From Task 8, 2026-12-23.** A width change restores the reader to the first row of the element they were on: `rewrap` takes `findReadingAnchor` and `rowForAnchor` returns the element's row. That is so for every element since before this feature, and now for a group header and the separator below it. The plan asks for the element and its row delta. Owner: whoever implements Task 11. Verified by a resize from the separator below a closed header and from a later row of a long answer.
 - **From Task 9, 2026-12-23.** `d` during a committed search is a third key whose newly hidden rows stay painted until the worker delivers, with `t` and `s` in the notes above. Copy and enter are refused on them (`TestViewerFindEditsPreference`). Remove the marker rows on the key with the rest. Owner: whoever implements Task 11. Verified by its held-worker tests.
+- **From Task 10, 2026-12-23.** `p` is a fourth such key: commentary the reader has just hidden stays painted in the plain view until the worker delivers, and copy is refused on it (`TestViewerFindProgressPreference`). `T` prepares the plain rows again too, though it hides no text. Showing commentary again renders it on Update (`refilter`), which is Markdown in the tagged build: a hidden element keeps no rows, so the 100 notes of the fixture are rendered on every show, 1.6 ms at the median and 5.1 ms at most. A normal restoration that the worker prepares (`runFindRequest`, `r.normal`) does not retire a reveal that the reader's open groups already show, as `refilter` now does: the next relayout on Update retires it. Owner: whoever implements Task 11. Verified by its held-worker tests.
 
 ## Task 12. Reuse layouts when switching modes
 
@@ -818,6 +917,7 @@ The corrections were verified by the runs and the fault injection above. No revi
 
 - **From Task 7, 2026-12-22.** `refiltered` reuses rows by `elementKey` (message and part range), which also decides whether a run is literal or Markdown. The key has no width, mode or style: a layout is reused only for the same messages, platform, styles and width. Add the rendering mode to the key, or drop the rows, when `m` lands. `TestToolsKeepProseIdentity` pins that prose no shown call splits keeps one key in both tool modes. When a mode change joins or splits the prose of one message, the reader's row is restored to the element and clamped, not to the same line. Owner: whoever implements Task 12. Verified by its layout-call counts.
 - **From Task 8, 2026-12-23.** A group header is rendered on every layout and never reused: it has no key of its own and shares `elementKey` with its first member, so the reuse map skips headers (`layoutTranscript`). In grouped mode every call with a row splits the prose around it, as in full mode, so prose of a mixed message is literal there. `groupRows` depends on the width. Owner: whoever implements Task 12. Verified by its layout-call counts in grouped mode.
+- **From Task 10, 2026-12-23.** The rows of commentary are dimmed copies of rendered rows (`Styles.subdued`), reused by `elementKey` like any prose. A heading is rendered on every layout: its time follows `hideTimes` and is dropped where the width cannot hold it. A hidden element keeps no rows, so showing commentary again renders it again, where the [plan](implementation.md#12-reuse-layouts-when-switching-modes) lets a hidden element retain its variant. A tool detail depends on `hideTimes` alone (`readerPrefs.forDetail`): its cached find projection and the freshness gate both compare that. Owner: whoever implements Task 12. Verified by its layout-call counts across `p` and `T`.
 
 ## Task 13. Pan intact code and tables
 
@@ -831,6 +931,10 @@ The corrections were verified by the runs and the fault injection above. No revi
 - [ ] 13.2 Keep code unwrapped and bypass expensive large blocks. Measure table columns before formatting and test styled row safety on both paths.
 - [ ] 13.3 Pan visible regions independently in `viewer.go`. Verify cell boundaries, reset, two overflow widths on a short page and a clamped bottom page.
 - [ ] 13.4 Add 5,000-line fence coverage beside 10,000 lines in `reader_markdown_bench_test.go`. Check that the benchmark consumes prepared rows and verify bypass on a real open and resize.
+
+### Carried from earlier tasks
+
+- **From Task 10, 2026-12-23.** A dimmed row starts with the faint sequence, repeats it after each reset and ends in a reset (`Styles.subdued`). Clipping a wide region of commentary between graphemes must keep those balanced. The Claude security reviewer of Task 10 named this. Owner: whoever implements Task 13. Verified by panning a wide table inside a commentary message with styling forced (`testFaint`).
 
 ## Task 14. Style the conversation
 
@@ -846,6 +950,7 @@ The corrections were verified by the runs and the fault injection above. No revi
 ### Carried from earlier tasks
 
 - **From Task 8, 2026-12-23.** A group header whose first call heads an entry stands directly above that entry's heading, with no blank row between them, and a header that closes an entry is followed by the entry's separator. The Claude behavior reviewer of Task 8 noted the first as cosmetic. Decide the spacing around headers with the rest of the conversation styling. A header must keep its row when its group is toggled (`markEnds`). Owner: whoever implements Task 14. Verified by its mockup comparison in grouped mode.
+- **From Task 10, 2026-12-23.** Commentary is dim by the faint attribute alone (`Styles.Progress`), which some terminals ignore, and a terminal without styling shows it like any prose: the cue without color is still to do. The time stands in the heading in `Styles.Time` (ANSI gray), where the [design](design.md#what-the-reader-sees) puts it at the right edge of the first row. `subdued` relies on the renderer ending its spans with `ESC[0m`, which the pinned termenv and chroma do (`TestSubduedCoversStyledMarkdown`, tagged build): a palette style of its own for progress would remove that dependency. The plain find view does not dim. Owner: whoever implements Task 14. Verified by its mockup comparison with commentary, in color and without.
 
 ## Task 15. Jump by turn and edit
 
@@ -882,6 +987,7 @@ The corrections were verified by the runs and the fault injection above. No revi
 
 - **From Task 8, 2026-12-23.** Help must name the three tool modes and say that enter on a group header opens or closes the group. The help line already reads `]/[ marker · enter open` whenever a header exists. Owner: whoever implements Task 16. Verified by its help tests.
 - **From Task 9, 2026-12-23.** Help must name `d` and say that a hidden edit stays within reach of search. The key is bound in every viewer frame, also where the help line shows no hint for it: a transcript without an edit, and an opened tool detail. Owner: whoever implements Task 16. Verified by its help tests.
+- **From Task 10, 2026-12-23.** Help must name `p` and `T`. `T` has no hint on the help line anywhere, so help is the only place the reader learns of it until then. Say that `p` hides the prose of progress notes alone and that a hidden note stays within reach of search. Owner: whoever implements Task 16. Verified by its help tests.
 
 ## Task 17. Ship Markdown by default
 
@@ -900,6 +1006,7 @@ The corrections were verified by the runs and the fault injection above. No revi
 
 - **From Task 3, 2026-12-22. Fence heuristics.** A line scan cannot resolve list structure. Two inherited cases still promote inside code: an opener indented four or more columns at the top level followed by a real fence, and a nested opener closed at a shallower indent. Neither has observed input. Owner: unassigned. Next action: when Task 17 links the Markdown parser by default, decide paragraph boundaries from its block structure or keep the scan. Verified by a `TestProseBoundary` case for each.
 - **From Task 9, 2026-12-23. For 17.4.** Already covered in `edits_test.go`, in both builds: the three tool modes with edits shown and hidden on a Claude and a Codex session, A → edit → B with the edit hidden in each mode, a search for call B in grouped mode, and search, a global result, enter, back and whole-detail copy on an eventless Codex patch, a failed patch beside its call and output and every recorded outcome, in each tool mode. Still for 17.4: `p` crossed with these, `(` and `)`, the rendered return view after a hit in B, and two manually expanded groups around a hidden edit. Owner: whoever implements Task 17.
+- **From Task 10, 2026-12-23. For 17.4.** Already covered in `progress_test.go`, in both builds: the three tool modes with progress shown and hidden, two groups around hidden commentary each opened alone, a hit in a hidden note with clear, scroll and a group toggled elsewhere, a global result on a commentary line, and the reveal retired once an open group and `p` show all of it. Still for 17.4: `p` crossed with `d` on one transcript, which needs a Codex session with commentary, calls and an edit between them. `TestSubduedCoversStyledMarkdown` runs in the tagged build only and moves to the default build with the renderer. Owner: whoever implements Task 17.
 
 ## Task 18. Verify the keyboard reader
 
@@ -920,6 +1027,7 @@ The corrections were verified by the runs and the fault injection above. No revi
 - **From Task 7, 2026-12-22.** `docs/reference/vault.md` still describes call summaries, results and the `exec · input` and `apply_patch · output` markers as always shown. Document `t`, the hidden default and what counts as tool activity. Hidden text stays in search, the raw view and exports. Describe the reveals: a hit shows one hidden call or result in place until the reader leaves its message, a global result shows everything recorded on its line, and the frame behind a search-opened detail keeps that marker. An opened detail ignores the preferences, and `t` pressed inside one changes the preference without a hint there.
 - **From Task 8, 2026-12-23.** Document grouped mode in `docs/reference/vault.md`: the cycle hidden, grouped, full, the header text and its categories by tool name, enter on a header, that a frame remembers its open groups through the cycle, that a hit inside a closed group shows only its own element, and that `c` on a header copies nothing. Add the group toggle to the recorded keyboard classes.
 - **From Task 9, 2026-12-23.** Document `d` in `docs/reference/vault.md`: edit markers are shown at opening, `d` hides and shows them independently of `t`, and what counts as an edit is the decoded evidence, never a tool name. A hidden edit stays in search, the raw view and exports. A hit inside one opens its detail, a global result on its line does too, and the frame behind that detail shows the marker until the reader leaves it. An opened detail ignores the preference, and `d` pressed inside one changes it without a hint there. A hidden edit still separates two tool groups. Say that `d` is a reading filter and no way to keep text out of reach: search, an opened detail and `c` on it still give the whole edit. The Claude security reviewer of Task 9 asked for that sentence and the Codex one lists the same residual risk. Add the edit filter to the recorded keyboard classes (`TestReaderEditsLatency`).
+- **From Task 10, 2026-12-23.** Document `p` and `T` in `docs/reference/vault.md`. Progress is a Codex assistant message recorded with the phase `commentary`, 42% of the assistant messages in the maintainer's archives. It is shown dimmed at opening. `p` hides its prose alone: its calls follow `t`, and Claude records no phase. A hidden note stays in search, the raw view and exports. A hit inside one shows that run of prose in place until the reader leaves it, and a global result shows everything recorded on its line. The recorded time of an entry stands in its heading as local HH:MM, `T` hides and shows it, and a record without a time shows none. Like `d`, `p` is a reading filter and no way to keep text out of reach. Add both toggles to the recorded keyboard classes (`TestReaderProgressLatency`).
 
 ## Task 19. Route wheel events
 
@@ -964,6 +1072,7 @@ The corrections were verified by the runs and the fault injection above. No revi
 ### Carried from earlier tasks
 
 - **From Task 8, 2026-12-23.** A group header is synthetic displayed text with no message behind it. Decide whether a drag over it selects its label or treats it as decoration, and keep `c` without a selection on a header a refusal with the hint. Owner: whoever implements Task 21. Verified by a drag across a header.
+- **From Task 10, 2026-12-23.** The rows of commentary carry the application's faint sequences, which a selection must leave out with every other style sequence. The time in a heading is chrome: decide whether a drag selects it with the label. Owner: whoever implements Task 21. Verified by a drag across a dimmed note and a timed heading.
 
 ## Task 22. Extend a drag beyond the viewport
 

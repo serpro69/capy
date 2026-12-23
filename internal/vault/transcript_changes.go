@@ -16,7 +16,7 @@ func viewerFileChangeMessage(e Entry, cwd string) TranscriptMessage {
 		state = FileChangeUnconfirmed
 	}
 	m := TranscriptMessage{Role: RoleTool, SourceLine: e.LineIndex, Collapsed: true, Edit: true,
-		Heading: "File changes · " + string(state)}
+		Heading: "File changes · " + string(state), Time: e.Timestamp}
 	var body strings.Builder
 	complete := state == FileChangeCompleted
 	switch state {

@@ -470,6 +470,10 @@ func (m viewerModel) copyText() (string, bool) {
 		}
 		return part.CallText(msg.Body), true
 	}
+	// Prose the reader hid is not copied with the run a search revealed.
+	if shown := m.active.shown; !shown.prefs.showsProse(msg) && !shown.reveal.covers(e.message) {
+		return assistantProse(msg.Body, msg.Parts[e.first:e.limit]), true
+	}
 	return assistantProse(msg.Body, msg.Parts), true
 }
 
@@ -542,6 +546,9 @@ func (m viewerModel) helpLine() string {
 	}
 	if m.active.hasEdits && m.target.kind != viewerTargetTool {
 		filter += toggleHint("d", "edits", !m.prefs.hideEdits)
+	}
+	if m.active.hasProgress {
+		filter += toggleHint("p", "progress", !m.prefs.hideProgress)
 	}
 	if m.active.hasSystem {
 		filter += toggleHint("s", "system", m.prefs.system)

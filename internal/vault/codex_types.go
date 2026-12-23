@@ -132,12 +132,18 @@ func codexThreadSpawnOf(raw json.RawMessage) *codexThreadSpawn {
 
 // codexMessage is a `message` response item. Role is user | assistant |
 // developer; Content is a block array of {type: input_text | output_text |
-// input_image | input_audio, text}. `phase` (commentary | final_answer) and
-// `id` are not read.
+// input_image | input_audio, text}. Phase (commentary | final_answer) is
+// optional and kept raw: a value of another JSON type must not fail the
+// message it belongs to. `id` is not read.
 type codexMessage struct {
 	Role    string             `json:"role"`
 	Content []codexContentPart `json:"content"`
+	Phase   json.RawMessage    `json:"phase"`
 }
+
+// codexPhaseCommentary is the phase of an assistant message that reports
+// progress between tool calls. Every other value, and none, is an answer.
+const codexPhaseCommentary = "commentary"
 
 // codexContentPart is one block of a message's content array. Type is
 // input_text / output_text for text; anything else (input_image, input_audio,

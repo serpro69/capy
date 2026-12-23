@@ -5,6 +5,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/x/ansi"
@@ -168,4 +169,69 @@ func TestReaderJoinedProse_GlamourRendersOneDocument(t *testing.T) {
 	for _, literal := range []string{"```go", "→ Bash echo **raw**", "See [the docs][ref].", "[ref]: https://example.com/docs"} {
 		assert.Contains(t, full, literal)
 	}
+}
+
+// undimmed returns the first visible cell of a row that no faint attribute
+// covers, or "" when the whole row is dim. It reads SGR parameters as a
+// terminal does: 0 and an empty list reset, 2 dims and 22 ends it. The
+// parameters of an extended color are skipped.
+func undimmed(row string) string {
+	faint := false
+	for len(row) > 0 {
+		rest, ok := strings.CutPrefix(row, "\x1b[")
+		if !ok {
+			r, n := utf8.DecodeRuneInString(row)
+			if r != ' ' && !faint {
+				return row[:n]
+			}
+			row = row[n:]
+			continue
+		}
+		end := strings.IndexByte(rest, 'm')
+		params := strings.Split(rest[:end], ";")
+		for i := 0; i < len(params); i++ {
+			switch params[i] {
+			case "", "0", "22":
+				faint = false
+			case "2":
+				faint = true
+			case "38", "48", "58":
+				if i+1 < len(params) && params[i+1] == "2" {
+					i += 4
+				} else {
+					i += 2
+				}
+			}
+		}
+		row = rest[end+1:]
+	}
+	return ""
+}
+
+// Commentary keeps its Markdown and is dim throughout. The renderer ends its
+// spans with the reset that subdued looks for, so no cell of its styled
+// output is left at full intensity: prose, inline code, a list, a link, a
+// highlighted fence and a table.
+func TestSubduedCoversStyledMarkdown(t *testing.T) {
+	assert.Equal(t, "b", undimmed("\x1b[2ma\x1b[0mb"), "the check itself sees a cell after a reset")
+	assert.Equal(t, "b", undimmed("\x1b[2ma\x1b[38;2;0;22;0;22mb"))
+	assert.Empty(t, undimmed("\x1b[2ma\x1b[38;2;0;22;0m b\x1b[38;5;0mc"))
+
+	st := DefaultStyles()
+	st.Progress = testFaint(t, true)
+	renderer, err := glamour.NewTermRenderer(glamour.WithStandardStyle("dark"), glamour.WithWordWrap(60))
+	require.NoError(t, err)
+	out, err := renderer.Render("# Plan\n\nChecking `main.go` and the **handlers**, then:\n\n- run the tests\n- read [the log](https://example.com/log)\n\n" +
+		"```go\nfunc main() { println(\"hi\") }\n```\n\n| Check | Result |\n| --- | --- |\n| tests | passed |\n")
+	require.NoError(t, err)
+	require.True(t, safeMarkdownOutput(out))
+	require.Contains(t, out, sgrReset, "the renderer styles its output")
+	rows := strings.Split(strings.Trim(out, "\n"), "\n")
+	dimmed := st.subdued(rows)
+	require.Len(t, dimmed, len(rows))
+	for i, row := range dimmed {
+		assert.Empty(t, undimmed(row), "row %d: %q", i, row)
+		assert.Equal(t, ansi.Strip(rows[i]), ansi.Strip(row), "dimming changes no text")
+	}
+	assert.NotEmpty(t, undimmed(strings.Join(rows, "")), "without it the same rows are at full intensity")
 }

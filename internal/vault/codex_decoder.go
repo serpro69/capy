@@ -73,8 +73,9 @@ type codexSlot struct {
 	fallback bool
 
 	// EntryAssistant: ordered parts (text first when present, then the calls
-	// that attach to this message).
-	parts []Part
+	// that attach to this message). commentary is the message's explicit phase.
+	parts      []Part
+	commentary bool
 
 	// EntryToolResult: correlation id and verbatim body. structured / success
 	// describe a custom_tool_call_output whose inner JSON decoded (structured)
@@ -207,6 +208,8 @@ func (d codexDecoder) Decode(r io.Reader) (*Transcript, error) {
 				switch msg.Role {
 				case "assistant":
 					idx := newAssistant(ts)
+					phase, _ := asJSONString(msg.Phase)
+					slots[idx].commentary = phase == codexPhaseCommentary
 					if text := codexTextParts(msg.Content); text != "" {
 						slots[idx].parts = append(slots[idx].parts, Part{Text: text})
 					}
@@ -425,7 +428,8 @@ func (d codexDecoder) Decode(r io.Reader) (*Transcript, error) {
 				continue
 			}
 			assistants++
-			t.Entries = append(t.Entries, Entry{Kind: EntryAssistant, LineIndex: s.lineIndex, Timestamp: s.timestamp, Parts: s.parts})
+			t.Entries = append(t.Entries, Entry{Kind: EntryAssistant, LineIndex: s.lineIndex, Timestamp: s.timestamp, Parts: s.parts,
+				Commentary: s.commentary})
 		case EntryToolResult:
 			e := Entry{Kind: EntryToolResult, LineIndex: s.lineIndex, Timestamp: s.timestamp, CallID: s.callID, Body: s.body,
 				ReportedSuccess: s.structured && s.success, ExitCode: s.exitCode}

@@ -28,6 +28,11 @@ type Styles struct {
 	MarkerOpenable lipgloss.Style
 	MarkerFocused  lipgloss.Style
 
+	// Progress dims explicit commentary, on top of the styling its rows have.
+	// Time is the recorded time beside a role label.
+	Progress lipgloss.Style
+	Time     lipgloss.Style
+
 	// Body text and structural chrome.
 	Body      lipgloss.Style
 	Title     lipgloss.Style
@@ -71,6 +76,9 @@ func DefaultStyles() Styles {
 		Marker:         lipgloss.NewStyle().Foreground(colGray).Faint(true),
 		MarkerOpenable: lipgloss.NewStyle().Foreground(colBlue),
 		MarkerFocused:  lipgloss.NewStyle().Foreground(colBlue).Bold(true).Reverse(true),
+
+		Progress: lipgloss.NewStyle().Faint(true),
+		Time:     lipgloss.NewStyle().Foreground(colGray),
 
 		Body:      lipgloss.NewStyle().Foreground(colWhite),
 		Title:     lipgloss.NewStyle().Foreground(colWhite).Bold(true),
