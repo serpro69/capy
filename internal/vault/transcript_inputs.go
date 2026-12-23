@@ -55,7 +55,8 @@ func (p TranscriptPart) CallText(body string) string {
 
 // Keep the canonical field and detail order independent of display order.
 func assistantBodyAndDetails(e Entry) (TranscriptMessage, []TranscriptMessage) {
-	m := TranscriptMessage{Role: RoleAssistant, SourceLine: e.LineIndex, Parts: make([]TranscriptPart, 0, len(e.Parts))}
+	m := TranscriptMessage{Role: RoleAssistant, SourceLine: e.LineIndex, Parts: make([]TranscriptPart, 0, len(e.Parts)),
+		Time: e.Timestamp, Progress: e.Commentary}
 	var lines []string
 	offset := 0
 	var details []TranscriptMessage

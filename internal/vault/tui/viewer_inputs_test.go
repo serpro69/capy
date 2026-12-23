@@ -224,7 +224,7 @@ func TestReaderSilentCall(t *testing.T) {
 	text, ok := v.copyText()
 	require.True(t, ok)
 	assert.Equal(t, prose, text)
-	want := append([]string{v.styles.transcriptMessageHeader(msg, vault.PlatformClaudeCode)},
+	want := append([]string{v.styles.transcriptMessageHeader(msg, vault.PlatformClaudeCode, v.prefs, v.contentWidth())},
 		renderBody(vault.RoleAssistant, prose, v.styles, v.contentWidth())...)
 	assert.Equal(t, append(want, wrapBody("→ Bash ls", v.styles.Body, v.contentWidth())...), v.active.rows[:len(v.active.rows)-1])
 	v.vp.SetYOffset(len(v.active.rows) - 2)

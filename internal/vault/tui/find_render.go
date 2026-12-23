@@ -153,7 +153,7 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 			}
 			structural(st.MarkerOpenable.Render("▸ subagent"))
 		case first:
-			structural(st.transcriptMessageHeader(msg, platform))
+			structural(st.transcriptMessageHeader(msg, platform, shown.prefs, width))
 		}
 		// Parts start at canonical line boundaries. Only the corpus is
 		// ordinal-sorted, so seek there even when a later call follows an edit.

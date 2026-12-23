@@ -284,7 +284,7 @@ func TestReaderJoinedProse(t *testing.T) {
 	v := newViewerModel(DefaultStyles(), 80, 30).loadSession(sess, nil)
 	msg := v.active.messages[0]
 	require.Len(t, msg.Parts, 5)
-	header := v.styles.transcriptMessageHeader(msg, vault.PlatformClaudeCode)
+	header := v.styles.transcriptMessageHeader(msg, vault.PlatformClaudeCode, v.prefs, v.contentWidth())
 	whole := append(append([]string{header}, renderBody(vault.RoleAssistant, joined, v.styles, v.contentWidth())...), "")
 	assert.Equal(t, whole, v.active.rows, "one header, the complete prose and one separator")
 	text, ok := v.copyText()
@@ -403,7 +403,7 @@ func TestViewerFindHiddenTools(t *testing.T) {
 		assert.Contains(t, screen, "→ Bash grep needle-call src")
 		assert.NotContains(t, screen, "ls other", "the other call stays hidden")
 		assert.NotContains(t, screen, "needle-result")
-		assert.Equal(t, 1, strings.Count(screen, "▌ Claude\nLooking now."))
+		assert.Equal(t, 1, strings.Count(screen, "▌ Claude"+fixtureClock+"\nLooking now."))
 		assert.Equal(t, readerPrefs{}, v.prefs)
 		text, ok := v.copyText()
 		require.True(t, ok)

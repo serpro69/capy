@@ -10,9 +10,10 @@ import (
 // A display element is a whole message (limit == 0), one call, or a run of
 // prose parts that no visible call or marker interrupts. Its row is assigned
 // by the layout that owns the index. A hidden element keeps its place in the
-// order and paints no row. Its row is then the last row of the nearest
-// preceding visible element, or the first row. A hidden member of a group has
-// the row of its header.
+// order and paints no row, so hidden commentary still ends a run of tool
+// activity. Its row is then the last row of the nearest preceding visible
+// element, or the first row. A hidden member of a group has the row of its
+// header.
 type displayElement struct {
 	message      int
 	first, limit int
@@ -111,8 +112,9 @@ func (r *renderedTranscript) addEntry(mi int) int {
 		// A run ends on its last prose part, so the calls after it do not
 		// change its identity when they are shown.
 		end = last + 1
+		r.hasProgress = r.hasProgress || m.Progress
 		r.elements = append(r.elements, displayElement{message: mi, first: i, limit: end, line: m.Parts[i].Line,
-			revealed: r.shown.reveal.within(mi)})
+			hidden: !r.shown.showsProse(mi, m, i, end), revealed: r.shown.reveal.within(mi)})
 		for j := i + 1; j < end; j++ {
 			if m.Parts[j].Call {
 				next += r.addCall(mi, j)
@@ -408,6 +410,16 @@ func (e displayElement) renderBody(m vault.TranscriptMessage, st Styles, width i
 	if part.Call {
 		return wrapBody(m.Body[part.Start:part.End], st.Body, width)
 	}
+	rows := e.renderProse(m, st, width)
+	if m.Progress {
+		return st.subdued(rows)
+	}
+	return rows
+}
+
+// renderProse lays out a run of prose: as Markdown where the run is all the
+// prose of its message, and literally otherwise.
+func (e displayElement) renderProse(m vault.TranscriptMessage, st Styles, width int) []string {
 	text := assistantProse(m.Body, m.Parts[e.first:e.limit])
 	// A visible call or marker can split a fence, list or reference
 	// definition. Keep both fragments literal instead of rendering incomplete

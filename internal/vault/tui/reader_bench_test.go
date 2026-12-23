@@ -570,6 +570,208 @@ func TestReaderEditsLatency(t *testing.T) {
 	})
 }
 
+// T hides and shows the recorded time in every heading of the frozen workload
+// from the middle of the transcript. On the Codex workload, whose progress
+// notes are explicit commentary, p then hides and shows their prose, a search
+// steps through hits that each lie in another hidden note, which it shows in
+// place, and p is pressed during a committed search of the answers. The first
+// transition each way is timed on its own. Claude records no phase.
+func TestReaderProgressLatency(t *testing.T) {
+	readerLatency(t, func(t *testing.T, m Model) {
+		shown := m.viewer.active
+		progress := 0
+		for _, msg := range shown.messages {
+			if msg.Progress {
+				progress++
+			}
+		}
+		codex := m.viewer.platform() == vault.PlatformCodex
+		if codex && progress != 100 || !codex && progress != 0 || shown.hasProgress != codex {
+			t.Fatalf("commentary messages = %d on %s", progress, m.viewer.platform().DisplayName())
+		}
+		m.viewer.vp.SetYOffset(len(shown.rows) / 2)
+		current, ok := m.viewer.currentMessage()
+		if !ok || current.Progress || current.Time.IsZero() {
+			t.Fatal("the reader starts on a message that a filter removes or that records no time")
+		}
+		// The reader's own row is text: T changes the heading above it.
+		heading := shown.msgRowStart[m.viewer.findReadingAnchor().message]
+		if m.viewer.vp.YOffset == heading {
+			m.viewer.vp.SetYOffset(heading + 1)
+		}
+		reading := m.viewer.findReadingAnchor()
+		top := strings.TrimSpace(ansi.Strip(shown.rows[m.viewer.vp.YOffset]))
+		if top == "" || strings.Contains(top, fixtureClock) {
+			t.Fatalf("the reader starts on %q, not on text", top)
+		}
+		// first times one transition and holds it to the interaction limit.
+		first := func(name string, transition func()) {
+			t.Helper()
+			before := len(m.viewer.active.rows)
+			start := time.Now()
+			transition()
+			took := time.Since(start)
+			t.Logf("%-22s n=1   first=%8.3fms rows=%d→%d", name, float64(took)/float64(time.Millisecond), before, len(m.viewer.active.rows))
+			if took > 100*time.Millisecond {
+				t.Fatalf("%s took %v", name, took)
+			}
+		}
+		// placed says what moved under the reader, or nothing.
+		placed := func() string {
+			screen := strings.Split(m.View(), "\n")
+			if at := strings.TrimSpace(ansi.Strip(screen[1])); m.viewer.findReadingAnchor() != reading || at != top {
+				return fmt.Sprintf("reading %+v on %q, want %+v on %q", m.viewer.findReadingAnchor(), at, reading, top)
+			}
+			return ""
+		}
+
+		// A heading is rendered again on every layout and no row is added or
+		// removed, so every other row is reused.
+		times := func() {
+			t.Helper()
+			next, cmd := m.Update(keyMsg("T"))
+			if cmd != nil {
+				t.Fatal("the toggle scheduled unexpected work")
+			}
+			m = next.(Model)
+			v := m.viewer
+			if timed := strings.Contains(ansi.Strip(v.active.rows[heading]), fixtureClock); len(v.active.rows) != len(shown.rows) || timed == m.prefs.hideTimes {
+				t.Fatalf("times hidden=%v: rows = %d, want %d; heading %q", m.prefs.hideTimes, len(v.active.rows), len(shown.rows), ansi.Strip(v.active.rows[heading]))
+			}
+			if moved := placed(); moved != "" {
+				t.Fatalf("times hidden=%v: %s", m.prefs.hideTimes, moved)
+			}
+		}
+		first("filter/times first hide", times)
+		if !m.prefs.hideTimes {
+			t.Fatal("the first toggle hid nothing")
+		}
+		first("filter/times first show", times)
+		measureFindLatency(t, "filter/times", func() time.Duration {
+			times()
+			return 0
+		})
+		if m.prefs.hideTimes {
+			t.Fatal("an even number of toggles must end shown")
+		}
+		if !codex {
+			return
+		}
+
+		// Tools are hidden at opening, so a note is all its entry shows: its
+		// heading, its prose and its separator go together.
+		rows := map[bool]int{false: len(shown.rows)}
+		toggle := func() {
+			t.Helper()
+			next, cmd := m.Update(keyMsg("p"))
+			if cmd != nil {
+				t.Fatal("the filter scheduled unexpected work")
+			}
+			m = next.(Model)
+			v := m.viewer
+			if _, seen := rows[m.prefs.hideProgress]; !seen {
+				rows[m.prefs.hideProgress] = len(v.active.rows)
+			}
+			if len(v.active.rows) != rows[m.prefs.hideProgress] || len(v.active.markers) != len(shown.markers) {
+				t.Fatalf("progress hidden=%v: rows = %d, want %d; markers = %d, want %d", m.prefs.hideProgress,
+					len(v.active.rows), rows[m.prefs.hideProgress], len(v.active.markers), len(shown.markers))
+			}
+			if moved := placed(); moved != "" {
+				t.Fatalf("progress hidden=%v: %s", m.prefs.hideProgress, moved)
+			}
+		}
+		first("filter/progress first hide", toggle)
+		if !m.prefs.hideProgress || rows[true] > rows[false]-3*progress {
+			t.Fatalf("hiding %d notes removed %d rows", progress, rows[false]-rows[true])
+		}
+		first("filter/progress first show", toggle)
+		measureFindLatency(t, "filter/progress", func() time.Duration {
+			toggle()
+			return 0
+		})
+		if m.prefs.hideProgress {
+			t.Fatal("an even number of toggles must end shown")
+		}
+		toggle()
+
+		// Every note has the same text. A hit in one shows that note alone,
+		// which the next hit replaces.
+		first("find/hidden-note first", func() { m = findLatencyQuery(t, m, "Checking the current") })
+		hits := len(m.viewer.find.view.hits)
+		if hits != progress {
+			t.Fatalf("hits = %d, want one in each note", hits)
+		}
+		revealed := len(m.viewer.active.rows)
+		// shownAlone says what is wrong with the revealed note, or nothing.
+		shownAlone := func() string {
+			v := m.viewer
+			position := selectedFindPosition(t, v)
+			switch {
+			case !v.find.view.normal.messages[position.message].Progress:
+				return "the selected occurrence is in no commentary"
+			case v.reveal != (reveal{message: position.message, part: 1, active: true}) || v.active.shown.reveal != v.reveal:
+				return fmt.Sprintf("the rows reveal %+v", v.active.shown.reveal)
+			case v.target.kind != viewerTargetMain || len(v.parents) != 0:
+				return "a detail opened"
+			case len(v.active.rows) != revealed:
+				return fmt.Sprintf("rows = %d, want the %d of one revealed note", len(v.active.rows), revealed)
+			case !strings.Contains(ansi.Strip(m.View()), "[Checking the current] results."):
+				return "the occurrence is not on screen"
+			}
+			return ""
+		}
+		if reason := shownAlone(); reason != "" {
+			t.Fatal("first hidden note: " + reason)
+		}
+		measureFindLatency(t, "find/hidden-note-step", func() time.Duration {
+			previous := m.viewer.find.view.selected
+			m = stepFindLatency(t, m, keyMsg("n"))
+			if selected := m.viewer.find.view.selected; selected != (previous+1)%hits {
+				t.Fatalf("n selected occurrence %d after %d of %d", selected, previous, hits)
+			}
+			if reason := shownAlone(); reason != "" {
+				t.Fatal("hidden note step: " + reason)
+			}
+			return 0
+		})
+
+		// A change of the preference during a committed search of the answers
+		// is prepared by the worker and keeps the occurrence and the reading row.
+		m = findLatencyQuery(t, m, "Done.")
+		if !m.viewer.find.view.plain || len(m.viewer.find.view.hits) != 100 || m.viewer.reveal.active {
+			t.Fatalf("hits = %d, want the closing word of each answer and no reveal", len(m.viewer.find.view.hits))
+		}
+		position, place := selectedFindPosition(t, m.viewer), m.viewer.findReadingAnchor()
+		plain := map[bool]int{true: len(m.viewer.active.rows)}
+		filter := func() {
+			t.Helper()
+			m = stepFindLatency(t, m, keyMsg("p"))
+			v := m.viewer
+			if _, seen := plain[m.prefs.hideProgress]; !seen {
+				plain[m.prefs.hideProgress] = len(v.active.rows)
+			}
+			if v.appliedPrefs() != m.prefs || v.rowsAwaitReader() {
+				t.Fatalf("progress hidden=%v: the rows on screen were laid out under %+v", m.prefs.hideProgress, v.appliedPrefs())
+			}
+			if len(v.active.rows) != plain[m.prefs.hideProgress] {
+				t.Fatalf("progress hidden=%v: rows = %d, want %d", m.prefs.hideProgress, len(v.active.rows), plain[m.prefs.hideProgress])
+			}
+			if at := selectedFindPosition(t, v); at != position || v.findReadingAnchor() != place || !strings.Contains(ansi.Strip(m.View()), "[Done.]") {
+				t.Fatalf("progress hidden=%v: selected %+v reading %+v, want %+v reading %+v on screen", m.prefs.hideProgress, at, v.findReadingAnchor(), position, place)
+			}
+		}
+		first("find/filter-progress first show", filter)
+		if plain[false] < plain[true]+3*progress {
+			t.Fatalf("showing %d notes added %d rows to the plain view", progress, plain[false]-plain[true])
+		}
+		first("find/filter-progress first hide", filter)
+		measureFindLatency(t, "find/filter-progress", func() time.Duration {
+			filter()
+			return 0
+		})
+	})
+}
+
 // The frozen inputs decode no system message, and Codex has none to decode.
 // This companion adds one Claude away summary after each queued prompt, so the
 // s preference and a search step onto a hidden message have rows to change.

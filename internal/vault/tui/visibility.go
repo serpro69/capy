@@ -35,9 +35,11 @@ func (t toolMode) label() string {
 // set for the whole invocation and hands each viewer a copy. The zero value is
 // the opening state.
 type readerPrefs struct {
-	system    bool     // show decoded system messages
-	tools     toolMode // how tool activity is shown
-	hideEdits bool     // hide edit markers, which an opening shows
+	system       bool     // show decoded system messages
+	tools        toolMode // how tool activity is shown
+	hideEdits    bool     // hide edit markers, which an opening shows
+	hideProgress bool     // hide the prose of explicit commentary, which an opening shows dimmed
+	hideTimes    bool     // hide the recorded times, which an opening shows
 }
 
 // shows reports whether a message that is one display element is shown. A tool
@@ -57,24 +59,60 @@ func (p readerPrefs) shows(m vault.TranscriptMessage) bool {
 	return true
 }
 
+// forDetail are the preferences the rows of a tool detail depend on. A detail
+// shows its one message whatever a filter hides, and only the time in its
+// heading follows a preference.
+func (p readerPrefs) forDetail() readerPrefs { return readerPrefs{hideTimes: p.hideTimes} }
+
 // showsCalls reports whether the preferences alone give every call inside an
 // assistant message a row. In grouped mode a call has one only while the
 // reader keeps its group open.
 func (p readerPrefs) showsCalls() bool { return p.tools == toolsFull }
 
-// hidesAny reports whether the preferences hide the message or one of its
-// calls. The details linked from a call are messages of their own. A group the
-// reader opened is not consulted: a reveal over rows it already shows changes
-// nothing.
+// showsProse reports whether the preferences show the prose of an assistant
+// message. Only explicit commentary (TranscriptMessage.Progress) can be
+// hidden, and its calls keep their own decision.
+func (p readerPrefs) showsProse(m vault.TranscriptMessage) bool {
+	return !p.hideProgress || !m.Progress
+}
+
+// hidesPart reports whether the preferences hide one part of an assistant
+// message: a call by the tool mode, prose by the progress preference.
+func (p readerPrefs) hidesPart(m vault.TranscriptMessage, part vault.TranscriptPart) bool {
+	if part.Call {
+		return !p.showsCalls()
+	}
+	return !p.showsProse(m)
+}
+
+// hidesAny reports whether the preferences hide the message, one of its calls
+// or its prose. The details linked from a call are messages of their own. A
+// group the reader opened is not consulted: a reveal over rows it already
+// shows changes nothing.
 func (p readerPrefs) hidesAny(m vault.TranscriptMessage) bool {
 	if len(m.Parts) == 0 {
 		return !p.shows(m)
 	}
-	if p.showsCalls() {
-		return false
-	}
 	for _, part := range m.Parts {
-		if part.Call && part.Start < part.End {
+		if part.Start < part.End && p.hidesPart(m, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// hides reports whether the preferences hide any of what a reveal covers: the
+// one part it names, or any part of its messages.
+func (p readerPrefs) hides(messages []vault.TranscriptMessage, r reveal) bool {
+	if r.part != 0 {
+		if r.message >= len(messages) || r.part > len(messages[r.message].Parts) {
+			return false
+		}
+		m := messages[r.message]
+		return p.hidesPart(m, m.Parts[r.part-1])
+	}
+	for i := r.message; i <= r.last() && i < len(messages); i++ {
+		if p.hidesAny(messages[i]) {
 			return true
 		}
 	}
@@ -96,8 +134,9 @@ func (p readerPrefs) jumpReveal(messages []vault.TranscriptMessage, g sourceGrou
 }
 
 // revealFor is the reveal that keeps a canonical position readable under these
-// preferences: none when they already show it. A position inside a call of a
-// mixed message reveals that call alone, and any other its whole message.
+// preferences: none when they already show it. A position inside a call or
+// inside hidden prose of an assistant message reveals that part alone, and any
+// other its whole message.
 func (p readerPrefs) revealFor(messages []vault.TranscriptMessage, pos findPosition) reveal {
 	// A group header is synthetic: it shows no text a preference could hide.
 	if pos.message < 0 || pos.message >= len(messages) || pos.field == findGroup {
@@ -110,7 +149,7 @@ func (p readerPrefs) revealFor(messages []vault.TranscriptMessage, pos findPosit
 		}
 		return reveal{message: pos.message, active: true}
 	}
-	if i := partAt(m.Parts, pos.offset); i >= 0 && m.Parts[i].Call && !p.showsCalls() {
+	if i := partAt(m.Parts, pos.offset); i >= 0 && p.hidesPart(m, m.Parts[i]) {
 		return reveal{message: pos.message, part: i + 1, active: true}
 	}
 	return reveal{}
@@ -129,17 +168,18 @@ func partAt(parts []vault.TranscriptPart, offset int) int {
 	return -1
 }
 
-// A reveal shows what the preferences hide, in its place: one message or one
-// call for a search hit inside it, or a global result's source group. It never
-// changes a preference. A frame has at most one. The zero value reveals
-// nothing.
+// A reveal shows what the preferences hide, in its place: one message, one
+// call or one run of prose for a search hit inside it, or a global result's
+// source group. It never changes a preference. A frame has at most one. The
+// zero value reveals nothing.
 type reveal struct {
 	message int
 	// more counts the messages after message that are revealed with it. A
 	// source group is consecutive in the canonical slice.
 	more int
-	// part, when set, limits the reveal to one call of message and the detail
-	// linked from it: the part's index plus one. Zero reveals whole messages.
+	// part, when set, limits the reveal to one part of message: a call and the
+	// detail linked from it, or the run of prose the part belongs to. It is
+	// the part's index plus one. Zero reveals whole messages.
 	part   int
 	active bool
 }
@@ -160,6 +200,14 @@ func (r reveal) within(i int) bool {
 // the rest of its message.
 func (r reveal) coversCall(i, part int) bool {
 	return r.within(i) && (r.part == 0 || r.part == part+1)
+}
+
+// coversProse reports whether the run of prose over parts [first, limit) of a
+// message is revealed: by the part of it a hit lies in, or with the rest of
+// its message. A call revealed alone is in no run, because it interrupts the
+// prose around it.
+func (r reveal) coversProse(i, first, limit int) bool {
+	return r.within(i) && (r.part == 0 || first < r.part && r.part <= limit)
 }
 
 // visibility is the filter one layout was built with. A layout serves only the
@@ -186,6 +234,12 @@ func (v visibility) shows(i int, m vault.TranscriptMessage) bool {
 // showsCall reports whether the call at one part of message i has a row.
 func (v visibility) showsCall(i, part int) bool {
 	return v.detail || v.prefs.showsCalls() || v.reveal.coversCall(i, part)
+}
+
+// showsProse reports whether the run of prose over parts [first, limit) of
+// message i has rows. A tool detail holds no prose.
+func (v visibility) showsProse(i int, m vault.TranscriptMessage, first, limit int) bool {
+	return v.prefs.showsProse(m) || v.reveal.coversProse(i, first, limit)
 }
 
 // showsLinked reports whether the detail a call links to is shown. It is
@@ -245,10 +299,14 @@ func (m viewerModel) appliedShown() visibility {
 // frame's current filter: the reader's preferences, the groups they opened and
 // the frame's reveal. A reveal that was retired while its rows are still on
 // screen shows nothing the reader may copy or open any longer. A tool detail
-// shows its one message under every filter.
+// shows its one message under every filter, so its rows follow the few
+// preferences that change them (forDetail).
 func (m viewerModel) rowsFollowReader() bool {
 	applied := m.appliedShown()
-	return applied.detail || applied.prefs == m.prefs && applied.opened == m.opened && applied.reveal == m.reveal
+	if applied.detail {
+		return applied.prefs.forDetail() == m.prefs.forDetail()
+	}
+	return applied.prefs == m.prefs && applied.opened == m.opened && applied.reveal == m.reveal
 }
 
 // setPrefs applies the invocation's preferences to the active frame. Suspended
@@ -306,6 +364,14 @@ func (m viewerModel) refilter() viewerModel {
 	}
 	top, ok := m.active.elementAt(m.vp.YOffset)
 	rt := m.active.refiltered(m.styles, want)
+	// In grouped mode no preference shows a call: the reader's open groups do.
+	// Once they and the preferences show all the reveal covers, it adds
+	// nothing and is retired, so that a later choice hides that text with the
+	// rest.
+	if want.reveal.active && want.grouped() && rt.revealShownBy(want.reveal, want.opened) {
+		m.reveal = reveal{}
+		rt = rt.refiltered(m.styles, m.wanted())
+	}
 	if !ok {
 		return m.withLayout(rt, m.wrapWidth, 0)
 	}
@@ -333,16 +399,9 @@ func (m viewerModel) refilter() viewerModel {
 // retireShownReveal drops a reveal that the preferences now show anyway, all
 // of it, so a later change of preference hides it with the rest.
 func (m viewerModel) retireShownReveal() viewerModel {
-	if !m.reveal.active {
-		return m
+	if m.reveal.active && !m.prefs.hides(m.canonicalMessages(), m.reveal) {
+		m.reveal = reveal{}
 	}
-	messages := m.canonicalMessages()
-	for i := m.reveal.message; i <= m.reveal.last() && i < len(messages); i++ {
-		if m.prefs.hidesAny(messages[i]) {
-			return m
-		}
-	}
-	m.reveal = reveal{}
 	return m
 }
 
@@ -497,7 +556,7 @@ func (r renderedTranscript) revealShownBy(shown reveal, opened *openGroups) bool
 	}
 	for _, e := range r.elements {
 		m := r.messages[e.message]
-		var covered bool
+		var covered, prose bool
 		switch {
 		case e.header:
 		case e.limit == 0:
@@ -506,6 +565,8 @@ func (r renderedTranscript) revealShownBy(shown reveal, opened *openGroups) bool
 			covered = shown.covers(e.message)
 		case m.Parts[e.first].Call:
 			covered = shown.coversCall(e.message, e.first)
+		default:
+			covered, prose = shown.coversProse(e.message, e.first, e.limit), true
 		}
 		switch {
 		case !covered:
@@ -515,6 +576,8 @@ func (r renderedTranscript) revealShownBy(shown reveal, opened *openGroups) bool
 			}
 		case e.limit == 0 && !r.shown.prefs.shows(m):
 			return false // a system message or an edit: no group shows it
+		case prose && !r.shown.prefs.showsProse(m):
+			return false // hidden commentary: no group shows it either
 		}
 	}
 	return true
@@ -529,6 +592,9 @@ func (m viewerModel) emptyState() string {
 	}
 	if m.active.hasEdits && m.prefs.hideEdits {
 		parts = append(parts, "d shows edits")
+	}
+	if m.active.hasProgress && m.prefs.hideProgress {
+		parts = append(parts, "p shows progress")
 	}
 	if m.active.hasSystem && !m.prefs.system {
 		parts = append(parts, "s shows system messages")

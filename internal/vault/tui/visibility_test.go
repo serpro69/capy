@@ -942,6 +942,8 @@ func TestAppVisibilityReturns(t *testing.T) {
 // and entries whose prose a call splits, leads or follows, in both display
 // orders. Grouped mode adds each tool group opened alone, all of them opened,
 // and the reveals inside closed groups. Hidden edits add a revealed edit.
+// Hidden commentary adds a revealed run of its prose and its revealed message,
+// also where a call splits that prose, and hidden times change every heading.
 func TestRefilteredMatchesFreshLayout(t *testing.T) {
 	sess, _ := sampleSession(t)
 	raw := append(jsonlLines(t, systemLine("leading note")), sess.RawJSONL...)
@@ -959,7 +961,7 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 		systemLine("trailing note"))...)
 	// Codex shows calls on their own physical lines, around the edit recorded
 	// between them, so its elements are not in canonical order.
-	codex := codexSession(t, codexParentID, "", "", codexHumanLine("go"), codexAssistantLine("Working."),
+	codex := codexSession(t, codexParentID, "", "", codexHumanLine("go"), codexPhaseLine("Working.", "commentary"),
 		codexExec("a", "before-edit"),
 		codexEnv("event_msg", map[string]any{"type": "item_completed", "item": map[string]any{
 			"type": "FileChange", "id": "change", "status": "completed",
@@ -967,6 +969,12 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 		codexExec("b", "after-edit"), codexOutput("a", "first"), codexOutput("b", bigBody()),
 		codexExec("code", strings.Repeat("// step\n", 25)+"run();"), codexOutput("code", "script ok"),
 		codexAssistantLine("Done."))
+	// No decoder gives commentary whose prose a call splits. The layout must
+	// hold for it all the same.
+	commentary := vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil)
+	for i := range commentary {
+		commentary[i].Progress = commentary[i].Role == vault.RoleAssistant
+	}
 	for _, tc := range []struct {
 		name     string
 		platform vault.Platform
@@ -975,15 +983,18 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 		groups   int // runs of tool activity
 		filters  int
 	}{
-		{"Claude order", vault.PlatformClaudeCode, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 6, 5, 50},
-		{"Claude messages in Codex order", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 6, 5, 50},
-		{"Codex", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformCodex, codex.RawJSONL, nil), 3, 2, 37},
+		{"Claude order", vault.PlatformClaudeCode, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 6, 5, 54},
+		{"Claude messages in Codex order", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 6, 5, 54},
+		{"Codex", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformCodex, codex.RawJSONL, nil), 3, 2, 44},
+		{"Claude messages as commentary", vault.PlatformClaudeCode, commentary, 6, 5, 75},
 	} {
 		platform, messages := tc.platform, tc.messages
 		var filters []visibility
 		groupedNoEdits := readerPrefs{tools: toolsGrouped, hideEdits: true}
+		groupedNoProgress := readerPrefs{tools: toolsGrouped, hideProgress: true}
 		for _, prefs := range []readerPrefs{{}, {system: true}, fullTools, {system: true, tools: toolsFull}, groupedTools, {system: true, tools: toolsGrouped},
-			hiddenEdits, groupedNoEdits, {system: true, tools: toolsFull, hideEdits: true}} {
+			hiddenEdits, groupedNoEdits, {system: true, tools: toolsFull, hideEdits: true},
+			hiddenProgress, groupedNoProgress, {tools: toolsFull, hideProgress: true, hideTimes: true}, {hideTimes: true}} {
 			filters = append(filters, visibility{prefs: prefs})
 		}
 		calls, edits := 0, 0
@@ -999,12 +1010,18 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 				filters = append(filters, visibility{prefs: hiddenEdits, reveal: reveal{message: i, active: true}},
 					visibility{prefs: groupedNoEdits, reveal: reveal{message: i, active: true}})
 			}
+			if m.Progress {
+				filters = append(filters, visibility{prefs: hiddenProgress, reveal: reveal{message: i, active: true}})
+			}
 			for part := range m.Parts {
 				if m.Parts[part].Call {
 					calls++
 					filters = append(filters, visibility{reveal: reveal{message: i, part: part + 1, active: true}},
 						visibility{prefs: readerPrefs{system: true}, reveal: reveal{message: i, part: part + 1, active: true}},
 						visibility{prefs: groupedTools, reveal: reveal{message: i, part: part + 1, active: true}})
+				} else if m.Progress {
+					filters = append(filters, visibility{prefs: hiddenProgress, reveal: reveal{message: i, part: part + 1, active: true}},
+						visibility{prefs: groupedNoProgress, reveal: reveal{message: i, part: part + 1, active: true}})
 				}
 			}
 			if i%3 == 0 && i+2 < len(messages) {

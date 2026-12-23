@@ -927,6 +927,14 @@ func (m Model) updateView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.prefs.hideEdits = !m.prefs.hideEdits
 		m.viewer = m.viewer.setPrefs(m.prefs)
 		return m, nil
+	case "p":
+		m.prefs.hideProgress = !m.prefs.hideProgress
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
+	case "T":
+		m.prefs.hideTimes = !m.prefs.hideTimes
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
 	case "c":
 		// The view is empty once quitting, whatever the viewer would paint.
 		if m.quitting || !m.viewer.showsTranscript() {

@@ -325,7 +325,8 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 	}
 	if result.target.searchSelected {
 		message := result.target.origin.message
-		if f.projection == nil || !f.projection.detail || f.projection.messageOffset != message || f.projection.width != r.width {
+		if f.projection == nil || !f.projection.detail || f.projection.messageOffset != message || f.projection.width != r.width ||
+			f.projection.transcript.shown.prefs.forDetail() != r.prefs.forDetail() {
 			f.projection, result.err = buildFindTargetProjection(ctx, f.corpus, f.normal.messages, r.platform, r.styles, r.width, message, visibility{prefs: r.prefs})
 			if result.err != nil {
 				return result
@@ -551,6 +552,12 @@ func (m viewerModel) clearFindAt(anchor findPosition, selected bool) viewerModel
 		// none, and the plain rows on screen are now the detail's own.
 		m.opened = nil
 		m.find.view.ownerProjection = m.find.view.projection
+	}
+	// A row of a message's leading element names the message alone. What the
+	// reader saw there is that element: a call or a run of prose, which a
+	// preference may hide and the reveal must then name.
+	if i := m.active.elementFor(anchor); anchor.field == 0 && i >= 0 {
+		anchor = m.active.elements[i].position(m.active.messages)
 	}
 	// The reader saw a selected occurrence. Any other anchor counts only on
 	// rows of the current preferences: an empty view names no text, and rows

@@ -42,6 +42,7 @@ type renderedTranscript struct {
 	hasSystem   bool                      // the s preference changes this transcript
 	hasTools    bool                      // the t preference changes this transcript
 	hasEdits    bool                      // the d preference changes this transcript
+	hasProgress bool                      // the p preference changes this transcript
 	elements    []displayElement          // complete physical display order, independent of canonical message order
 	groups      []toolGroup               // runs of tool activity in display order, grouped mode only
 	painted     []int                     // indices in elements of those that paint rows, in row order
@@ -125,7 +126,7 @@ func layoutTranscript(prev *renderedTranscript, p vault.Platform, messages []vau
 		// A message is headed by its first shown element and closed by its
 		// last one, whichever of its elements the filter leaves.
 		if first {
-			out.rows = append(out.rows, st.transcriptMessageHeader(m, p))
+			out.rows = append(out.rows, st.transcriptMessageHeader(m, p, shown.prefs, width))
 		}
 		if body, ok := rendered[element.key()]; ok {
 			out.rows = append(out.rows, body...)
@@ -294,12 +295,42 @@ func (s Styles) messageHeader(role string, queued bool, p vault.Platform) string
 }
 
 // transcriptMessageHeader is shared by normal and find projections. Flatten
-// overrides so a header always occupies exactly one viewport row.
-func (s Styles) transcriptMessageHeader(m vault.TranscriptMessage, p vault.Platform) string {
+// overrides so a header always occupies exactly one viewport row. The time its
+// entry recorded follows the label as local HH:MM, unless the reader hid the
+// times, the entry has none or a positive width cannot hold it.
+func (s Styles) transcriptMessageHeader(m vault.TranscriptMessage, p vault.Platform, prefs readerPrefs, width int) string {
+	header := s.messageHeader(m.Role, m.Queued, p)
 	if m.Heading != "" {
-		return s.roleStyle(m.Role).Render("▌ " + singleLine(m.Heading))
+		header = s.roleStyle(m.Role).Render("▌ " + singleLine(m.Heading))
 	}
-	return s.messageHeader(m.Role, m.Queued, p)
+	if prefs.hideTimes || m.Time.IsZero() {
+		return header
+	}
+	timed := header + s.Time.Render(" · "+m.Time.Local().Format("15:04"))
+	if width > 0 && lipgloss.Width(timed) > width {
+		return header
+	}
+	return timed
+}
+
+// sgrReset ends the styling of a rendered span.
+const sgrReset = "\x1b[0m"
+
+// subdued dims rows that are already styled, for explicit commentary. Faint
+// composes with the colors a row carries, so Markdown keeps its structure. A
+// reset inside a row would end it, so it is applied again after each one.
+// Only the application's own sequence is added. Where the terminal takes no
+// styling the rows are returned as they are.
+func (s Styles) subdued(rows []string) []string {
+	on, _, ok := strings.Cut(s.Progress.Render("x"), "x")
+	if !ok || on == "" {
+		return rows
+	}
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = on + strings.ReplaceAll(row, sgrReset, sgrReset+on) + sgrReset
+	}
+	return out
 }
 
 // markerRow renders a subagent launch marker. The leading glyph differs by state
