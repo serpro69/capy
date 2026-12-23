@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 
@@ -144,29 +143,26 @@ func (m viewerModel) loadSession(sess vault.Session, files []vault.File) viewerM
 func (m viewerModel) platform() vault.Platform { return m.sess.Platform.OrClaude() }
 
 // setActive swaps the active transcript into the viewport at the given offset
-// and clears any marker focus and reveal. Value receiver returning the model
-// (the bubbletea value-model convention) — every viewerModel method
-// passes/returns by value.
+// and clears any marker focus, reveal and opened group. Value receiver
+// returning the model (the bubbletea value-model convention) — every
+// viewerModel method passes/returns by value.
 func (m viewerModel) setActive(rt renderedTranscript, yOffset int) viewerModel {
 	m = m.resetFind()
 	m.focusedMarker = -1
-	m.reveal = rt.shown.reveal
+	m.reveal, m.opened = rt.shown.reveal, rt.shown.opened
 	return m.withLayout(rt, m.contentWidth(), yOffset)
 }
 
 // Install rows and bounds together. Plain find supplies its own transcript,
 // whose structural and wrapped rows can differ from the normal presentation.
-// The focus stays on its marker, wherever the new rows put it, and is dropped
-// when they hide it. Markers are matched by canonical message, so rt must lay
-// out the scope of the rows it replaces: a caller that changes the scope
-// resets the focus first (setActive) or brings the owner's rows along
-// (showFindTarget).
+// The focus stays on its marker, wherever the new rows put it. When they hide
+// it inside a closed group, the focus moves to that group's header, and it is
+// dropped when they show neither. Markers are matched by canonical message or
+// by group, so rt must lay out the scope of the rows it replaces: a caller
+// that changes the scope resets the focus first (setActive) or brings the
+// owner's rows along (showFindTarget).
 func (m viewerModel) withLayout(rt renderedTranscript, width, yOffset int) viewerModel {
-	focused := -1
-	if m.focusedMarker >= 0 && m.focusedMarker < len(m.active.markers) {
-		focused = m.active.markers[m.focusedMarker]
-	}
-	m.focusedMarker = slices.Index(rt.markers, focused)
+	m.focusedMarker = rt.markerLike(m.active, m.focusedMarker)
 	m.active, m.wrapWidth = rt, width
 	m.vp = readerViewport{Height: m.viewportHeight(), total: len(rt.rows)}
 	m.vp.SetYOffset(yOffset)
@@ -386,12 +382,16 @@ func (m viewerModel) focusedMarkerVisible() bool {
 // (A1). The third — a marker carrying a ChildUUID, i.e. a Codex sub-agent that
 // is its own archived SESSION — needs a store read the viewer cannot perform,
 // so it returns an openChildAction for the root Model to resolve (design § TUI)
-// and leaves the viewer untouched. No-op (viewerNone) when no marker is focused.
+// and leaves the viewer untouched. A group header opens or closes its group in
+// place and keeps the focus. No-op (viewerNone) when no marker is focused.
 func (m viewerModel) openFocusedMarker() (viewerModel, viewerAction) {
-	if m.focusedMarker < 0 || m.focusedMarker >= len(m.active.markers) || m.rowsAwaitPrefs() {
+	if m.focusedMarker < 0 || m.focusedMarker >= len(m.active.markers) || m.rowsAwaitReader() {
 		return m, viewerNone
 	}
 	mi := m.active.markers[m.focusedMarker]
+	if g, ok := markerGroup(mi); ok {
+		return m.toggleGroup(m.active.groups[g].key), viewerNone
+	}
 	msg := m.active.messages[mi]
 	switch {
 	case msg.Role == vault.RoleSubagent:
@@ -437,13 +437,24 @@ func (m viewerModel) viewportHeight() int {
 	return max(1, m.height-rows)
 }
 
-// currentMessage resolves the canonical source of the top display element.
+// currentMessage resolves the canonical source of the top display element. A
+// group header is synthetic and has none.
 func (m viewerModel) currentMessage() (vault.TranscriptMessage, bool) {
 	e, ok := m.active.elementAt(m.vp.YOffset)
-	if !m.ready || !ok {
+	if !m.ready || !ok || e.header {
 		return vault.TranscriptMessage{}, false
 	}
 	return m.active.messages[e.message], true
+}
+
+// groupOnTop reports whether the top row belongs to the header of a tool
+// group, which has no text of its own to copy, and whether that group is open.
+func (m viewerModel) groupOnTop() (open, ok bool) {
+	e, ok := m.active.elementAt(m.vp.YOffset)
+	if !m.ready || !ok || !e.header {
+		return false, false
+	}
+	return m.active.groups[e.group-1].open, true
 }
 
 func (m viewerModel) copyText() (string, bool) {

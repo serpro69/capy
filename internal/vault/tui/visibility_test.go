@@ -940,6 +940,8 @@ func TestAppVisibilityReturns(t *testing.T) {
 // from and to every filter: each preference, a revealed message, a revealed
 // call of a mixed message and a revealed group, over markers, results and
 // entries whose prose a call splits, leads or follows, in both display orders.
+// Grouped mode adds each tool group opened alone, all of them opened, and the
+// reveals inside closed groups.
 func TestRefilteredMatchesFreshLayout(t *testing.T) {
 	sess, _ := sampleSession(t)
 	raw := append(jsonlLines(t, systemLine("leading note")), sess.RawJSONL...)
@@ -967,15 +969,16 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 		platform vault.Platform
 		messages []vault.TranscriptMessage
 		calls    int // parts that are calls, the launch included
+		groups   int // runs of tool activity
 		filters  int
 	}{
-		{"Claude order", vault.PlatformClaudeCode, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 5, 23},
-		{"Claude messages in Codex order", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 5, 23},
-		{"Codex", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformCodex, codex.RawJSONL, nil), 3, 18},
+		{"Claude order", vault.PlatformClaudeCode, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 5, 4, 38},
+		{"Claude messages in Codex order", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformClaudeCode, raw, nil), 5, 4, 38},
+		{"Codex", vault.PlatformCodex, vault.ParseTranscript(vault.PlatformCodex, codex.RawJSONL, nil), 3, 2, 32},
 	} {
 		platform, messages := tc.platform, tc.messages
 		var filters []visibility
-		for _, prefs := range []readerPrefs{{}, {system: true}, fullTools, {system: true, tools: toolsFull}} {
+		for _, prefs := range []readerPrefs{{}, {system: true}, fullTools, {system: true, tools: toolsFull}, groupedTools, {system: true, tools: toolsGrouped}} {
 			filters = append(filters, visibility{prefs: prefs})
 		}
 		calls := 0
@@ -983,18 +986,31 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 			if m.Role == vault.RoleSystem || m.Role == vault.RoleTool {
 				filters = append(filters, visibility{reveal: reveal{message: i, active: true}})
 			}
+			if m.Role == vault.RoleTool {
+				filters = append(filters, visibility{prefs: groupedTools, reveal: reveal{message: i, active: true}})
+			}
 			for part := range m.Parts {
 				if m.Parts[part].Call {
 					calls++
 					filters = append(filters, visibility{reveal: reveal{message: i, part: part + 1, active: true}},
-						visibility{prefs: readerPrefs{system: true}, reveal: reveal{message: i, part: part + 1, active: true}})
+						visibility{prefs: readerPrefs{system: true}, reveal: reveal{message: i, part: part + 1, active: true}},
+						visibility{prefs: groupedTools, reveal: reveal{message: i, part: part + 1, active: true}})
 				}
 			}
 			if i%3 == 0 && i+2 < len(messages) {
 				filters = append(filters, visibility{reveal: reveal{message: i, more: 2, active: true}})
 			}
 		}
+		groups := newTranscriptLayout(platform, messages, visibility{prefs: groupedTools}).groups
+		var all *openGroups
+		for _, g := range groups {
+			all = all.toggled(g.key)
+			filters = append(filters, visibility{prefs: groupedTools, opened: (*openGroups)(nil).toggled(g.key)})
+		}
+		filters = append(filters, visibility{prefs: groupedTools, opened: all},
+			visibility{prefs: readerPrefs{system: true}, opened: all}) // remembered and not applied while tools are hidden
 		require.Equal(t, tc.calls, calls, tc.name)
+		require.Len(t, groups, tc.groups, tc.name)
 		require.Len(t, filters, tc.filters, tc.name)
 		st := DefaultStyles()
 		for _, from := range filters {

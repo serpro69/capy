@@ -49,7 +49,8 @@ type findRequest struct {
 	styles        Styles
 	width         int
 	prefs         readerPrefs
-	reveal        reveal // the frame's current one, replaced by any selected occurrence
+	reveal        reveal      // the frame's current one, replaced by any selected occurrence
+	opened        *openGroups // the owner's opened groups
 	anchor        findPosition
 	fallback      findPosition
 	keepSelection bool
@@ -194,7 +195,7 @@ func (m viewerModel) queueFind(query string, anchor, fallback findPosition, keep
 	r := findRequest{
 		id: m.find.id(), view: m.find.view, query: query, scope: owner.scope,
 		platform: m.activePlatform(), styles: m.styles, width: m.contentWidth(),
-		prefs: m.prefs, reveal: m.reveal,
+		prefs: m.prefs, reveal: m.reveal, opened: m.opened,
 		anchor: anchor, fallback: fallback, keepSelection: keepSelection, normal: normal,
 		toolDetail: owner.kind == viewerTargetTool,
 		target:     target, owner: owner,
@@ -248,7 +249,7 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 		result.err = err
 		return result
 	}
-	want := visibility{prefs: r.prefs, reveal: r.reveal, detail: r.toolDetail}
+	want := visibility{prefs: r.prefs, reveal: r.reveal, opened: r.opened, detail: r.toolDetail}
 	if r.normal {
 		if f.normalWidth != r.width {
 			f.normal = renderTranscript(r.platform, f.normal.messages, r.styles, r.width, want)
@@ -358,6 +359,15 @@ type findPlace struct {
 func (m viewerModel) findPlace() findPlace {
 	f := m.find.view
 	place := findPlace{anchor: f.projection.positionForRow(f.corpus, m.vp.YOffset)}
+	// A structural row below the first row of its element, such as the
+	// separator that closes it, is anchored to that element. The heading of
+	// its message is no fixed point: another element heads the message once a
+	// filter shows a call before it.
+	t := f.projection.transcript
+	if e, ok := t.elementAt(m.vp.YOffset); ok && m.vp.YOffset > e.row && f.projection.rows[m.vp.YOffset].line < 0 {
+		place.anchor = e.position(t.messages)
+		place.anchor.message += f.projection.messageOffset
+	}
 	place.delta = max(0, m.vp.YOffset-f.projection.rowForPosition(f.corpus, place.anchor))
 	if row, ok := f.selectedRow(); ok {
 		place.follow = row >= m.vp.YOffset && row < m.vp.YOffset+m.vp.Height
@@ -387,8 +397,13 @@ func (place findPlace) row(f findViewState, height int) int {
 	row := f.projection.rowForPosition(f.corpus, place.anchor)
 	local := place.anchor
 	local.message -= f.projection.messageOffset
-	if f.projection.transcript.showsPosition(local) {
-		row += place.delta
+	// The distance was measured within one element, which can have fewer rows
+	// now: a header loses its separator when its group opens. The first member
+	// that stands for a header these rows do not have starts on its own first
+	// row.
+	t := f.projection.transcript
+	if i := t.elementFor(local); i >= 0 && !t.elements[i].hidden && (t.elements[i].header || local.field != findGroup) {
+		row = min(row+place.delta, t.end(i)-1)
 	}
 	if hit, ok := f.selectedRow(); ok && place.follow {
 		row = max(min(row, hit), hit-height+1)
@@ -496,7 +511,7 @@ func (m viewerModel) cancelFind() viewerModel {
 	// The draft took every key, so no preference changed during it. The
 	// snapshot itself can still predate one: its re-preparation was pending
 	// when the draft began and the draft superseded it.
-	if !rewrapped && !snapshot.normalRestore && m.appliedPrefs() == m.prefs {
+	if !rewrapped && !snapshot.normalRestore && m.rowsFollowReader() {
 		m.find.applied = m.find.id()
 		return m
 	}
@@ -532,12 +547,16 @@ func (m viewerModel) clearFindAt(anchor findPosition, selected bool) viewerModel
 		m.find.view.normal = renderedTranscript{messages: m.active.messages}
 		m.find.view.normalWidth = 0
 		anchor.message = 0
+		// The owner keeps its opened groups in its saved frame. A detail has
+		// none, and the plain rows on screen are now the detail's own.
+		m.opened = nil
+		m.find.view.ownerProjection = m.find.view.projection
 	}
 	// The reader saw a selected occurrence. Any other anchor counts only on
 	// rows of the current preferences: an empty view names no text, and rows
 	// still being replaced after a preference change may show what the reader
 	// has just hidden.
-	seen := selected || m.active.showsPosition(anchor) && m.appliedPrefs() == m.prefs
+	seen := selected || m.active.showsPosition(anchor) && m.rowsFollowReader()
 	return m.clearFindTo(anchor, seen)
 }
 
@@ -779,7 +798,8 @@ func (m viewerModel) findViewport() string {
 			rows[i] = f.projection.highlightRow(f.corpus, ri, hits, selected, m.styles)
 		}
 		if m.focusedMarker >= 0 && m.active.rowForMarker(m.focusedMarker) == ri {
-			rows[i] = strings.Replace(rows[i], "▸", "▶", 1)
+			// An open group header carries the other glyph. A row has one.
+			rows[i] = strings.Replace(strings.Replace(rows[i], "▸", "▶", 1), "▾", "▼", 1)
 		}
 		rows[i] = ansi.Truncate(rows[i], max(1, m.width), "")
 	}
@@ -802,16 +822,17 @@ func (m viewerModel) showsTranscript() bool {
 	if m.findShown() {
 		rows = 3
 	}
-	return m.ready && m.height >= rows && !m.rowsAwaitPrefs()
+	return m.ready && m.height >= rows && !m.rowsAwaitReader()
 }
 
-// rowsAwaitPrefs reports a plain find view whose rows were prepared under
-// other preferences than the reader's current ones. The worker is preparing
-// their replacement, and until it arrives they may show what the reader has
-// just hidden: nothing on them is copied or opened. The normal view never
-// waits, because refilter replaces its rows on the key that changes them.
-func (m viewerModel) rowsAwaitPrefs() bool {
-	return m.find.view.plain && m.appliedPrefs() != m.prefs
+// rowsAwaitReader reports rows that were prepared under other preferences,
+// opened groups or another reveal than the frame's current ones. For a plain
+// find view the worker is preparing their replacement, and until it arrives
+// they may show what the reader has just hidden: nothing on them is copied or
+// opened. The normal view does not wait, because applyChoices replaces its
+// rows on the key that changes them. The check covers it all the same.
+func (m viewerModel) rowsAwaitReader() bool {
+	return !m.rowsFollowReader()
 }
 
 func (m viewerModel) findView() string {

@@ -133,6 +133,16 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 		mi := element.message
 		msg := messages[mi]
 		first := p.transcript.begin(ei)
+		if element.header {
+			// A header is synthetic: it has a row and a marker and no line.
+			row, _ := st.groupRows(p.transcript.groups[element.group-1], width)
+			p.transcript.markers = append(p.transcript.markers, groupMarker(element.group-1))
+			structural(row)
+			if element.closes {
+				structural("")
+			}
+			continue
+		}
 		switch {
 		case msg.Collapsed:
 			p.transcript.markers = append(p.transcript.markers, mi)
@@ -201,6 +211,12 @@ func (p *findProjection) rowForPosition(c *findCorpus, position findPosition) in
 	message := position.message - p.messageOffset
 	if position.field == 0 && message >= 0 && message < len(p.transcript.msgRowStart) {
 		return p.transcript.msgRowStart[message]
+	}
+	// A group header is a row without a line. Where these rows have no such
+	// header, its first member's element stands for it.
+	if position.field == findGroup && message >= 0 && message < len(p.transcript.msgRowStart) {
+		position.message = message
+		return p.transcript.rowForAnchor(position)
 	}
 	li := sort.Search(len(c.lines), func(i int) bool {
 		line := c.lines[i]

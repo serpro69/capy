@@ -84,8 +84,21 @@ func codexToolsSession(t *testing.T) vault.Session {
 	return codexSession(t, codexParentID, "", "Codex tools", lines...)
 }
 
+// cycleTools presses t until the reader is in a tool mode, as a reader would.
+func cycleTools(t *testing.T, m Model, want toolMode) Model {
+	t.Helper()
+	for range 3 {
+		if m = appFindKey(t, m, "t"); m.prefs.tools == want {
+			return m
+		}
+	}
+	t.Fatalf("t never selects tool mode %q", want.label())
+	return m
+}
+
 // An opening shows the conversation, its edits and its launches, and no call,
 // input or result. t shows them in their recorded place and hides them again.
+// The grouped mode between the two has tests of its own (groups_test.go).
 func TestAppToolsPreference(t *testing.T) {
 	claude, _ := toolsSession(t)
 	for _, tc := range []struct {
@@ -123,7 +136,7 @@ func TestAppToolsPreference(t *testing.T) {
 			assert.Contains(t, hidden, "t tools off")
 			assert.Equal(t, renderTranscript(tc.sess.Platform.OrClaude(), m.viewer.active.messages, m.styles, m.viewer.contentWidth(), visibility{}), m.viewer.active)
 
-			m = appFindKey(t, m, "t")
+			m = cycleTools(t, m, toolsFull)
 			full := ansi.Strip(m.View())
 			assert.Contains(t, full, "t tools full")
 			for _, text := range append(slices.Clone(tc.always), tc.full...) {
@@ -137,14 +150,14 @@ func TestAppToolsPreference(t *testing.T) {
 			for range 2 { // a repeated cycle gives the same rows
 				m = appFindKey(t, m, "t")
 				assert.Equal(t, hidden, ansi.Strip(m.View()))
-				m = appFindKey(t, m, "t")
+				m = cycleTools(t, m, toolsFull)
 				assert.Equal(t, full, ansi.Strip(m.View()))
 			}
 		})
 	}
 
 	// Full mode keeps the physical order: the call, its result, then the next.
-	m := appFindKey(t, visibilityApp(t, claude, 100, 60), "t")
+	m := cycleTools(t, visibilityApp(t, claude, 100, 60), toolsFull)
 	full := ansi.Strip(m.View())
 	at := -1
 	for _, text := range []string{"I will look.", "→ Bash go build ./...", "build ok", "→ Read /p/a.go", "Read /p/a.go  ⋯", "Fixing it.", "→ Edit /p/a.go", "Edit /p/a.go (+1", "Asking for a review.", "subagent", "All done."} {
@@ -245,7 +258,7 @@ func TestAppToolsOnlyTranscript(t *testing.T) {
 			raw := openRaw(t, m)
 			assert.Equal(t, empty, ansi.Strip(appFindKey(t, raw, "esc").View()))
 
-			m = appFindKey(t, m, "t")
+			m = cycleTools(t, m, toolsFull)
 			full := ansi.Strip(m.View())
 			assert.Contains(t, full, "build ok needle")
 			assert.Contains(t, full, "t tools full")
@@ -631,7 +644,10 @@ func TestViewerToolDetailIgnoresPreference(t *testing.T) {
 	rows := detail.active.rows
 	require.Contains(t, ansi.Strip(detail.active.content()), "package a")
 	assert.NotContains(t, ansi.Strip(detail.View()), "t tools", "the toggle changes nothing here")
-	hidden := detail.setPrefs(readerPrefs{})
+	grouped := detail.setPrefs(groupedTools)
+	assert.Equal(t, rows, grouped.active.rows, "one message has no group")
+	assert.Empty(t, grouped.active.markers)
+	hidden := grouped.setPrefs(readerPrefs{})
 	assert.Equal(t, rows, hidden.active.rows)
 	assert.Equal(t, visibility{detail: true}, hidden.active.shown)
 	for _, width := range []int{60, 80} {
@@ -1010,7 +1026,7 @@ func TestAppToolsFollowReader(t *testing.T) {
 
 	m = appFindKey(t, appFindKey(t, appFindKey(t, m, "]"), "]"), "enter")
 	require.Equal(t, viewerTargetSidecar, m.viewer.target.kind)
-	m = appFindKey(t, m, "t")
+	m = cycleTools(t, m, toolsFull)
 	assert.Equal(t, fullTools, m.prefs)
 	assert.Equal(t, readerPrefs{}, m.viewer.parents[0].active.shown.prefs, "a suspended frame is refreshed on return")
 	m = appFindKey(t, m, "q")

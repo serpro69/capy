@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/serpro69/capy/internal/vault"
 )
@@ -50,7 +49,10 @@ type viewerTargetFrame struct {
 	// a global result's source group. It follows each applied layout: a
 	// selected occurrence replaces it, a draft without one keeps it, and a
 	// cleared search leaves its message revealed.
-	reveal    reveal
+	reveal reveal
+	// opened are the tool groups the reader opened in this frame (toggleGroup).
+	// No reveal, search or tool mode changes them.
+	opened    *openGroups
 	find      findController
 	wrapWidth int
 	anchor    findPosition // captured when suspended; vp owns the live offset
@@ -149,7 +151,7 @@ func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 		return m
 	}
 	if m.find.view.plain {
-		if !rewrapped && m.appliedPrefs() == m.prefs {
+		if !rewrapped && m.rowsFollowReader() {
 			return m
 		}
 		m = m.queueFind(m.find.view.query, saved.anchor, saved.anchor, true, false)
@@ -253,7 +255,7 @@ func (m viewerModel) openSourceDetail(line int) viewerModel {
 	if msg := m.active.messages[g.chosen]; msg.Role != vault.RoleTool || !msg.Collapsed {
 		return m
 	}
-	m.focusedMarker = slices.Index(m.active.markers, g.chosen)
+	m.focusedMarker = m.active.markerOf(g.chosen)
 	// The frame is saved where the result landed, which for a revealed group
 	// is its first row. Keep the marker the reader returns to in the window.
 	if row := m.active.rowForMarker(m.focusedMarker); row >= m.vp.YOffset+m.vp.Height {

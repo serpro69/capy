@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -210,9 +211,10 @@ func readerModel(t *testing.T, platform vault.Platform, raw []byte) Model {
 	return m
 }
 
-// A reader opens with tools hidden. The cycle shows and hides every call,
-// input and result of the frozen workload from the middle of the transcript,
-// and a search then steps through hits that each lie in another hidden call.
+// A reader opens with tools hidden. The cycle groups, shows and hides every
+// call, input and result of the frozen workload from the middle of the
+// transcript. A group is then opened and closed in place, and a search steps
+// through hits that each lie in another hidden call.
 func TestReaderToolsLatency(t *testing.T) {
 	readerLatency(t, func(t *testing.T, m Model) {
 		hidden := m.viewer.active
@@ -222,24 +224,38 @@ func TestReaderToolsLatency(t *testing.T) {
 		m.viewer.vp.SetYOffset(len(hidden.rows) / 2)
 		reading := m.viewer.findReadingAnchor()
 		top := strings.TrimSpace(ansi.Strip(hidden.rows[m.viewer.vp.YOffset]))
-		// A cycle reuses the rows both modes show and renders the tool rows
-		// again whenever it shows them, so the first reveal is no different. It
-		// is logged on its own to show that.
-		start := time.Now()
+		// A cycle reuses the rows the modes share and renders the headers and
+		// the tool rows again whenever it shows them, so a first reveal is no
+		// different. Each is logged on its own to show that.
+		first := func(name string) (renderedTranscript, time.Duration) {
+			start := time.Now()
+			next, _ := m.Update(keyMsg("t"))
+			m = next.(Model)
+			screen := strings.Split(m.View(), "\n")
+			took := time.Since(start)
+			shown := m.viewer.active
+			t.Logf("%-22s n=1   first=%8.3fms rows=%d→%d markers=%d→%d", name, float64(took)/float64(time.Millisecond),
+				len(hidden.rows), len(shown.rows), len(hidden.markers), len(shown.markers))
+			if m.viewer.findReadingAnchor() != reading || strings.TrimSpace(ansi.Strip(screen[1])) != top || took > 100*time.Millisecond {
+				t.Fatalf("%s took %v or lost the reading position", name, took)
+			}
+			return shown, took
+		}
+		// Each turn has two runs of activity: a call with its result, and a
+		// call or a patch on the other side of a prompt or an edit.
+		grouped, _ := first("tools/grouped first")
+		if m.prefs.tools != toolsGrouped || len(grouped.groups) != 200 || len(grouped.markers) != len(hidden.markers)+200 ||
+			strings.Contains(ansi.Strip(grouped.content()), "→") {
+			t.Fatalf("grouped mode has %d groups and %d markers, or shows a call", len(grouped.groups), len(grouped.markers))
+		}
+		// Each turn has two calls and one collapsed result, at least.
+		full, _ := first("tools/full first")
+		if m.prefs.tools != toolsFull || len(full.markers) != len(hidden.markers)+100 || len(full.rows) < len(hidden.rows)+300 || len(full.groups) != 0 {
+			t.Fatal("full mode shows the wrong rows")
+		}
 		next, _ := m.Update(keyMsg("t"))
 		m = next.(Model)
-		screen := strings.Split(m.View(), "\n")
-		first := time.Since(start)
-		full := m.viewer.active
-		t.Logf("%-22s n=1   first=%8.3fms rows=%d→%d markers=%d→%d", "tools/cycle first", float64(first)/float64(time.Millisecond),
-			len(hidden.rows), len(full.rows), len(hidden.markers), len(full.markers))
-		// Each turn has two calls and one collapsed result, at least.
-		if len(full.markers) != len(hidden.markers)+100 || len(full.rows) < len(hidden.rows)+300 || m.viewer.findReadingAnchor() != reading ||
-			strings.TrimSpace(ansi.Strip(screen[1])) != top || first > 100*time.Millisecond {
-			t.Fatalf("first reveal took %v or shows the wrong rows or reading position", first)
-		}
-		next, _ = m.Update(keyMsg("t"))
-		m = next.(Model)
+		modes := map[toolMode]renderedTranscript{toolsHidden: hidden, toolsGrouped: grouped, toolsFull: full}
 		measureFindLatency(t, "tools/cycle", func() time.Duration {
 			next, cmd := m.Update(keyMsg("t"))
 			if cmd != nil {
@@ -247,27 +263,129 @@ func TestReaderToolsLatency(t *testing.T) {
 			}
 			m = next.(Model)
 			screen := strings.Split(m.View(), "\n")
-			want := hidden
-			if m.prefs.tools == toolsFull {
-				want = full
-			}
+			want := modes[m.prefs.tools]
 			if len(m.viewer.active.rows) != len(want.rows) || len(m.viewer.active.markers) != len(want.markers) ||
 				m.viewer.findReadingAnchor() != reading || strings.TrimSpace(ansi.Strip(screen[1])) != top {
 				t.Fatalf("wrong rows or reading position in mode %q", m.prefs.tools.label())
 			}
 			return 0
 		})
-		if m.prefs.tools != toolsHidden {
-			t.Fatal("an even number of steps must end hidden")
+		if m.prefs.tools != toolsGrouped {
+			t.Fatal("one hundred steps from hidden must end grouped")
+		}
+
+		// Enter opens and closes the nearest group below the reader. Its header
+		// keeps the focus and its row, and the window does not move.
+		for range 3 {
+			next, _ = m.Update(keyMsg("]"))
+			m = next.(Model)
+			if _, ok := markerGroup(m.viewer.active.markers[m.viewer.focusedMarker]); ok {
+				break
+			}
+		}
+		g, ok := markerGroup(m.viewer.active.markers[m.viewer.focusedMarker])
+		if !ok {
+			t.Fatal("no group header near the middle of the transcript")
+		}
+		key, header, closed := grouped.groups[g].key, m.viewer.active.rowForMarker(m.viewer.focusedMarker), len(grouped.rows)
+		offset := m.viewer.vp.YOffset
+		if header < offset || header >= offset+m.viewer.vp.Height {
+			t.Fatal("the focused header is not on screen")
+		}
+		toggle := func() (rows int) {
+			next, cmd := m.Update(keyMsg("enter"))
+			if cmd != nil {
+				t.Fatal("the toggle scheduled unexpected work")
+			}
+			m = next.(Model)
+			screen, v := strings.Split(ansi.Strip(m.View()), "\n"), m.viewer
+			open := v.opened.has(key)
+			glyph := map[bool]string{false: "▶", true: "▼"}[open]
+			focused, ok := markerGroup(v.active.markers[v.focusedMarker])
+			if !ok || v.active.groups[focused].key != key || v.active.groups[focused].open != open ||
+				v.active.rowForMarker(v.focusedMarker) != header || v.vp.YOffset != offset || !strings.HasPrefix(screen[1+header-offset], glyph) ||
+				open == (len(v.active.rows) == closed) {
+				t.Fatalf("the toggle moved the header, lost its focus or shows the wrong rows (open=%v)", open)
+			}
+			return len(v.active.rows)
+		}
+		start := time.Now()
+		opened := toggle()
+		took := time.Since(start)
+		t.Logf("%-22s n=1   first=%8.3fms rows=%d→%d", "group/toggle first", float64(took)/float64(time.Millisecond), closed, opened)
+		if opened <= closed || took > 100*time.Millisecond {
+			t.Fatalf("the first expansion took %v or added no row", took)
+		}
+		measureFindLatency(t, "group/toggle", func() time.Duration {
+			toggle()
+			return 0
+		})
+		if !m.viewer.opened.has(key) {
+			t.Fatal("an even number of toggles after the first must leave the group open")
+		}
+		toggle()
+
+		// With every other group open, each layout looks every group up in a
+		// longer set.
+		all := m.viewer.opened
+		for _, group := range grouped.groups {
+			if group.key != key {
+				all = all.toggled(group.key)
+			}
+		}
+		m.viewer.opened = all
+		m.viewer = m.viewer.refilter()
+		if len(m.viewer.opened.keys) != len(grouped.groups)-1 || len(m.viewer.active.rows) < len(full.rows) {
+			t.Fatal("not every other group is open")
+		}
+		header, offset, closed = m.viewer.active.rowForMarker(m.viewer.focusedMarker), m.viewer.vp.YOffset, len(m.viewer.active.rows)
+		measureFindLatency(t, "group/toggle all open", func() time.Duration {
+			toggle()
+			return 0
+		})
+		m.viewer.opened = nil
+		m.viewer = m.viewer.refilter()
+		header, offset, closed = m.viewer.active.rowForMarker(m.viewer.focusedMarker), m.viewer.vp.YOffset, len(grouped.rows)
+
+		// The same toggle in a committed search prepares the plain rows again
+		// in the worker.
+		m = findLatencyQuery(t, m, "Done.")
+		if !m.viewer.find.view.plain || len(m.viewer.find.view.hits) != 100 {
+			t.Fatalf("hits = %d, want the closing word of each answer", len(m.viewer.find.view.hits))
+		}
+		m.viewer.focusedMarker = slices.Index(m.viewer.active.markers, groupMarker(g))
+		plain := len(m.viewer.active.rows)
+		measureFindLatency(t, "find/group-toggle", func() time.Duration {
+			m = stepFindLatency(t, m, keyMsg("enter"))
+			v := m.viewer
+			focused, ok := markerGroup(v.active.markers[v.focusedMarker])
+			open := v.opened.has(key)
+			if !ok || v.active.groups[focused].key != key || v.active.groups[focused].open != open || v.rowsAwaitReader() ||
+				!v.find.view.plain || open == (len(v.active.rows) == plain) {
+				t.Fatalf("the toggle in a search lost the focus or shows the wrong rows (open=%v)", open)
+			}
+			return 0
+		})
+		if m.viewer.opened != nil {
+			t.Fatal("an even number of toggles must leave the group closed")
+		}
+		next, _ = m.Update(keyMsg("esc"))
+		m = next.(Model)
+		for m.prefs.tools != toolsHidden {
+			next, _ = m.Update(keyMsg("t"))
+			m = next.(Model)
+		}
+		if len(m.viewer.active.rows) != len(hidden.rows) || m.viewer.opened != nil {
+			t.Fatal("the reader is not back on the hidden rows")
 		}
 
 		// The arrow is part of the canonical body, so only the calls match.
 		start = time.Now()
 		m = findLatencyQuery(t, m, "→ "+map[vault.Platform]string{vault.PlatformClaudeCode: "Bash", vault.PlatformCodex: "exec"}[m.viewer.platform()]+" go test")
-		first = time.Since(start)
-		t.Logf("%-22s n=1   first=%8.3fms (open, edit and commit)", "find/hidden-call first", float64(first)/float64(time.Millisecond))
-		if len(m.viewer.find.view.hits) != 100 || first > 100*time.Millisecond {
-			t.Fatalf("hits = %d, want one a call; first reveal took %v", len(m.viewer.find.view.hits), first)
+		took = time.Since(start)
+		t.Logf("%-22s n=1   first=%8.3fms (open, edit and commit)", "find/hidden-call first", float64(took)/float64(time.Millisecond))
+		if len(m.viewer.find.view.hits) != 100 || took > 100*time.Millisecond {
+			t.Fatalf("hits = %d, want one a call; first reveal took %v", len(m.viewer.find.view.hits), took)
 		}
 		revealed := func() bool {
 			v := m.viewer

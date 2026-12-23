@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -41,11 +42,12 @@ type renderedTranscript struct {
 	hasSystem   bool                      // the s preference changes this transcript
 	hasTools    bool                      // the t preference changes this transcript
 	elements    []displayElement          // complete physical display order, independent of canonical message order
+	groups      []toolGroup               // runs of tool activity in display order, grouped mode only
 	painted     []int                     // indices in elements of those that paint rows, in row order
 	revealed    paintedSpan               // from the first to the last painted element the reveal covers
 	rows        []string                  // display rows, one line each (see INVARIANT)
 	msgRowStart []int                     // first row of each canonical message, not necessarily sorted; a hidden message has the row of its element (see displayElement)
-	markers     []int                     // message indices of openable markers in display order
+	markers     []int                     // openable markers in display order: a message index, or a group header (groupMarker)
 	focusedRows []string                  // normal layout only, indexed by marker position
 }
 
@@ -76,7 +78,7 @@ func layoutTranscript(prev *renderedTranscript, p vault.Platform, messages []vau
 	if prev != nil {
 		rendered = make(map[elementKey][]string, len(prev.elements))
 		for i, e := range prev.elements {
-			if !e.hidden && !isMarker(messages[e.message]) {
+			if !e.hidden && !e.header && !isMarker(messages[e.message]) {
 				rendered[e.key()] = prev.body(i)
 			}
 		}
@@ -89,6 +91,18 @@ func layoutTranscript(prev *renderedTranscript, p vault.Platform, messages []vau
 		i := element.message
 		m := messages[i]
 		first := out.begin(ei)
+		// A group header shares the ]/[ + enter cycle too: enter opens or
+		// closes its group in place (viewer.toggleGroup).
+		if element.header {
+			row, focused := st.groupRows(out.groups[element.group-1], width)
+			out.markers = append(out.markers, groupMarker(element.group-1))
+			out.rows = append(out.rows, row)
+			out.focusedRows = append(out.focusedRows, focused)
+			if element.closes {
+				out.rows = append(out.rows, "")
+			}
+			continue
+		}
 		if m.Role == vault.RoleSubagent {
 			if m.Openable {
 				out.markers = append(out.markers, i)
@@ -179,13 +193,55 @@ func (r renderedTranscript) lineForRow(row int) int {
 	return 0
 }
 
+// groupMarker is the entry in markers of the header of the run at a position
+// in groups. A message marker is never negative, and -1 stays the value for
+// no marker and no message throughout the package.
+func groupMarker(group int) int { return -2 - group }
+
+// markerGroup returns the position in groups that a group header's marker
+// names.
+func markerGroup(marker int) (int, bool) { return -2 - marker, marker <= -2 }
+
 // rowForMarker returns the start row of an openable marker by its position in
 // the markers slice, or -1 if out of range.
 func (r renderedTranscript) rowForMarker(markerPos int) int {
 	if markerPos < 0 || markerPos >= len(r.markers) {
 		return -1
 	}
+	if g, ok := markerGroup(r.markers[markerPos]); ok {
+		return r.elements[r.groups[g].header].row
+	}
 	return r.msgRowStart[r.markers[markerPos]]
+}
+
+// markerOf returns the position in markers of the marker that stands for a
+// message: its own, or the header of the closed group that hides it. -1 when
+// the rows show neither.
+func (r renderedTranscript) markerOf(message int) int {
+	if at := slices.Index(r.markers, message); at >= 0 {
+		return at
+	}
+	for _, e := range r.elements {
+		if e.message == message && e.limit == 0 && e.group != 0 && e.hidden && !e.header {
+			return slices.Index(r.markers, groupMarker(e.group-1))
+		}
+	}
+	return -1
+}
+
+// markerLike returns the position in markers of the marker prev has at pos:
+// the same group, or the marker that stands for the same message (markerOf).
+func (r renderedTranscript) markerLike(prev renderedTranscript, pos int) int {
+	if pos < 0 || pos >= len(prev.markers) {
+		return -1
+	}
+	if g, ok := markerGroup(prev.markers[pos]); ok {
+		if g = r.groupIndex(prev.groups[g].key); g < 0 {
+			return -1
+		}
+		return slices.Index(r.markers, groupMarker(g))
+	}
+	return r.markerOf(prev.markers[pos])
 }
 
 // markerFromViewport resolves an openable marker relative to the viewport top row
@@ -208,8 +264,8 @@ func (r renderedTranscript) markerFromViewport(yOffset, delta int) int {
 		return -1
 	}
 	if delta > 0 { // next: first marker at or below the top
-		for pos, mi := range r.markers {
-			if r.msgRowStart[mi] >= yOffset {
+		for pos := range r.markers {
+			if r.rowForMarker(pos) >= yOffset {
 				return pos
 			}
 		}
@@ -217,7 +273,7 @@ func (r renderedTranscript) markerFromViewport(yOffset, delta int) int {
 	}
 	// prev: last marker at or above the top
 	for pos := n - 1; pos >= 0; pos-- {
-		if r.msgRowStart[r.markers[pos]] <= yOffset {
+		if r.rowForMarker(pos) <= yOffset {
 			return pos
 		}
 	}
@@ -283,6 +339,55 @@ func toolMarkerLabel(m vault.TranscriptMessage) string {
 		label = fmt.Sprintf("%s  ⋯ %d line(s)", label, strings.Count(m.Body, "\n")+1)
 	}
 	return label + "  (enter to expand)"
+}
+
+// groupLabel names what a run of tool activity holds: its calls, each counted
+// once and broken down by category in a fixed order, or its results when it
+// has no call. It is synthetic: no transcript text enters it.
+func groupLabel(g toolGroup, breakdown bool) string {
+	count := func(n int, one, many string) string {
+		if n == 1 {
+			return "1 " + one
+		}
+		return fmt.Sprintf("%d %s", n, many)
+	}
+	total := 0
+	for _, n := range g.calls {
+		total += n
+	}
+	if total == 0 {
+		return count(g.results, "tool result", "tool results")
+	}
+	parts := []string{count(total, "tool call", "tool calls")}
+	if breakdown {
+		names := [toolCategories][2]string{{"read", "reads"}, {"search", "searches"}, {"command", "commands"}, {"other", "other"}}
+		for category, n := range g.calls {
+			if n > 0 {
+				parts = append(parts, count(n, names[category][0], names[category][1]))
+			}
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+// groupRows renders a group header, unfocused and focused. The glyph tells a
+// closed group from an open one and the focus without color. A header is one
+// row: at a width that cannot hold it, the hint goes first and the breakdown
+// next, before the total is clipped.
+func (s Styles) groupRows(g toolGroup, width int) (row, focused string) {
+	glyphs, hint := [2]string{"▸ ", "▶ "}, "  (enter to expand)"
+	if g.open {
+		glyphs, hint = [2]string{"▾ ", "▼ "}, "  (enter to collapse)"
+	}
+	label := groupLabel(g, true)
+	switch fits := func(text string) bool { return width <= 0 || lipgloss.Width(glyphs[0]+text) <= width }; {
+	case fits(label + hint):
+		label += hint
+	case !fits(label):
+		label = groupLabel(g, false)
+	}
+	label = singleLine(label)
+	return s.MarkerOpenable.Render(glyphs[0] + label), s.MarkerFocused.Render(glyphs[1] + label)
 }
 
 // renderDiffBody styles reconstructed unified-diff text (A3) line by line: added
