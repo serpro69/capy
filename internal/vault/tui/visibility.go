@@ -35,19 +35,24 @@ func (t toolMode) label() string {
 // set for the whole invocation and hands each viewer a copy. The zero value is
 // the opening state.
 type readerPrefs struct {
-	system bool     // show decoded system messages
-	tools  toolMode // how tool activity is shown
+	system    bool     // show decoded system messages
+	tools     toolMode // how tool activity is shown
+	hideEdits bool     // hide edit markers, which an opening shows
 }
 
 // shows reports whether a message that is one display element is shown. A tool
 // result, an executable input or a patch output is tool activity. An edit is
-// classified by decoded evidence (TranscriptMessage.Edit), never by a name.
+// classified by decoded evidence (TranscriptMessage.Edit), never by a name,
+// and has a preference of its own: the tool mode does not apply to it.
 func (p readerPrefs) shows(m vault.TranscriptMessage) bool {
 	switch m.Role {
 	case vault.RoleSystem:
 		return p.system
 	case vault.RoleTool:
-		return m.Edit || p.showsCalls()
+		if m.Edit {
+			return !p.hideEdits
+		}
+		return p.showsCalls()
 	}
 	return true
 }
@@ -509,7 +514,7 @@ func (r renderedTranscript) revealShownBy(shown reveal, opened *openGroups) bool
 				return false
 			}
 		case e.limit == 0 && !r.shown.prefs.shows(m):
-			return false // a system message: no group shows it
+			return false // a system message or an edit: no group shows it
 		}
 	}
 	return true
@@ -521,6 +526,9 @@ func (m viewerModel) emptyState() string {
 	parts := []string{"no visible messages"}
 	if m.active.hasTools && !m.prefs.showsCalls() {
 		parts = append(parts, "t shows tool calls")
+	}
+	if m.active.hasEdits && m.prefs.hideEdits {
+		parts = append(parts, "d shows edits")
 	}
 	if m.active.hasSystem && !m.prefs.system {
 		parts = append(parts, "s shows system messages")

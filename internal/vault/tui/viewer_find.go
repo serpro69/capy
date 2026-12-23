@@ -787,6 +787,11 @@ func (m viewerModel) findViewport() string {
 		hits, selected = nil, -1 // never paint an obsolete query's highlights
 	}
 	rows := make([]string, m.vp.Height)
+	// A committed view whose transcript shows no row says why, as the normal
+	// view does. A draft takes the keys it would name as text.
+	if len(f.projection.rows) == 0 && len(m.canonicalMessages()) > 0 && !m.find.editing {
+		rows[0] = m.emptyState()
+	}
 	for i := range rows {
 		ri := m.vp.YOffset + i
 		if ri >= len(f.projection.rows) {

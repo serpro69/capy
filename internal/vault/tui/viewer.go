@@ -540,14 +540,21 @@ func (m viewerModel) helpLine() string {
 	if m.active.hasTools && m.target.kind != viewerTargetTool {
 		filter = "t tools " + m.prefs.tools.label() + " · "
 	}
+	if m.active.hasEdits && m.target.kind != viewerTargetTool {
+		filter += toggleHint("d", "edits", !m.prefs.hideEdits)
+	}
 	if m.active.hasSystem {
-		if m.prefs.system {
-			filter += "s system on · "
-		} else {
-			filter += "s system off · "
-		}
+		filter += toggleHint("s", "system", m.prefs.system)
 	}
 	return fitRow(m.styles.Help.Render(filter+"ctrl+f fuzzy · v raw JSONL · "+keys), m.width)
+}
+
+// toggleHint names a key and the state of what it shows or hides.
+func toggleHint(key, name string, on bool) string {
+	if on {
+		return key + " " + name + " on · "
+	}
+	return key + " " + name + " off · "
 }
 
 // contentWidth is the wrap width for body text (a small right margin avoids the

@@ -923,6 +923,10 @@ func (m Model) updateView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.prefs.tools = m.prefs.tools.next()
 		m.viewer = m.viewer.setPrefs(m.prefs)
 		return m, nil
+	case "d":
+		m.prefs.hideEdits = !m.prefs.hideEdits
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
 	case "c":
 		// The view is empty once quitting, whatever the viewer would paint.
 		if m.quitting || !m.viewer.showsTranscript() {

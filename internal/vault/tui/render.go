@@ -41,6 +41,7 @@ type renderedTranscript struct {
 	shown       visibility                // the filter these rows were laid out under
 	hasSystem   bool                      // the s preference changes this transcript
 	hasTools    bool                      // the t preference changes this transcript
+	hasEdits    bool                      // the d preference changes this transcript
 	elements    []displayElement          // complete physical display order, independent of canonical message order
 	groups      []toolGroup               // runs of tool activity in display order, grouped mode only
 	painted     []int                     // indices in elements of those that paint rows, in row order

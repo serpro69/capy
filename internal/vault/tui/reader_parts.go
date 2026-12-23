@@ -129,6 +129,7 @@ func (r *renderedTranscript) addWhole(mi, line int, visible, revealed bool) {
 	m := r.messages[mi]
 	r.hasSystem = r.hasSystem || m.Role == vault.RoleSystem
 	r.hasTools = r.hasTools || m.Role == vault.RoleTool && !m.Edit
+	r.hasEdits = r.hasEdits || m.Role == vault.RoleTool && m.Edit
 	r.elements = append(r.elements, displayElement{message: mi, line: line, hidden: !visible, revealed: revealed})
 }
 
