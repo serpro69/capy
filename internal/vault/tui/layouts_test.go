@@ -62,12 +62,6 @@ func TestUnpaddedRows(t *testing.T) {
 		at := uintptr(unsafe.Pointer(unsafe.StringData(row)))
 		assert.False(t, at >= from && at < from+uintptr(len(padded)), "a row still points into the padded text")
 	}
-
-	for source, want := range map[string]bool{
-		"": false, "a\nb": false, "a \nb": true, "a\nb\t": true, "a\t\nb": true, "a \r\nb": true, " a\n\n b": false, "a\n \nb": true,
-	} {
-		assert.Equal(t, want, endsLineInSpace(source), "%q", source)
-	}
 }
 
 // An element has one set of rows at a time. Hiding it keeps them, so showing

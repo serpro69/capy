@@ -160,8 +160,9 @@ func TestViewerRepeatedTogglesRenderNothing(t *testing.T) {
 
 // A call that becomes visible inside prose splits the document it was part
 // of. Its rendered rows are dropped with it, the fragments are literal, and
-// hiding the call again renders the document once more. Prose that no call
-// splits is not touched.
+// hiding the call again lays the document out once more: the prose before its
+// fence and the prose after it are rendered, and the fence is highlighted
+// apart from them. Prose that no call splits is not touched.
 func TestViewerSplitProseIsRenderedAgainWhenJoined(t *testing.T) {
 	raw := jsonlLines(t,
 		userLine("show **me**"),
@@ -171,13 +172,14 @@ func TestViewerSplitProseIsRenderedAgainWhenJoined(t *testing.T) {
 		}),
 		toolResultFor("c1", "ok"),
 		assistantLine("tail", []map[string]any{textBlock("All `done`.")}))
-	v := reflowed(t, newViewerModel(DefaultStyles(), 80, 30).loadSession(vault.Session{RawJSONL: raw}, nil))
+	v := reflowed(t, newViewerModel(styledReader(t), 80, 30).loadSession(vault.Session{RawJSONL: raw}, nil))
 	joined := v.active.rows
 	require.NotContains(t, ansi.Strip(v.active.content()), "```")
-	renders := countRenders(t)
+	renders, lexed := countRenders(t), watchLexer(t)
 
 	v = reflowed(t, v.setPrefs(fullTools))
 	assert.Empty(t, *renders, "fragments are literal")
+	assert.Empty(t, *lexed)
 	assert.Contains(t, ansi.Strip(v.active.content()), "```go")
 	assert.Contains(t, ansi.Strip(v.active.content()), "→ Bash echo **raw**")
 
@@ -185,9 +187,8 @@ func TestViewerSplitProseIsRenderedAgainWhenJoined(t *testing.T) {
 	assert.Equal(t, 1, v.active.drafts, "the document is a draft again on the key")
 	assert.Contains(t, ansi.Strip(v.active.content()), "```go", "as its escaped source")
 	v = reflowed(t, v)
-	require.Len(t, *renders, 1, "the document, and nothing else")
-	assert.Contains(t, (*renders)[0], "Intro.")
-	assert.Contains(t, (*renders)[0], "Closing.")
+	assert.Equal(t, []string{"Intro.\n\n", "\nClosing."}, *renders, "the prose around the fence, and nothing else")
+	assert.Equal(t, []lexCall{{"go", "first()\nsecond()\n"}}, *lexed, "the fence is laid out apart from the prose")
 	assert.Equal(t, joined, v.active.rows)
 }
 
@@ -452,35 +453,37 @@ func TestAppRenderingModeAcrossChildReturn(t *testing.T) {
 	assert.Zero(t, m.viewer.active.drafts)
 }
 
-// styleOpenAtEnd reports a style that is still in effect where a row ends.
-func styleOpenAtEnd(row string) bool {
-	styled := false
-	for {
-		_, rest, found := strings.Cut(row, "\x1b[")
-		if !found {
-			return styled
+// darkRenderer replaces the renderer with one that styles as a dark terminal
+// does, whatever the test runs on: wrapped at the width it is asked for, and
+// not wrapped for a width of zero. It returns the wrapping renderer of a
+// width, to compare its output with the rows a layout keeps.
+func darkRenderer(t *testing.T) func(width int) *glamour.TermRenderer {
+	t.Helper()
+	renderers := map[int]*glamour.TermRenderer{}
+	at := func(width int) *glamour.TermRenderer {
+		if renderers[width] == nil {
+			r, err := glamour.NewTermRenderer(glamour.WithStandardStyle("dark"), glamour.WithWordWrap(width))
+			require.NoError(t, err)
+			renderers[width] = r
 		}
-		params, after, _ := strings.Cut(rest, "m")
-		styled, _ = sgrState(params, styled, false)
-		row = after
+		return renderers[width]
 	}
+	renderer := renderMarkdown
+	t.Cleanup(func() { renderMarkdown = renderer })
+	renderMarkdown = func(_ context.Context, body string, width int) (string, error) { return at(width).Render(body) }
+	return at
 }
 
 // Rendered rows lose the padding the renderer fills them with, which is most
 // of their weight in a styled terminal, and nothing else: the text, the
-// styles and a heading's painted margin stay. A source with a line that ends
-// in whitespace keeps every row as rendered, because its code lines may end
-// in spaces of their own.
+// styles and a heading's painted margin stay. A code block and a table are no
+// part of that: the renderer is given neither, their rows are not padded, and
+// the spaces a code line ends in are its own.
 func TestMarkdownRowsDropRendererPadding(t *testing.T) {
 	const width = 60
-	styled, err := glamour.NewTermRenderer(glamour.WithStandardStyle("dark"), glamour.WithWordWrap(width))
-	require.NoError(t, err)
-	renderer := renderMarkdown
-	t.Cleanup(func() { renderMarkdown = renderer })
-	renderMarkdown = func(_ context.Context, body string, _ int) (string, error) { return styled.Render(body) }
+	styled := darkRenderer(t)(width)
 
 	body := "# Plan\n\nChecking `main.go` and the **handlers**, then:\n\n- run the tests\n- read [the log](https://example.com/log)\n\n" +
-		"```go\nfunc main() {\n\tprintln(\"hi\")\n}\n```\n\n| Check | Result |\n| --- | --- |\n| tests | passed |\n\n" +
 		// Styled spans that wrap, and lines that fill the width or nearly do.
 		"A **bold span long enough to wrap across the boundary of this narrow line for sure**, a [link whose text wraps across lines as well](https://example.com/a/long/path) and `inline code that wraps too at this width, certainly`.\n"
 	for n := 50; n <= 58; n++ {
@@ -492,7 +495,7 @@ func TestMarkdownRowsDropRendererPadding(t *testing.T) {
 	// The renderer closes its styles on every row, so a row is judged on its
 	// own: none inherits a style that trimming could leave open.
 	for i, row := range padded {
-		require.False(t, styleOpenAtEnd(row), "rendered row %d carries a style into the next: %q", i, row)
+		require.False(t, endsStyledRow(row), "rendered row %d carries a style into the next: %q", i, row)
 	}
 	rows := renderBody(vault.RoleAssistant, body, DefaultStyles(), width)
 	require.Len(t, rows, len(padded))
@@ -509,7 +512,7 @@ func TestMarkdownRowsDropRendererPadding(t *testing.T) {
 	for i, row := range rows {
 		assert.Equal(t, strings.TrimRight(ansi.Strip(padded[i]), " "), strings.TrimRight(ansi.Strip(row), " "), "row %d keeps its text", i)
 		assert.True(t, strings.HasPrefix(padded[i], strings.TrimSuffix(row, sgrReset)), "row %d is the start of the padded row", i)
-		assert.False(t, styleOpenAtEnd(row), "row %d ends its styles: %q", i, row)
+		assert.False(t, endsStyledRow(row), "row %d ends its styles: %q", i, row)
 		assert.LessOrEqual(t, displayWidth(row), width)
 		if strings.Contains(row, "Plan") {
 			heading = true
@@ -519,15 +522,27 @@ func TestMarkdownRowsDropRendererPadding(t *testing.T) {
 		}
 	}
 	assert.True(t, heading)
-	assert.Contains(t, ansi.Strip(strings.Join(rows, "\n")), "\tprintln", "a tab of the source stays")
 
-	spaced := "Before.\n\n```\nkeep  \n```"
+	// A message with a code line that ends in spaces and prose the renderer
+	// pads: the prose is trimmed all the same, and the code line keeps its
+	// spaces, because the renderer pads no row of a code block.
+	spaced := "Before, in a paragraph that the renderer pads to its width.\n\n```\nkeep  \n\tnext\n```\n\nAfter."
 	out, err = styled.Render(spaced)
 	require.NoError(t, err)
-	assert.Equal(t, strings.Split(strings.Trim(out, "\n"), "\n"), renderBody(vault.RoleAssistant, spaced, DefaultStyles(), width))
+	rows = renderBody(vault.RoleAssistant, spaced, DefaultStyles(), width)
+	require.True(t, safeMarkdownOutput(strings.Join(rows, "\n")))
+	var text []string
+	for _, row := range rows {
+		assert.False(t, endsStyledRow(row), "%q", row)
+		text = append(text, ansi.Strip(row))
+	}
+	assert.Equal(t, []string{"  Before, in a paragraph that the renderer pads to its", "  width.", "", "    keep  ", "        next", "", "  After."}, text,
+		"a tab is four cells, as the viewer draws it")
+	t.Logf("with a code line that ends in spaces: %d bytes rendered whole, %d bytes kept", len(out), weight(rows))
+	assert.Less(t, 2*weight(rows), len(out), "the code line no longer keeps the padding of its message")
 
 	// Without styling the padding is plain spaces, and goes all the same.
-	renderMarkdown = renderer
+	renderMarkdown = glamourRender
 	for _, row := range renderBody(vault.RoleAssistant, body, DefaultStyles(), width) {
 		assert.Equal(t, strings.TrimRight(row, " "), row)
 	}

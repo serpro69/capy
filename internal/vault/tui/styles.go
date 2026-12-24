@@ -46,6 +46,13 @@ type Styles struct {
 	DiffDel  lipgloss.Style
 	DiffHunk lipgloss.Style
 
+	// Tokens of a highlighted code block in rendered Markdown. Every other
+	// token is in the body style.
+	CodeComment lipgloss.Style
+	CodeKeyword lipgloss.Style
+	CodeString  lipgloss.Style
+	CodeNumber  lipgloss.Style
+
 	// Search-result rows.
 	ResultSelected lipgloss.Style
 	ResultMeta     lipgloss.Style
@@ -89,6 +96,11 @@ func DefaultStyles() Styles {
 		DiffAdd:  lipgloss.NewStyle().Foreground(colGreen),
 		DiffDel:  lipgloss.NewStyle().Foreground(colRed),
 		DiffHunk: lipgloss.NewStyle().Foreground(colCyan),
+
+		CodeComment: lipgloss.NewStyle().Foreground(colGray),
+		CodeKeyword: lipgloss.NewStyle().Foreground(colMagenta),
+		CodeString:  lipgloss.NewStyle().Foreground(colGreen),
+		CodeNumber:  lipgloss.NewStyle().Foreground(colCyan),
 
 		ResultSelected: lipgloss.NewStyle().Foreground(colWhite).Bold(true).Reverse(true),
 		ResultMeta:     lipgloss.NewStyle().Foreground(colGray),

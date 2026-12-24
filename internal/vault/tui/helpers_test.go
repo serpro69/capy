@@ -44,7 +44,7 @@ func (r renderedTranscript) refiltered(st Styles, shown visibility) renderedTran
 
 // renderBody is the final rows of one message body.
 func renderBody(role string, body string, st Styles, width int) []string {
-	rows, _ := renderMarkdownBody(context.Background(), role, body, st, width)
+	rows, _, _ := renderMarkdownBody(context.Background(), role, body, st, width)
 	return rows
 }
 
