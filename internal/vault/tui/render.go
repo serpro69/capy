@@ -51,6 +51,7 @@ type renderedTranscript struct {
 	failures    int                       // painted elements whose Markdown failed to render (formFailed)
 	revealed    paintedSpan               // from the first to the last painted element the reveal covers
 	rows        []string                  // display rows, one line each (see INVARIANT)
+	wide        []wideSpan                // runs of rows that are not wrapped, in row order: the regions the reader pans (pan.go)
 	msgRowStart []int                     // first row of each canonical message, not necessarily sorted; a hidden message has the row of its element (see displayElement)
 	markers     []int                     // openable markers in display order: a message index, or a group header (groupMarker)
 	focusedRows []string                  // normal layout only, indexed by marker position
@@ -115,6 +116,9 @@ func (f bodyForm) serves(plain, draft bool) bool {
 type elementRows struct {
 	rows []string
 	form bodyForm
+	// wide are the runs of rows that are not wrapped, by their positions in
+	// rows.
+	wide []wideSpan
 	// painted marks rows that are a window of the layout they were painted
 	// in, which stays reachable through them.
 	painted bool
@@ -144,9 +148,9 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 			switch {
 			case e.header || isMarker(messages[e.message]) || !e.form.serves(plain, draft):
 			case !e.hidden:
-				laid[e.key()] = elementRows{rows: prev.body(i), form: e.form, painted: true}
+				laid[e.key()] = elementRows{rows: prev.body(i), form: e.form, wide: e.wide, painted: true}
 			case e.kept != nil:
-				laid[e.key()] = elementRows{rows: e.kept, form: e.form}
+				laid[e.key()] = elementRows{rows: e.kept, form: e.form, wide: e.wide}
 			}
 		}
 	}
@@ -213,8 +217,11 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 		default:
 			body = bodyRows(ctx, m.Role, m.Body, st, width, draft || plain)
 		}
+		for _, w := range body.wide {
+			out.wide = append(out.wide, w.from(len(out.rows)))
+		}
 		out.rows = append(out.rows, body.rows...)
-		out.elements[ei].form = body.form
+		out.elements[ei].form, out.elements[ei].wide = body.form, body.wide
 		switch {
 		case body.form == formSource && !plain:
 			out.drafts++
@@ -241,7 +248,7 @@ func (r *renderedTranscript) keep(i int, laid map[elementKey]elementRows) {
 	if body.painted {
 		body.rows = slices.Clone(body.rows)
 	}
-	e.kept, e.form = body.rows, body.form
+	e.kept, e.form, e.wide = body.rows, body.form, body.wide
 }
 
 // bodyRows lays out text of a role the build may render as Markdown. With
@@ -256,11 +263,11 @@ func bodyRows(ctx context.Context, role, text string, st Styles, width int, sour
 	case source:
 		return elementRows{rows: wrapBody(text, st.Body, width), form: formSource}
 	}
-	rows, failed := renderMarkdownBody(ctx, role, text, st, width)
+	rows, wide, failed := renderMarkdownBody(ctx, role, text, st, width)
 	if failed {
 		return elementRows{rows: rows, form: formFailed}
 	}
-	return elementRows{rows: rows, form: formRendered}
+	return elementRows{rows: rows, form: formRendered, wide: wide}
 }
 
 // isMarker reports a message that paints one marker row instead of its text: a
@@ -457,7 +464,8 @@ func (s Styles) subdued(rows []string) []string {
 // is still open where it now ends is closed with a reset. The rows that are
 // returned share one compact copy and none of the padded text.
 //
-// The caller vouches that no such space is the source's own (endsLineInSpace).
+// Not for the rows of a code block, whose trailing spaces are the source's
+// own: the renderer is given those apart and pads none of them (codeRows).
 func unpadded(rows []string) []string {
 	type cut struct {
 		keep int
@@ -557,22 +565,6 @@ func sgrState(params string, styled, painted bool) (bool, bool) {
 		styled = true
 	}
 	return styled, painted
-}
-
-// endsLineInSpace reports whether a line of s ends in a space or a tab.
-// Markdown drops such whitespace everywhere but in a code block, whose lines
-// the renderer pads like any other: in its output the two cannot be told
-// apart.
-func endsLineInSpace(s string) bool {
-	for len(s) > 0 {
-		line, rest, _ := strings.Cut(s, "\n")
-		line = strings.TrimSuffix(line, "\r")
-		if n := len(line); n > 0 && (line[n-1] == ' ' || line[n-1] == '\t') {
-			return true
-		}
-		s = rest
-	}
-	return false
 }
 
 // markerRow renders a subagent launch marker. The leading glyph differs by state

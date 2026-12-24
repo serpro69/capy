@@ -42,6 +42,10 @@ type displayElement struct {
 	// the layout that shows it again. Nil when it was never laid out, when
 	// its rows were of another rendering mode, and for a marker.
 	kept []string
+	// wide are the runs of rows of the element's own text that are not
+	// wrapped, by their positions in that text: the rows it paints or keeps.
+	// The layout that reuses the rows takes the runs with them.
+	wide []wideSpan
 }
 
 // paintedSpan is a run of painted elements by their positions in

@@ -164,10 +164,11 @@ func (m viewerModel) setActive(rt renderedTranscript, yOffset int) viewerModel {
 // dropped when they show neither. Markers are matched by canonical message or
 // by group, so rt must lay out the scope of the rows it replaces: a caller
 // that changes the scope resets the focus first (setActive) or brings the
-// owner's rows along (showFindTarget).
+// owner's rows along (showFindTarget). Wide regions start at their first cell
+// again: an offset belongs to the rows it was chosen on.
 func (m viewerModel) withLayout(rt renderedTranscript, width, yOffset int) viewerModel {
 	m.focusedMarker = rt.markerLike(m.active, m.focusedMarker)
-	m.active, m.wrapWidth = rt, width
+	m.active, m.wrapWidth, m.pan = rt, width, nil
 	m.vp = readerViewport{Height: m.viewportHeight(), total: len(rt.rows)}
 	m.vp.SetYOffset(yOffset)
 	return m
@@ -175,7 +176,8 @@ func (m viewerModel) withLayout(rt renderedTranscript, width, yOffset int) viewe
 
 // normalViewport paints the current window without modifying the prepared
 // rows shared with suspended frames. Rows wrapped to an earlier width are
-// clipped to the window until their reflow applies.
+// clipped to the window until their reflow applies. A wide region shows the
+// slice the reader panned to (paintWide).
 func (m viewerModel) normalViewport() string {
 	focus := m.active.rowForMarker(m.focusedMarker)
 	rows := make([]string, m.vp.Height)
@@ -189,6 +191,10 @@ func (m viewerModel) normalViewport() string {
 		}
 		if row == focus {
 			line = m.active.focusedRows[m.focusedMarker]
+		}
+		if painted, ok := m.paintWide(row, line); ok {
+			rows[i] = painted
+			continue
 		}
 		// Preserve the viewport's tab expansion before clipping rich text.
 		rows[i] = fitRow(line, m.width)
@@ -284,6 +290,12 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 		m.vp.SetYOffset(m.vp.YOffset + m.vp.Height/2)
 	case "ctrl+u", "pgup", "b":
 		m.vp.SetYOffset(m.vp.YOffset - m.vp.Height/2)
+	case "h":
+		m = m.panned(func(offset int) int { return offset - 1 })
+	case "l":
+		m = m.panned(func(offset int) int { return offset + 1 })
+	case "0":
+		m = m.panned(func(int) int { return 0 })
 	case "n":
 		if m.exactFindActive() {
 			m = m.stepFind(1)
@@ -579,6 +591,10 @@ func (m viewerModel) helpLine() string {
 		} else {
 			filter += "m Markdown · "
 		}
+	}
+	// Only where the window shows a region it cannot hold.
+	if m.overflows() {
+		filter += "h/l pan · 0 reset · "
 	}
 	return fitRow(m.styles.Help.Render(filter+"ctrl+f fuzzy · v raw JSONL · "+keys), m.width)
 }

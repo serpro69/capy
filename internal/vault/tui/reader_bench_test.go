@@ -163,7 +163,15 @@ func TestReaderFocusLatency(t *testing.T) {
 func TestReaderScrollLatency(t *testing.T) {
 	readerLatency(t, func(t *testing.T, m Model) {
 		m = showTools(m) // the rows of the frozen workload, as before tools could be hidden
-		rows := m.viewer.active.rows
+		layout := m.viewer.active
+		// A row as the window shows it: a table's with the blanks between
+		// its cells.
+		shown := func(row int) string {
+			if region := layout.wideAt(row); region >= 0 && layout.wide[region].gaps {
+				return drawn(layout.rows[row])
+			}
+			return ansi.Strip(layout.rows[row])
+		}
 		step := m.viewer.vp.Height / 2
 		top := 0
 		measureFindLatency(t, "scroll", func() time.Duration {
@@ -175,7 +183,7 @@ func TestReaderScrollLatency(t *testing.T) {
 			screen := strings.Split(m.View(), "\n")
 			top += step
 			if m.viewer.vp.YOffset != top || m.viewer.focusedMarker != -1 ||
-				strings.TrimSpace(ansi.Strip(screen[1])) != strings.TrimSpace(ansi.Strip(rows[top])) {
+				strings.TrimSpace(ansi.Strip(screen[1])) != strings.TrimSpace(shown(top)) {
 				t.Fatalf("wrong scroll position or painted row at %d", top)
 			}
 			return 0
@@ -1324,5 +1332,148 @@ func TestReaderRetainedHeap(t *testing.T) {
 		if grown := int64(final) - int64(settled); grown > 1<<20 {
 			t.Errorf("the reader retains %d more bytes after eight more rounds", grown)
 		}
+	})
+}
+
+// The frozen inputs hold no row that a window of 100 columns cannot show:
+// their code and tables are a few cells wide. This companion has 100 turns
+// whose answers hold a code block of 40 lines and a table of 20 rows, both
+// far wider than the window, with prose around and between them. It counts 10,000 logical lines
+// like the others.
+func readerWideFixture(t *testing.T) []byte {
+	t.Helper()
+	var records []map[string]any
+	lines := 0
+	for i := range 100 {
+		var answer strings.Builder
+		fmt.Fprintf(&answer, "Comparison %03d of the handlers in 界 and é.\n\n```go\n", i)
+		for j := range 40 {
+			fmt.Fprintf(&answer, "result%02d := compare(handlers[%d], baseline, tolerance, options) // 界 %sEND-%03d-%02d\n", j, j, strings.Repeat("wide é ", 30), i, j)
+		}
+		answer.WriteString("```\n\nBetween them, prose that stays where it is.\n\n| Handler | Before | After | Delta | Owner | Reviewer | Status | Notes |\n|---|--:|--:|--:|---|---|:-:|---|\n")
+		for j := range 20 {
+			fmt.Fprintf(&answer, "| handler-%02d | %d ms | %d ms | -%d ms | team-%d | reviewer-%d | passed | checked against the baseline twice in 界 and é, then once more END-%03d-%02d |\n", j, 40+j, 30+j, 10, j%4, j%3, i, j)
+		}
+		answer.WriteString("\n" + strings.Repeat("Review **changes** in 界 and é before the next test.\n", 28) + "Done.")
+		prompt := "Show the comparison again."
+		lines += 1 + strings.Count(answer.String(), "\n") + 1
+		records = append(records, userLine(prompt), assistantLine(fmt.Sprintf("wide-%03d", i), []map[string]any{textBlock(answer.String())}))
+	}
+	raw := jsonlLines(t, records...)
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	t.Logf("wide logical=%d records=%d bytes=%d sha256=%s", lines, len(records), len(raw), digest)
+	if lines != 10_000 || len(records) != 200 || len(raw) != 1799100 || digest != "9051d89a281444049354ddb2fedbdf54498de9f176d32e31de724d6bfe357028" {
+		t.Fatal("reader wide fixture changed")
+	}
+	return raw
+}
+
+// h and l move the slice the window shows of every wide region on screen, by
+// one cell, and 0 puts the regions back. Each key paints the frame on Update:
+// the rows stay as they are and nothing is laid out. The window here shows
+// the end of a code block and the table after it, which have different
+// widths, with prose between them.
+func TestReaderPanLatency(t *testing.T) {
+	if !canRenderMarkdown {
+		t.Skip("this build wraps every row")
+	}
+	if os.Getenv("CAPY_FIND_BENCH") != "1" {
+		t.Skip("opt-in reference workload: CAPY_FIND_BENCH=1")
+	}
+	t.Logf("terminal=100x30 Go=%s %s/%s GOMAXPROCS=%d", runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0))
+	m := readerModel(t, vault.PlatformClaudeCode, readerWideFixture(t))
+	layout := m.viewer.active
+	if len(layout.wide) != 200 {
+		t.Fatalf("%d wide regions, want a code block and a table for each of 100 turns", len(layout.wide))
+	}
+	code, table := layout.wide[100], layout.wide[101]
+	m.viewer.vp.SetYOffset(table.first - 14)
+	top := m.viewer.vp.YOffset
+	if code.limit <= top || table.first >= top+m.viewer.vp.Height || code.width == table.width {
+		t.Fatalf("the window at %d does not show both regions: code %+v table %+v", top, code, table)
+	}
+	t.Logf("rows=%d regions=%d code=%d cells table=%d cells", len(layout.rows), len(layout.wide), code.width, table.width)
+	prose := code.limit + 1 // after the blank row that follows the code
+	// frame says what is wrong with a frame painted at the given offsets, or
+	// nothing: the window did not move, each region shows its own slice and
+	// its last row its end once the region is at its bound.
+	frame := func(m Model, cmd tea.Cmd, want [2]int) string {
+		v := m.viewer
+		screen := strings.Split(ansi.Strip(m.View()), "\n")
+		switch {
+		case cmd != nil:
+			return "the key scheduled work"
+		case v.vp.YOffset != top || !sameRows(layout.rows, v.active.rows):
+			return "the rows or the window changed"
+		case v.panOf(100) != want[0] || v.panOf(101) != want[1]:
+			return fmt.Sprintf("offsets %d and %d, want %v", v.panOf(100), v.panOf(101), want)
+		}
+		// The last line of the code and the first row under the table's rule,
+		// which both end in a sentinel.
+		for k, row := range []int{code.limit - 1, table.first + 2} {
+			region := []wideSpan{code, table}[k]
+			cells := 100
+			lead := ""
+			if want[k] > 0 {
+				cells, lead = 99, cueLeft
+			}
+			cut := cutCells(drawn(layout.rows[row]), want[k], cells, false)
+			text := cut.text
+			if cut.more {
+				text = cutCells(drawn(layout.rows[row]), want[k], cells-1, false).text + cueRight
+			}
+			if got := screen[1+row-top]; got != lead+text {
+				return fmt.Sprintf("row %d shows %q, want %q", row, got, lead+text)
+			}
+			if want[k] == maxPan(region.width, 100) && !strings.Contains(screen[1+row-top], "END-050-") {
+				return fmt.Sprintf("row %d at its bound does not show its end: %q", row, screen[1+row-top])
+			}
+		}
+		if got := screen[1+prose-top]; got != "  Between them, prose that stays where it is." {
+			return fmt.Sprintf("the prose between the regions shows %q", got)
+		}
+		return ""
+	}
+	if reason := frame(m, nil, [2]int{}); reason != "" {
+		t.Fatal("before any key: " + reason)
+	}
+	bound := [2]int{maxPan(code.width, 100), maxPan(table.width, 100)}
+	at := 0
+	measureFindLatency(t, "pan/right", func() time.Duration {
+		next, cmd := m.Update(keyMsg("l"))
+		m = next.(Model)
+		at++
+		if reason := frame(m, cmd, [2]int{min(at, bound[0]), min(at, bound[1])}); reason != "" {
+			t.Fatalf("after %d steps right: %s", at, reason)
+		}
+		return 0
+	})
+	if at < bound[1] || at >= bound[0] {
+		t.Fatalf("%d steps do not reach the table's bound %d and stay within the code's %d", at, bound[1], bound[0])
+	}
+	measureFindLatency(t, "pan/left", func() time.Duration {
+		next, cmd := m.Update(keyMsg("h"))
+		m = next.(Model)
+		at--
+		// The table left its bound behind when the first step back was taken.
+		if reason := frame(m, cmd, [2]int{at, max(0, bound[1]-(100-at))}); reason != "" {
+			t.Fatalf("after stepping left to %d: %s", at, reason)
+		}
+		return 0
+	})
+	measureFindLatency(t, "pan/reset", func() time.Duration {
+		for range 7 {
+			next, _ := m.Update(keyMsg("l"))
+			m = next.(Model)
+		}
+		start := time.Now()
+		next, cmd := m.Update(keyMsg("0"))
+		m = next.(Model)
+		reason := frame(m, cmd, [2]int{})
+		elapsed := time.Since(start)
+		if reason != "" {
+			t.Fatal("after 0: " + reason)
+		}
+		return elapsed
 	})
 }

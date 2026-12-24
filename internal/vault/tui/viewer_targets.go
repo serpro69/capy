@@ -52,7 +52,12 @@ type viewerTargetFrame struct {
 	reveal reveal
 	// opened are the tool groups the reader opened in this frame (toggleGroup).
 	// No reveal, search or tool mode changes them.
-	opened    *openGroups
+	opened *openGroups
+	// pan holds the reader's horizontal offset for each wide region of the
+	// rows on screen, by its position in active.wide. Nil until the reader
+	// pans, and again once other rows are installed (withLayout). It is
+	// replaced on every change, never written in place.
+	pan       []int
 	find      findController
 	wrapWidth int
 	anchor    findPosition // captured when suspended; vp owns the live offset

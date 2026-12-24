@@ -46,12 +46,14 @@ var renderMarkdown = glamourRender
 // discarded whole: it gets no rows and no failure, whether its call was made
 // or not.
 //
-// Rendered rows lose the padding the renderer fills its width with
-// (unpadded), unless a line of the source ends in whitespace: that can be a
-// code line's own, which the padding hides in the output.
-func renderMarkdownBody(ctx context.Context, role string, body string, st Styles, width int) (rows []string, failed bool) {
+// The renderer wraps everything it is given at the width, so code blocks and
+// tables never reach it: they are laid out here, apart from the prose around
+// them (planMarkdown). Their rows are not wrapped, and wide reports them as
+// the regions the reader pans. Rows the renderer wrapped lose the padding it
+// fills its width with (unpadded).
+func renderMarkdownBody(ctx context.Context, role string, body string, st Styles, width int) (rows []string, wide []wideSpan, failed bool) {
 	if !rendersMarkdown(role, width) {
-		return wrapBody(body, st.Body, width), false
+		return wrapBody(body, st.Body, width), nil, false
 	}
 	// Glamour decodes character references after input escaping. Reject
 	// encoded controls even when they would look like legitimate SGR styles.
@@ -59,29 +61,50 @@ func renderMarkdownBody(ctx context.Context, role string, body string, st Styles
 	if strings.Contains(escaped, "&#") {
 		decoded := html.UnescapeString(escaped)
 		if terminal.EscapeText(decoded) != decoded {
-			return wrapBody(body, st.Body, width), false
+			return wrapBody(body, st.Body, width), nil, false
 		}
 	}
-	out, err := renderMarkdown(ctx, escaped, width)
+	ok := true
+	switch plan := planMarkdown(escaped); {
+	case plan.literal:
+		rows, wide = plan.literalRows(ctx, st, width)
+	case plan.pieces != nil:
+		rows, wide, ok = plan.rows(ctx, st, width)
+	default:
+		if rows, ok = markdownRows(ctx, escaped, width); ok {
+			rows = unpadded(rows)
+		}
+	}
 	if ctx.Err() != nil {
-		// The layout is discarded whole. The call that was in progress has
+		// The layout is discarded whole. A call that was in progress has
 		// finished, and its output is neither checked nor trimmed.
-		return nil, false
+		return nil, nil, false
+	}
+	if !ok {
+		return wrapBody(body, st.Body, width), nil, true
+	}
+	return rows, wide, false
+}
+
+// markdownRows renders one document and returns its rows as the renderer made
+// them, or false for a failure: an error, or output that is not safe to show.
+// The output is checked whole, before it is split, trimmed or clipped. A
+// cancelled call returns no rows: the caller reads its context.
+//
+// glamour frames its output with a leading blank line (document margin) and a
+// trailing newline. Both are dropped: markdown rendering already normalizes
+// away any author-intended leading/trailing blank lines, so this strips only
+// glamour's own framing, keeping message spacing identical to the lipgloss
+// path (layoutTranscript adds its own single blank separator between messages).
+func markdownRows(ctx context.Context, body string, width int) ([]string, bool) {
+	out, err := renderMarkdown(ctx, body, width)
+	if ctx.Err() != nil {
+		return nil, true
 	}
 	if err != nil || !safeMarkdownOutput(out) {
-		return wrapBody(body, st.Body, width), true
+		return nil, false
 	}
-	// glamour frames its output with a leading blank line (document margin) and a
-	// trailing newline. Trim both ends: markdown rendering already normalizes away
-	// any author-intended leading/trailing blank lines, so this strips only
-	// glamour's own padding, keeping message spacing identical to the lipgloss
-	// path (layoutTranscript adds its own single blank separator between messages).
-	out = strings.Trim(out, "\n")
-	rows = strings.Split(out, "\n")
-	if endsLineInSpace(escaped) {
-		return rows, false
-	}
-	return unpadded(rows), false
+	return strings.Split(strings.Trim(out, "\n"), "\n"), true
 }
 
 // Only text, line breaks, tabs and numeric SGR styling may reach the
@@ -103,6 +126,16 @@ func safeMarkdownOutput(s string) bool {
 			return false
 		}
 		s = s[n:]
+	}
+	return true
+}
+
+// safeRows applies safeMarkdownOutput to rows that were made one by one.
+func safeRows(rows []string) bool {
+	for _, row := range rows {
+		if !safeMarkdownOutput(row) {
+			return false
+		}
 	}
 	return true
 }
