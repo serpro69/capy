@@ -2,14 +2,21 @@
 
 package tui
 
-// renderBody turns a message body into viewport display rows for a viewport of
-// the given content width (width <= 0 disables wrapping).
-//
-// This is the default, lipgloss-only path: the raw body is word-wrapped with no
-// markdown styling, keeping the binary lean (no glamour/chroma/goldmark
-// dependency linked). The -tags glamour build replaces this with a glamour
-// markdown renderer — see render_glamour.go. The role is unused here; the
-// glamour path uses it to decide which messages are markdown.
-func renderBody(_ string, body string, st Styles, width int) []string {
-	return wrapBody(body, st.Body, width)
+import "context"
+
+// This is the default, lipgloss-only build: a body is word-wrapped with no
+// Markdown styling, keeping the binary lean (no glamour/chroma/goldmark
+// dependency linked). The -tags glamour build renders user and assistant
+// bodies as Markdown instead — see render_glamour.go.
+
+// rendersMarkdown reports whether a role's text is rendered as Markdown at
+// this width. This build never does, so no layout holds a draft.
+func rendersMarkdown(string, int) bool { return false }
+
+// renderMarkdownBody turns a message body into viewport display rows for a
+// viewport of the given content width (width <= 0 disables wrapping), and
+// reports a renderer failure. This build has no renderer to fail or to cancel,
+// and uses neither the context nor the role.
+func renderMarkdownBody(_ context.Context, _ string, body string, st Styles, width int) ([]string, bool) {
+	return wrapBody(body, st.Body, width), false
 }

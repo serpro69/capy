@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/serpro69/capy/internal/vault"
 )
@@ -206,8 +207,25 @@ func readerModel(t *testing.T, platform vault.Platform, raw []byte) Model {
 	m.viewer = m.viewer.loadSession(vault.Session{UUID: "reader", Platform: platform, RawJSONL: raw}, nil)
 	m = m.assignFindEpoch()
 	_ = m.View()
+	m = finishReaderLayout(t, m)
 	layout := m.viewer.active
 	t.Logf("rows=%d markers=%d", len(layout.rows), len(layout.markers))
+	return m
+}
+
+// finishReaderLayout runs the reflow the scheduler has for the viewer's rows
+// to its end, as the program does after the message that made them stale: an
+// opening, a new width or newly shown Markdown.
+func finishReaderLayout(t *testing.T, m Model) Model {
+	t.Helper()
+	output := make(chan findResultMsg, 8)
+	var cmd tea.Cmd
+	m.viewer, cmd = m.viewer.nextFindCommand()
+	submitFindLatency(t, cmd, output)
+	m = finishFindLatency(t, m, output, func(cmd tea.Cmd) { submitFindLatency(t, cmd, output) })
+	if m.viewer.layoutStale() {
+		t.Fatal("the reader's rows are not the ones it wants")
+	}
 	return m
 }
 
@@ -659,16 +677,18 @@ func TestReaderProgressLatency(t *testing.T) {
 		}
 
 		// Tools are hidden at opening, so a note is all its entry shows: its
-		// heading, its prose and its separator go together.
+		// heading, its prose and its separator go together. Hiding is done on
+		// the key. Showing lays the notes out as escaped source on the key and
+		// renders their Markdown in the worker, where the build has a
+		// renderer: a sample ends when those rows have applied.
 		rows := map[bool]int{false: len(shown.rows)}
 		toggle := func() {
 			t.Helper()
-			next, cmd := m.Update(keyMsg("p"))
-			if cmd != nil {
-				t.Fatal("the filter scheduled unexpected work")
-			}
-			m = next.(Model)
+			m = stepFindLatency(t, m, keyMsg("p"))
 			v := m.viewer
+			if v.layoutStale() {
+				t.Fatalf("progress hidden=%v: %d notes are still escaped source", m.prefs.hideProgress, v.active.drafts)
+			}
 			if _, seen := rows[m.prefs.hideProgress]; !seen {
 				rows[m.prefs.hideProgress] = len(v.active.rows)
 			}
@@ -885,11 +905,12 @@ func TestReaderSystemFilterLatency(t *testing.T) {
 	})
 }
 
-// A global result opens through the root, which loads the session before it
-// jumps. That load is an initial opening, which has no interaction limit until
-// layouts are prepared away from Update, so it is recorded through root Update
-// and View beside the list opening of the same session, which jumps nowhere.
-// The jump itself is held to the limit on the loaded frame the root gives it.
+// A global result opens through the root, which loads the session and jumps
+// on the same key. The frame that key paints is the first layout: filtered,
+// with escaped source where Markdown is still to be rendered. It is held to
+// the interaction limit beside the list opening of the same session, which
+// jumps nowhere. The jump alone is timed on the loaded frame the root gives
+// it. TestReaderReflowLatency records the completed layout.
 func TestReaderJumpLatency(t *testing.T) {
 	if os.Getenv("CAPY_FIND_BENCH") != "1" {
 		t.Skip("opt-in reference workload: CAPY_FIND_BENCH=1")
@@ -942,7 +963,7 @@ func TestReaderJumpLatency(t *testing.T) {
 		detail   bool
 	}{{"hidden", notes, false}, {"detail", results, true}}
 
-	observeLatency(t, "open/list", func() time.Duration {
+	measureFindLatency(t, "open/list", func() time.Duration {
 		if v := open(listed).viewer; v.target.kind != viewerTargetMain || v.reveal.active || v.vp.YOffset != 0 {
 			t.Fatal("a list opening jumped")
 		}
@@ -952,7 +973,7 @@ func TestReaderJumpLatency(t *testing.T) {
 	searching.mode = modeSearch
 	for _, class := range classes {
 		sample := 0
-		observeLatency(t, "open/result-"+class.name, func() time.Duration {
+		measureFindLatency(t, "open/result-"+class.name, func() time.Duration {
 			from := searching
 			hit := vault.SearchResult{SessionUUID: sess.UUID, LineIndex: loaded.active.messages[class.messages[sample]].SourceLine}
 			from.search, _ = from.search.Update(searchResultsMsg{seq: from.search.seq, results: []vault.SearchResult{hit}})
@@ -976,6 +997,197 @@ func TestReaderJumpLatency(t *testing.T) {
 			}
 			sample++
 			return 0
+		})
+	}
+}
+
+// An opening and a width change each paint a usable frame on their own key
+// and complete in the worker. The first frame is held to the interaction
+// limit and the completed layout is recorded beside it. While the worker is
+// held, scrolling, a filter, a cancelled draft, leaving and quitting stay
+// within the limit, the filter applies on its key, and the result lands where
+// the reader has moved to.
+func TestReaderReflowLatency(t *testing.T) {
+	if os.Getenv("CAPY_FIND_BENCH") != "1" {
+		t.Skip("opt-in reference workload: CAPY_FIND_BENCH=1")
+	}
+	t.Logf("terminal=100x30 Go=%s %s/%s GOMAXPROCS=%d", runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0))
+	for _, platform := range []vault.Platform{vault.PlatformClaudeCode, vault.PlatformCodex} {
+		t.Run(platform.DisplayName(), func(t *testing.T) {
+			sess := vault.Session{UUID: "reader", Platform: platform, RawJSONL: readerFixture(t, platform)}
+			st := &stubStore{sessions: []vault.Session{sess}, files: map[string][]vault.File{}}
+			listed, err := newModel(t.Context(), st, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed.width, listed.height = 100, 30
+			listed = listed.layoutSubmodels()
+			// usable says what is wrong with a frame of the open reader, or nothing.
+			usable := func(m Model, width int) string {
+				screen := ansi.Strip(m.View())
+				switch v := m.viewer; {
+				case m.mode != modeView || !v.ready || len(v.active.rows) == 0:
+					return "no transcript is shown"
+				case v.active.shown != v.wanted():
+					return "the rows are not filtered as the reader asked"
+				case strings.Contains(screen, "→") || strings.Contains(screen, "Tool result"):
+					return "a hidden call or result is painted"
+				case displayWidth(screen) > width || len(strings.Split(screen, "\n")) > 30:
+					return "the frame does not fit the window"
+				}
+				return ""
+			}
+
+			var held Model
+			measureFindLatency(t, "open/first-frame", func() time.Duration {
+				next, _ := listed.Update(keyMsg("enter"))
+				held = next.(Model)
+				if reason := usable(held, 100); reason != "" {
+					t.Fatal("first frame: " + reason)
+				}
+				return 0
+			})
+			drafts := held.viewer.active.drafts
+			var complete Model
+			observeLatency(t, "open/complete", func() time.Duration {
+				complete = stepFindLatency(t, listed, keyMsg("enter"))
+				if reason := usable(complete, 100); reason != "" || complete.viewer.layoutStale() {
+					t.Fatalf("completed layout: %s (drafts=%d)", reason, complete.viewer.active.drafts)
+				}
+				return 0
+			})
+			t.Logf("rows first=%d complete=%d drafts=%d", len(held.viewer.active.rows), len(complete.viewer.active.rows), drafts)
+
+			// The reader is in the middle of the transcript when the window narrows.
+			complete.viewer.vp.SetYOffset(len(complete.viewer.active.rows) / 2)
+			reading := complete.viewer.active.placeAt(complete.viewer.vp.YOffset)
+			wide := complete.viewer.active
+			narrow := tea.WindowSizeMsg{Width: 80, Height: 30}
+			var resizing Model
+			var reflow tea.Cmd
+			measureFindLatency(t, "resize/first-frame", func() time.Duration {
+				next, cmd := complete.Update(narrow)
+				resizing, reflow = next.(Model), cmd
+				v := resizing.viewer
+				if reason := usable(resizing, 80); reason != "" || cmd == nil || !v.reflowing() ||
+					len(v.active.rows) != len(wide.rows) || v.active.placeAt(v.vp.YOffset) != reading {
+					t.Fatalf("frame after the resize: %s; reflowing=%v", reason, v.reflowing())
+				}
+				return 0
+			})
+			observeLatency(t, "resize/complete", func() time.Duration {
+				m := stepFindLatency(t, complete, narrow)
+				v := m.viewer
+				if reason := usable(m, 80); reason != "" || v.layoutStale() || v.wrapWidth != 79 || v.active.placeAt(v.vp.YOffset).pos != reading.pos {
+					t.Fatalf("completed reflow: %s; width=%d at %+v, want %+v", reason, v.wrapWidth, v.active.placeAt(v.vp.YOffset).pos, reading.pos)
+				}
+				return 0
+			})
+
+			// The worker is held from here on.
+			scrolled := resizing
+			step := scrolled.viewer.vp.Height / 2
+			top := scrolled.viewer.vp.YOffset
+			measureFindLatency(t, "held/scroll", func() time.Duration {
+				next, cmd := scrolled.Update(keyMsg("pgdown"))
+				scrolled = next.(Model)
+				_ = scrolled.View()
+				top += step
+				if cmd != nil || scrolled.viewer.vp.YOffset != top {
+					t.Fatalf("scroll under a held worker: offset %d, want %d", scrolled.viewer.vp.YOffset, top)
+				}
+				return 0
+			})
+			// The held result lands where the reader scrolled to, at the new
+			// width. The copies of the frame measured below share its worker,
+			// which stays busy for them: their keys cancel it, so it runs first.
+			moved := scrolled.viewer.active.placeAt(scrolled.viewer.vp.YOffset)
+			output := make(chan findResultMsg, 8)
+			submitFindLatency(t, reflow, output)
+			scrolled = finishFindLatency(t, scrolled, output, func(cmd tea.Cmd) { submitFindLatency(t, cmd, output) })
+			if v := scrolled.viewer; v.wrapWidth != 79 || v.layoutStale() || v.active.placeAt(v.vp.YOffset).pos != moved.pos || moved.pos == reading.pos {
+				t.Fatalf("held reflow applied at %+v, want %+v; width %d", v.active.placeAt(v.vp.YOffset).pos, moved.pos, v.wrapWidth)
+			}
+
+			// A filter applies on its key, to the rows the frame has. Each mode
+			// has its own number of rows, and only the full one paints a call.
+			filtered := resizing
+			modeRows := map[toolMode]int{toolsHidden: len(wide.rows)}
+			measureFindLatency(t, "held/filter-tools", func() time.Duration {
+				next, cmd := filtered.Update(keyMsg("t"))
+				filtered = next.(Model)
+				screen := ansi.Strip(filtered.View())
+				v, mode := filtered.viewer, filtered.prefs.tools
+				if _, seen := modeRows[mode]; !seen {
+					modeRows[mode] = len(v.active.rows)
+				}
+				if cmd != nil || v.active.shown.prefs != filtered.prefs || len(v.active.rows) != modeRows[mode] ||
+					v.active.groups == nil != (mode != toolsGrouped) || displayWidth(screen) > 80 {
+					t.Fatalf("tools %s under a held worker: applied %+v with %d rows, want %d", mode.label(), v.active.shown.prefs, len(v.active.rows), modeRows[mode])
+				}
+				return 0
+			})
+			if modeRows[toolsFull] <= modeRows[toolsGrouped] || modeRows[toolsGrouped] <= modeRows[toolsHidden] {
+				t.Fatalf("rows by tool mode = %v", modeRows)
+			}
+			// A committed search paints without what the reader has just hidden
+			// while its worker is held. The rows to leave out are worked out on
+			// every key and every frame until the result applies.
+			searching := cycleTools(t, complete, toolsFull)
+			searching = findLatencyQuery(t, searching, "Done.")
+			next, prepared := searching.Update(keyMsg("t"))
+			searching = next.(Model)
+			if prepared == nil || !searching.viewer.rowsAwaitReader() || searching.prefs.tools != toolsHidden || strings.Contains(ansi.Strip(searching.View()), "→") {
+				t.Fatal("the rows of a committed search do not wait for the worker without their calls")
+			}
+			next, _ = searching.Update(keyMsg("g"))
+			searching = next.(Model)
+			at := searching.viewer.vp.YOffset
+			measureFindLatency(t, "held/find-filter-scroll", func() time.Duration {
+				next, cmd := searching.Update(keyMsg("j"))
+				searching = next.(Model)
+				screen := ansi.Strip(searching.View())
+				v := searching.viewer
+				if cmd != nil || v.vp.YOffset <= at || v.active.rowConcealed(v.concealed(), v.vp.YOffset) || strings.Contains(screen, "→") {
+					t.Fatalf("scroll over concealed rows: at row %d after %d, or a call is painted", v.vp.YOffset, at)
+				}
+				at = v.vp.YOffset
+				return 0
+			})
+			measureFindLatency(t, "held/find-filter-focus", func() time.Duration {
+				next, cmd := searching.Update(keyMsg("]"))
+				searching = next.(Model)
+				v := searching.viewer
+				if cmd != nil || v.focusedMarker < 0 || strings.Count(ansi.Strip(searching.View()), "▶") != 1 {
+					t.Fatal("focus under a held filter change is not on a painted marker")
+				}
+				return 0
+			})
+
+			measureFindLatency(t, "held/draft-cancel", func() time.Duration {
+				next, _ := resizing.Update(keyMsg("/"))
+				next, _ = next.(Model).Update(keyMsg("esc"))
+				m := next.(Model)
+				v := m.viewer
+				if reason := usable(m, 80); reason != "" || v.find.editing || v.vp.YOffset != resizing.viewer.vp.YOffset {
+					t.Fatalf("a cancelled draft under a held worker: %s", reason)
+				}
+				return 0
+			})
+			measureFindLatency(t, "held/back", func() time.Duration {
+				next, _ := resizing.Update(keyMsg("q"))
+				if m := next.(Model); m.mode != modeList || !strings.Contains(m.View(), "reader") {
+					t.Fatal("the reader did not return to the list")
+				}
+				return 0
+			})
+			measureFindLatency(t, "held/quit", func() time.Duration {
+				next, cmd := resizing.Update(keyMsg("ctrl+c"))
+				if m := next.(Model); !m.quitting || cmd == nil || m.View() != "" {
+					t.Fatal("the reader did not quit")
+				}
+				return 0
+			})
 		})
 	}
 }

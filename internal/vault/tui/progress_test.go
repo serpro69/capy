@@ -54,7 +54,7 @@ func progressViewer(t *testing.T, prefs readerPrefs, width, height int) viewerMo
 	v.prefs = prefs
 	v = v.loadSession(progressSession(t), nil)
 	v.find.ctx = t.Context()
-	return v
+	return reflowed(t, v)
 }
 
 // withoutProgress removes from the rows of a layout that shows commentary what
@@ -315,7 +315,7 @@ func TestViewerFindHiddenProgress(t *testing.T) {
 				}
 			}
 
-			again := cleared.setPrefs(readerPrefs{tools: mode})
+			again := reflowed(t, cleared.setPrefs(readerPrefs{tools: mode}))
 			assert.Equal(t, reveal{}, again.reveal, "what the preferences show needs no reveal")
 			assert.Equal(t, progressViewer(t, readerPrefs{tools: mode}, 80, 6).active.rows, again.active.rows)
 			gone := findKey(t, cleared, "G")
@@ -515,7 +515,7 @@ func TestViewerProgressKeepsPlace(t *testing.T) {
 	hidden = v.setPrefs(readerPrefs{tools: toolsFull, hideProgress: true})
 	assert.Equal(t, progressAnswers[1], top(hidden))
 	assert.Equal(t, reading, hidden.findReadingAnchor())
-	shown := hidden.setPrefs(readerPrefs{tools: toolsFull})
+	shown := reflowed(t, hidden.setPrefs(readerPrefs{tools: toolsFull}))
 	assert.Equal(t, v.vp.YOffset, shown.vp.YOffset)
 	assert.Equal(t, v.active, shown.active)
 }
@@ -588,7 +588,7 @@ func TestViewerHeaderTimes(t *testing.T) {
 	// A time is dropped where the width cannot hold it, and never clipped.
 	// Rows that are not wrapped have room for it.
 	assert.Equal(t, timed, headers(renderTranscript(vault.PlatformClaudeCode, v.active.messages, v.styles, 0, visibility{prefs: prefs})))
-	narrow := v.setSize(lipgloss.Width("▌ You · 10:01")+1, 40)
+	narrow := reflowed(t, v.setSize(lipgloss.Width("▌ You · 10:01")+1, 40))
 	got := headers(narrow.active)
 	assert.Equal(t, "▌ You"+clock("01"), got[0], "it fits exactly")
 	assert.Equal(t, "▌ Claude", got[1])

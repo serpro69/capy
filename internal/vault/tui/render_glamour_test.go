@@ -100,16 +100,16 @@ func TestRenderBody_GlamourHonorsWidth(t *testing.T) {
 func TestGlamourRender_CachesByWidth(t *testing.T) {
 	resetGlamourCache()
 
-	_, err := glamourRender("hello", 80)
+	_, err := glamourRender(t.Context(), "hello", 80)
 	require.NoError(t, err)
 	first := currentGlamourRenderer()
 	require.NotNil(t, first)
 
-	_, err = glamourRender("world", 80)
+	_, err = glamourRender(t.Context(), "world", 80)
 	require.NoError(t, err)
 	assert.Same(t, first, currentGlamourRenderer(), "same width should reuse the cached renderer")
 
-	_, err = glamourRender("again", 40)
+	_, err = glamourRender(t.Context(), "again", 40)
 	require.NoError(t, err)
 	assert.NotSame(t, first, currentGlamourRenderer(), "a new width should rebuild the renderer")
 }
@@ -156,7 +156,7 @@ func TestReaderJoinedProse_GlamourRendersOneDocument(t *testing.T) {
 		textBlock("second()\n```\n\nSee [the docs][ref]."), bashUse("c2", "ls"),
 		textBlock("Closing.\n\n[ref]: https://example.com/docs"),
 	}))
-	hidden := newViewerModel(DefaultStyles(), 80, 30).loadSession(vault.Session{RawJSONL: raw}, nil)
+	hidden := reflowed(t, newViewerModel(DefaultStyles(), 80, 30).loadSession(vault.Session{RawJSONL: raw}, nil))
 	joined := ansi.Strip(hidden.active.content())
 	for _, text := range []string{"Intro.", "first()", "second()", "the docs", "https://example.com/docs", "Closing."} {
 		assert.Contains(t, joined, text)

@@ -56,6 +56,9 @@ type findRequest struct {
 	keepSelection bool
 	normal        bool
 	restoreAnchor bool
+	// follow marks a reflow: a normal request for the rows on screen, whose
+	// result lands where the reader is when it applies (ensureLayout).
+	follow bool
 	// keepPlace re-prepares the plain view the reader is looking at. Its
 	// result lands on the controller's place, which follows the reader until
 	// then, and not on a position fixed when the request was queued.
@@ -69,11 +72,18 @@ type findRequest struct {
 	pickerResults *findPickerResults
 }
 
+// wants is the filter the request's rows are laid out under, before any
+// selected occurrence replaces its reveal.
+func (r findRequest) wants() visibility {
+	return visibility{prefs: r.prefs, reveal: r.reveal, opened: r.opened, detail: r.toolDetail}
+}
+
 type findResultMsg struct {
 	id        findWorkID
 	view      findViewState
 	offset    int
 	keepPlace bool
+	follow    bool
 	err       error
 	target    viewerTarget
 	wrapped   bool
@@ -104,9 +114,12 @@ type findController struct {
 	// place is where a pending keepPlace request will land. It is taken when
 	// the request is queued, replaced by the reader's own scrolling, and
 	// untouched by a resize, whose clamping is no decision of the reader's.
-	place   *findPlace
-	err     string
-	wrapped bool
+	place *findPlace
+	err   string
+	// reflowFailed marks a reflow that returned an error. The rows on screen
+	// stay, and it is not repeated until the width or the filter changes.
+	reflowFailed bool
+	wrapped      bool
 }
 
 func (f findController) id() findWorkID { return findWorkID{f.epoch, f.revision, f.layout} }
@@ -182,7 +195,7 @@ func (m viewerModel) sizeFindInput() viewerModel {
 func (m viewerModel) queueFind(query string, anchor, fallback findPosition, keepSelection, normal bool) viewerModel {
 	m.find.revision++
 	m.find.submit = 0
-	m.find.err = ""
+	m.find.err, m.find.reflowFailed = "", false
 	m.find.place = nil
 	if m.find.cancel != nil {
 		m.find.cancel()
@@ -208,7 +221,9 @@ func (m viewerModel) queueFind(query string, anchor, fallback findPosition, keep
 
 // The scheduler does not clear running on cancellation. Its typed completion
 // retires the slot before starting the latest pending request, even when stale.
+// It first queues the reflow that stale normal rows need (ensureLayout).
 func (m viewerModel) nextFindCommand() (viewerModel, tea.Cmd) {
+	m = m.ensureLayout()
 	if m.find.running != (findWorkID{}) || m.find.pending == nil {
 		return m, nil
 	}
@@ -243,19 +258,25 @@ func buildFindScopeCorpus(ctx context.Context, scope string, messages []vault.Tr
 }
 
 func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
-	result := findResultMsg{id: r.id, view: r.view, target: r.target, wrapped: r.wrapped, keepPlace: r.keepPlace}
+	result := findResultMsg{id: r.id, view: r.view, target: r.target, wrapped: r.wrapped, keepPlace: r.keepPlace, follow: r.follow}
 	f := &result.view
 	if err := ctx.Err(); err != nil {
 		result.err = err
 		return result
 	}
-	want := visibility{prefs: r.prefs, reveal: r.reveal, opened: r.opened, detail: r.toolDetail}
+	want := r.wants()
 	if r.normal {
-		if f.normalWidth != r.width {
-			f.normal = renderTranscript(r.platform, f.normal.messages, r.styles, r.width, want)
+		// Normal rows are final here: Markdown is rendered, and a cancelled
+		// request stops between two elements.
+		switch {
+		case f.normalWidth != r.width:
+			f.normal, result.err = layoutTranscript(ctx, nil, r.platform, f.normal.messages, r.styles, r.width, want, false)
 			f.normalWidth = r.width
-		} else if f.normal.shown != want {
-			f.normal = f.normal.refiltered(r.styles, want)
+		case f.normal.shown != want || f.normal.drafts > 0:
+			f.normal, result.err = layoutTranscript(ctx, &f.normal, f.normal.platform, f.normal.messages, r.styles, f.normal.width, want, false)
+		}
+		if result.err != nil {
+			return result
 		}
 		f.query, f.hits, f.selected, f.plain = "", nil, -1, false
 		f.fuzzy = false
@@ -306,8 +327,8 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 		msg := f.normal.messages[position.message]
 		detail := msg.Collapsed && !r.toolDetail
 		want.reveal = reveal{}
-		if !detail && !r.toolDetail {
-			want.reveal = r.prefs.revealFor(f.normal.messages, position)
+		if !r.toolDetail {
+			want.reveal = r.prefs.selectionReveal(f.normal.messages, position)
 		}
 		if !r.restoreAnchor {
 			result.target = r.owner
@@ -422,9 +443,20 @@ func (m viewerModel) applyFindResult(result findResultMsg, apply bool) viewerMod
 		return m
 	}
 	if result.err != nil {
-		if !errors.Is(result.err, context.Canceled) {
+		switch {
+		case errors.Is(result.err, context.Canceled):
+		case result.follow:
+			// The rows on screen stay. The error may quote the transcript, so
+			// the reader is told only that the layout failed (layoutNote).
+			m.find.reflowFailed = true
+		default:
 			m.find.err = "find error: " + result.err.Error()
 		}
+		return m
+	}
+	// A reflow serves one width and one filter. The scheduler has not yet
+	// replaced a request that a resize or a choice overtook.
+	if result.follow && (result.view.normalWidth != m.contentWidth() || result.view.normal.shown != m.wanted()) {
 		return m
 	}
 	if result.picker != nil {
@@ -440,6 +472,8 @@ func (m viewerModel) applyFindResult(result findResultMsg, apply bool) viewerMod
 	if !result.keepPlace || result.target != m.target || !result.view.plain {
 		place = nil
 	}
+	// A reflow lands where the reader is now, on the rows it replaces.
+	reading := m.landing()
 	m = m.showFindTarget(result.target)
 	if result.view.fuzzy {
 		m = m.clearFindOwner()
@@ -453,8 +487,14 @@ func (m viewerModel) applyFindResult(result findResultMsg, apply bool) viewerMod
 		// The window may have changed height since the request was queued.
 		m.vp.SetYOffset(place.row(m.find.view, m.vp.Height))
 	}
+	if result.follow {
+		m = m.land(reading)
+	}
 	// The applied rows decide the frame's reveal, a detail having none.
 	m.reveal = m.active.shown.reveal
+	if !result.view.plain {
+		m = m.retireOpenedReveal()
+	}
 	if m.find.submit == result.id.revision {
 		m = m.commitFind()
 	}
@@ -474,6 +514,7 @@ func (m viewerModel) invalidateFind() viewerModel {
 	m.find.pending = nil
 	m.find.latest = nil
 	m.find.place = nil
+	m.find.reflowFailed = false
 	m.find.submit = 0
 	if m.find.cancel != nil {
 		m.find.cancel()
@@ -511,8 +552,10 @@ func (m viewerModel) cancelFind() viewerModel {
 	m.vp.resize(m.viewportHeight())
 	// The draft took every key, so no preference changed during it. The
 	// snapshot itself can still predate one: its re-preparation was pending
-	// when the draft began and the draft superseded it.
-	if !rewrapped && !snapshot.normalRestore && m.rowsFollowReader() {
+	// when the draft began and the draft superseded it. Normal rows are back
+	// at once, whatever their width: the scheduler reflows them where the
+	// reader is (ensureLayout).
+	if !snapshot.normalRestore && (!snapshot.frame.find.view.plain || !rewrapped && m.rowsFollowReader()) {
 		m.find.applied = m.find.id()
 		return m
 	}
@@ -799,8 +842,7 @@ func (m viewerModel) findViewport() string {
 	if len(f.projection.rows) == 0 && len(m.canonicalMessages()) > 0 && !m.find.editing {
 		rows[0] = m.emptyState()
 	}
-	for i := range rows {
-		ri := m.vp.YOffset + i
+	for i, ri := range m.windowRows() {
 		if ri >= len(f.projection.rows) {
 			break
 		}
@@ -808,6 +850,9 @@ func (m viewerModel) findViewport() string {
 			rows[i] = f.projection.highlightFuzzyRow(f.corpus, ri, hits, m.styles)
 		} else {
 			rows[i] = f.projection.highlightRow(f.corpus, ri, hits, selected, m.styles)
+		}
+		if heading, ok := m.timelessHeading(ri); ok {
+			rows[i] = heading
 		}
 		if m.focusedMarker >= 0 && m.active.rowForMarker(m.focusedMarker) == ri {
 			// An open group header carries the other glyph. A row has one.

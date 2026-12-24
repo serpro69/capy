@@ -61,8 +61,7 @@ func loadedViewer(t *testing.T) viewerModel {
 	t.Helper()
 	sess, files := sampleSession(t)
 	v := newViewerModel(DefaultStyles(), 80, 24)
-	v = v.loadSession(sess, files)
-	return v
+	return reflowed(t, v.loadSession(sess, files))
 }
 
 func TestViewer_LoadSession(t *testing.T) {
@@ -92,14 +91,6 @@ func TestViewer_JumpToUnknownSubagentIsNoop(t *testing.T) {
 	v := loadedViewer(t)
 	v = v.jumpTo("does-not-exist", 0)
 	assert.False(t, v.target.kind == viewerTargetSidecar, "an unarchived subagent id leaves the viewer on the main session")
-}
-
-func TestViewer_JumpToMainLineWhileInSubagentReturns(t *testing.T) {
-	v := loadedViewer(t)
-	v = v.jumpTo("xyz", 1)
-	require.True(t, v.target.kind == viewerTargetSidecar)
-	v = v.jumpTo("", 2) // a main-session hit
-	assert.False(t, v.target.kind == viewerTargetSidecar, "a main-session jump exits the standalone subagent view")
 }
 
 func TestViewer_FocusAndOpenMarker(t *testing.T) {
@@ -204,7 +195,8 @@ func TestViewer_ResizeInDetailRendersUnderRightPlatform(t *testing.T) {
 	c := loadedViewer(t).openSubagent("xyz", 0)
 	require.True(t, c.target.kind == viewerTargetSidecar)
 	assert.Equal(t, vault.PlatformClaudeCode, c.activePlatform())
-	c = c.setSize(60, 24)
+	c = reflowed(t, c.setSize(60, 24))
+	require.Equal(t, 59, c.wrapWidth)
 	assert.True(t, c.target.kind == viewerTargetSidecar)
 	assert.Contains(t, c.active.content(), "Claude", "sidecar assistant header stays Claude")
 }

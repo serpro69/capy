@@ -110,6 +110,7 @@ func TestApp_RawViewReturnsToSameDetail(t *testing.T) {
 				}, m.viewer.styles, m.viewer.contentWidth(), visibility{}), 0)
 				m.viewer = m.viewer.openInlineContent(0)
 			}
+			m.viewer = reflowed(t, m.viewer)
 			before := m.viewer
 			m = openRaw(t, m)
 			formatted, err := formatRawJSONL(context.Background(), want)
@@ -229,9 +230,13 @@ func TestApp_RawResizePreservesSuspendedViewer(t *testing.T) {
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 18})
 	m = next.(Model)
 	assert.Equal(t, before.View(), m.viewer.View(), "raw resize suspends transcript rendering")
-	m = press(t, m, "esc")
-	expected := before.setSize(60, 18)
-	assert.Equal(t, expected.View(), m.viewer.View())
+	// The return shows the suspended rows at once, clipped, and reflows them.
+	next, reflow := m.Update(keyMsg("esc"))
+	m = next.(Model)
+	assert.Equal(t, before.setSize(60, 18).View(), m.viewer.View())
+	m = settleAppFind(t, m, reflow)
+	require.Equal(t, 59, m.viewer.wrapWidth)
+	assert.Equal(t, reflowed(t, before.setSize(60, 18)).View(), m.viewer.View())
 	assert.Equal(t, before.focusedMarker, m.viewer.focusedMarker)
 }
 

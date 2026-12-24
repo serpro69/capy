@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -46,6 +47,8 @@ type renderedTranscript struct {
 	elements    []displayElement          // complete physical display order, independent of canonical message order
 	groups      []toolGroup               // runs of tool activity in display order, grouped mode only
 	painted     []int                     // indices in elements of those that paint rows, in row order
+	drafts      int                       // painted elements whose rows stand in for Markdown (displayElement.draft)
+	failures    int                       // painted elements whose Markdown failed to render (displayElement.failed)
 	revealed    paintedSpan               // from the first to the last painted element the reveal covers
 	rows        []string                  // display rows, one line each (see INVARIANT)
 	msgRowStart []int                     // first row of each canonical message, not necessarily sorted; a hidden message has the row of its element (see displayElement)
@@ -53,39 +56,60 @@ type renderedTranscript struct {
 	focusedRows []string                  // normal layout only, indexed by marker position
 }
 
-// renderTranscript styles parsed messages into wrapped display rows for a
-// viewport of the given content width. width <= 0 disables wrapping. The
-// platform selects the assistant label and the order of display elements.
-// Messages that shown hides get no rows.
-func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility) renderedTranscript {
-	return layoutTranscript(nil, p, messages, st, width, shown)
+// draftTranscript lays a transcript out on Update: styled, wrapped display
+// rows for a viewport of the given content width. width <= 0 disables
+// wrapping. The platform selects the assistant label and the order of display
+// elements. Messages that shown hides get no rows. Text that the build
+// renders as Markdown gets its escaped source as a stand-in, so that no
+// renderer runs there. A reflow replaces the stand-ins away from Update
+// (ensureLayout): only the worker makes a final layout (runFindRequest).
+func draftTranscript(p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility) renderedTranscript {
+	// The only error of a layout is its context's, and this one never ends.
+	out, _ := layoutTranscript(context.Background(), nil, p, messages, st, width, shown, true)
+	return out
 }
 
-// refiltered lays the same transcript out under another visibility, for the
-// platform and width r records. Rows are immutable, so text both filters show
-// keeps the rows it has and only newly shown text is rendered. st must be the
-// styles r was rendered with: a viewer never changes them.
-func (r renderedTranscript) refiltered(st Styles, shown visibility) renderedTranscript {
-	return layoutTranscript(&r, r.platform, r.messages, st, r.width, shown)
+// redrafted lays the same transcript out under another visibility on Update,
+// for the platform and width r records. Rows are immutable, so text both
+// filters show keeps the rows it has, rendered ones too, and only newly shown
+// text is laid out, as a draft. st must be the styles r was rendered with: a
+// viewer never changes them.
+func (r renderedTranscript) redrafted(st Styles, shown visibility) renderedTranscript {
+	out, _ := layoutTranscript(context.Background(), &r, r.platform, r.messages, st, r.width, shown, true)
+	return out
+}
+
+// elementRows are the rows of one element's own text and what they are.
+type elementRows struct {
+	rows          []string
+	draft, failed bool
 }
 
 // layoutTranscript renders every visible element in display order. prev, when
 // set, is a layout of the same messages, platform, styles and width. A filter
 // can join or split the prose of a message, so its elements are matched by
-// their text (elementKey), not by their index.
-func layoutTranscript(prev *renderedTranscript, p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility) renderedTranscript {
+// their text (elementKey), not by their index. A draft gives Markdown its
+// escaped source as a stand-in and keeps any rows prev has. A final layout
+// renders it and takes no stand-in from prev. The worker passes its context,
+// which is checked between elements, inside a long diff and before a renderer
+// call starts: a call in progress finishes. A cancelled layout returns the
+// context's error and no usable rows.
+func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility, draft bool) (renderedTranscript, error) {
 	out := newTranscriptLayout(p, messages, shown)
 	out.width = width
-	var rendered map[elementKey][]string
+	var rendered map[elementKey]elementRows
 	if prev != nil {
-		rendered = make(map[elementKey][]string, len(prev.elements))
+		rendered = make(map[elementKey]elementRows, len(prev.elements))
 		for i, e := range prev.elements {
-			if !e.hidden && !e.header && !isMarker(messages[e.message]) {
-				rendered[e.key()] = prev.body(i)
+			if !e.hidden && !e.header && !isMarker(messages[e.message]) && (draft || !e.draft) {
+				rendered[e.key()] = elementRows{rows: prev.body(i), draft: e.draft, failed: e.failed}
 			}
 		}
 	}
 	for ei, element := range out.elements {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
 		if element.hidden {
 			out.skip(ei)
 			continue
@@ -128,23 +152,48 @@ func layoutTranscript(prev *renderedTranscript, p vault.Platform, messages []vau
 		if first {
 			out.rows = append(out.rows, st.transcriptMessageHeader(m, p, shown.prefs, width))
 		}
-		if body, ok := rendered[element.key()]; ok {
-			out.rows = append(out.rows, body...)
-		} else if element.limit != 0 {
-			out.rows = append(out.rows, element.renderBody(m, st, width)...)
-		} else if m.Role == vault.RoleTool && m.Diff {
+		body, ok := rendered[element.key()]
+		switch {
+		case ok:
+		case element.limit != 0:
+			body = element.renderBody(ctx, m, st, width, draft)
+		case m.Role == vault.RoleTool && m.Diff:
 			// An expanded Edit/Write diff (A3): color by unified-diff prefix instead
 			// of word-wrapping as plain text (and never route through glamour, which
-			// would mangle the diff — renderDiffBody bypasses the renderBody seam).
-			out.rows = append(out.rows, renderDiffBody(m.Body, st, width)...)
-		} else {
-			out.rows = append(out.rows, renderBody(m.Role, m.Body, st, width)...)
+			// would mangle the diff — renderDiffBody bypasses the Markdown seam).
+			var err error
+			if body.rows, err = renderDiffBody(ctx, m.Body, st, width); err != nil {
+				return out, err
+			}
+		default:
+			body = bodyRows(ctx, m.Role, m.Body, st, width, draft)
+		}
+		out.rows = append(out.rows, body.rows...)
+		out.elements[ei].draft, out.elements[ei].failed = body.draft, body.failed
+		if body.draft {
+			out.drafts++
+		}
+		if body.failed {
+			out.failures++
 		}
 		if element.closes {
 			out.rows = append(out.rows, "") // blank separator between messages
 		}
 	}
-	return out
+	// The last element may have been cut short like any other.
+	return out, ctx.Err()
+}
+
+// bodyRows lays out text of a role the build may render as Markdown. A draft
+// takes the escaped source as a stand-in wherever a final layout would render
+// it. A final layout reports a renderer failure, whose rows are the escaped
+// source too.
+func bodyRows(ctx context.Context, role, text string, st Styles, width int, draft bool) elementRows {
+	if draft && rendersMarkdown(role, width) {
+		return elementRows{rows: wrapBody(text, st.Body, width), draft: true}
+	}
+	rows, failed := renderMarkdownBody(ctx, role, text, st, width)
+	return elementRows{rows: rows, failed: failed}
 }
 
 // isMarker reports a message that paints one marker row instead of its text: a
@@ -422,15 +471,26 @@ func (s Styles) groupRows(g toolGroup, width int) (row, focused string) {
 	return s.MarkerOpenable.Render(glyphs[0] + label), s.MarkerFocused.Render(glyphs[1] + label)
 }
 
+// diffCheckLines is how many lines of a diff are styled between two looks at
+// the context.
+const diffCheckLines = 256
+
 // renderDiffBody styles reconstructed unified-diff text (A3) line by line: added
 // (+) green, removed (-) red, hunk header (@@) cyan, context (leading space) the
 // default body style. Each line is wrapped to width with its own style so a long
 // diff line still fits the viewport (continuation rows lose prefix alignment — an
 // accepted tradeoff over horizontal truncation). width <= 0 leaves lines unwrapped.
-func renderDiffBody(body string, st Styles, width int) []string {
+// An opened edit is one element however long it is, so a cancelled layout
+// stops inside it.
+func renderDiffBody(ctx context.Context, body string, st Styles, width int) ([]string, error) {
 	lines := strings.Split(body, "\n")
 	rows := make([]string, 0, len(lines))
-	for _, line := range lines {
+	for i, line := range lines {
+		if i%diffCheckLines == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		style := st.Body
 		switch {
 		case strings.HasPrefix(line, "@@"):
@@ -442,7 +502,7 @@ func renderDiffBody(body string, st Styles, width int) []string {
 		}
 		rows = append(rows, wrapBody(line, style, width)...)
 	}
-	return rows
+	return rows, nil
 }
 
 // roleLabel is the human label for a display/search role. The assistant label is
@@ -490,7 +550,7 @@ func wrapBody(body string, style lipgloss.Style, width int) []string {
 // Only collapse whitespace when the label includes a line break. Preserve
 // repeated spaces in single-line labels.
 //
-// renderTranscript appends each marker (markerRow/toolMarkerLabel) as a single
+// layoutTranscript appends each marker (markerRow/toolMarkerLabel) as a single
 // out.rows entry, and the scroll math throughout the viewer — msgRowStart,
 // rowForMarker, rowForLine/lineForRow, and viewer.focusMarker's SetYOffset — treats
 // row index and viewport line as interchangeable. A subagent launch label falls

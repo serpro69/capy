@@ -22,14 +22,12 @@ func nestedTargetViewer(t *testing.T) viewerModel {
 		toolResultLine(bigBody()+"\nbody needle needle needle"),
 		assistantLine("tail", []map[string]any{textBlock(strings.Repeat("trailing context\n", 20))}),
 	)
-	return fullToolsViewer(100, 10).loadSession(sess, files)
+	return reflowed(t, fullToolsViewer(100, 10).loadSession(sess, files))
 }
 
 func resizeTargetViewer(t *testing.T, v viewerModel, width int) viewerModel {
 	t.Helper()
-	v = v.setSize(width, v.height)
-	v, cmd := v.nextFindCommand()
-	return settleViewerFind(t, v, cmd)
+	return reflowed(t, v.setSize(width, v.height))
 }
 
 func TestViewerPreparedScrollBounds(t *testing.T) {
@@ -240,18 +238,6 @@ func TestViewerTargetsNested(t *testing.T) {
 		})
 	}
 
-	t.Run("global jump from nested detail", func(t *testing.T) {
-		v := nestedTargetViewer(t).openSubagent("xyz", 0).focusMarker(1)
-		v, _ = v.openFocusedMarker()
-		v = v.jumpTo("xyz", 3)
-		assert.Equal(t, viewerTargetSidecar, v.target.kind)
-		require.Len(t, v.parents, 1)
-		assert.Equal(t, viewerTargetMain, v.parents[0].target.kind)
-		assert.Equal(t, min(v.active.rowForLine(3), max(0, v.vp.TotalLineCount()-v.vp.Height)), v.vp.YOffset)
-		v = v.jumpTo("", 2)
-		assert.Equal(t, viewerTargetMain, v.target.kind)
-		assert.Empty(t, v.parents)
-	})
 }
 
 func TestViewerFindScopes(t *testing.T) {

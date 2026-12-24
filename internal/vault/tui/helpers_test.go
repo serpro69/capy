@@ -24,6 +24,28 @@ func firstLine(s string) string { return strings.SplitN(s, "\n", 2)[0] }
 // as the viewer prints it.
 var fixtureClock = " · " + time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC).Local().Format("15:04")
 
+// renderTranscript is the final layout of a transcript, made at once: the rows
+// a viewer shows once its worker has delivered. Production code makes a final
+// layout only in the worker (runFindRequest), so that no renderer runs on
+// Update, and these three helpers exist for tests alone.
+func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility) renderedTranscript {
+	out, _ := layoutTranscript(context.Background(), nil, p, messages, st, width, shown, false)
+	return out
+}
+
+// refiltered is the final layout of the same transcript under another
+// visibility, which reuses the final rows r has.
+func (r renderedTranscript) refiltered(st Styles, shown visibility) renderedTranscript {
+	out, _ := layoutTranscript(context.Background(), &r, r.platform, r.messages, st, r.width, shown, false)
+	return out
+}
+
+// renderBody is the final rows of one message body.
+func renderBody(role string, body string, st Styles, width int) []string {
+	rows, _ := renderMarkdownBody(context.Background(), role, body, st, width)
+	return rows
+}
+
 // fullTools are the preferences of a reader that shows tool activity. A reader
 // opens with it hidden, so a test of how calls, inputs and results are
 // presented selects this mode.

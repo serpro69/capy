@@ -155,6 +155,15 @@ func (p readerPrefs) revealFor(messages []vault.TranscriptMessage, pos findPosit
 	return reveal{}
 }
 
+// selectionReveal is the reveal a search gives its selected occurrence in the
+// rows of its owner: none for a collapsed message, whose detail opens instead.
+func (p readerPrefs) selectionReveal(messages []vault.TranscriptMessage, pos findPosition) reveal {
+	if messages[pos.message].Collapsed {
+		return reveal{}
+	}
+	return p.revealFor(messages, pos)
+}
+
 // partAt returns the part whose bytes of the canonical body include offset, or
 // -1. Parts without bytes include none. Two parts never share an offset: a
 // newline separates them.
@@ -342,7 +351,7 @@ func (m viewerModel) toggleGroup(key groupKey) viewerModel {
 // while a draft or pending search work stands over them. A plain find view
 // has its rows prepared in the worker (rowsAwaitReader).
 func (m viewerModel) applyChoices() viewerModel {
-	searching := m.find.editing || m.find.view.plain || m.find.latest != nil
+	searching := m.searching()
 	if !m.find.view.plain {
 		m = m.refilter()
 	}
@@ -352,48 +361,38 @@ func (m viewerModel) applyChoices() viewerModel {
 	return m
 }
 
-// refilter lays the normal view out again after a preference or reveal change
-// at the same width, without rendering what both filters show. It keeps the
-// top element and the reader's row within it, clamped to the rows that element
-// now has. When that element is no longer shown, the last row of the nearest
-// preceding visible element takes its place, or failing that the first row.
+// refilter lays the normal view out again after a preference or reveal change,
+// without rendering what both filters show. Newly shown text is a draft: this
+// runs on Update, at the width the rows have. It keeps the top element and the
+// reader's row within it (readingPlace).
 func (m viewerModel) refilter() viewerModel {
 	want := m.wanted()
 	if m.active.shown == want {
 		return m
 	}
-	top, ok := m.active.elementAt(m.vp.YOffset)
-	rt := m.active.refiltered(m.styles, want)
+	place := m.active.placeAt(m.vp.YOffset)
+	rt := m.active.redrafted(m.styles, want)
 	// In grouped mode no preference shows a call: the reader's open groups do.
 	// Once they and the preferences show all the reveal covers, it adds
 	// nothing and is retired, so that a later choice hides that text with the
 	// rest.
 	if want.reveal.active && want.grouped() && rt.revealShownBy(want.reveal, want.opened) {
 		m.reveal = reveal{}
-		rt = rt.refiltered(m.styles, m.wanted())
+		rt = rt.redrafted(m.styles, m.wanted())
 	}
-	if !ok {
-		return m.withLayout(rt, m.wrapWidth, 0)
+	return m.withLayout(rt, m.wrapWidth, rt.rowForPlace(place))
+}
+
+// retireOpenedReveal is refilter's retirement for normal rows the worker laid
+// out: a reveal that the reader's open groups show anyway is dropped and its
+// rows are laid out without it.
+func (m viewerModel) retireOpenedReveal() viewerModel {
+	shown := m.active.shown
+	if !shown.reveal.active || !shown.grouped() || !m.active.revealShownBy(shown.reveal, shown.opened) {
+		return m
 	}
-	// A message header belongs to its message, whichever element it now
-	// heads. Any other row is counted from the start of its element's own
-	// text: for a group header that is its one row and the separator below it.
-	inText := m.vp.YOffset - top.row - top.headerRows()
-	pos := findPosition{message: top.message}
-	if inText >= 0 {
-		pos = top.position(rt.messages)
-	}
-	row := 0
-	if i := rt.elementFor(pos); i >= 0 {
-		e := rt.elements[i]
-		row = e.row
-		// The member that stands for a header these rows no longer have
-		// starts on its own first row.
-		if !e.hidden && inText >= 0 && e.header == top.header {
-			row += min(e.headerRows()+inText, rt.end(i)-e.row-1)
-		}
-	}
-	return m.withLayout(rt, m.wrapWidth, row)
+	m.reveal = reveal{}
+	return m.refilter()
 }
 
 // retireShownReveal drops a reveal that the preferences now show anyway, all
@@ -410,9 +409,10 @@ func (m viewerModel) retireShownReveal() viewerModel {
 // it: a resize, a status or a restored frame never dismisses a reveal. Rows
 // above the window may disappear, so the reading position is re-anchored
 // first. A search keeps its reveal wherever the reader scrolls, and one still
-// being prepared is left alone.
+// being prepared is left alone. A reflow in flight is no search: its request
+// no longer serves the frame's filter and the scheduler replaces it.
 func (m viewerModel) retireLeftReveal() viewerModel {
-	if !m.reveal.active || m.findShown() || m.find.latest != nil || m.active.shown.reveal != m.reveal {
+	if !m.reveal.active || m.findShown() || m.searching() || m.active.shown.reveal != m.reveal {
 		return m
 	}
 	if m.active.revealOnScreen(m.vp.YOffset, m.vp.Height) {

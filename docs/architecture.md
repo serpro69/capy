@@ -1629,7 +1629,7 @@ not verification of the live filesystem. Both produce unified-diff *text*
 (kept in package `vault`); `viewerToolMessage` (`transcript.go`) turns a `Diff` into
 the marker (a `Diff` wins over an empty body), and the `tui` package owns the *color*
 (`render.go` `renderDiffBody`: `+` green / `-` red / `@@` cyan), which bypasses the
-build-tagged `renderBody`/glamour seam so a diff is never markdown-mangled. The marker
+build-tagged `renderMarkdownBody`/glamour seam so a diff is never markdown-mangled. The marker
 shows a `(+a −b)` stat instead of a line count. A diff tool whose result carries no
 diff falls back to the plain success body. To extend the diff-view to another tool
 (e.g. `MultiEdit`), add it to `diffResultTools`. The FTS exclusion is versioned
@@ -1982,7 +1982,7 @@ their separate contracts.
 The viewer's markdown rendering upgrades from plain word-wrap to styled
 [glamour](https://github.com/charmbracelet/glamour) output when built with the
 optional `glamour` build tag (`make build-glamour` / `-tags fts5,glamour`) — a
-`//go:build glamour` vs `!glamour` `renderBody` seam (`render_glamour.go` /
+`//go:build glamour` vs `!glamour` `renderMarkdownBody` seam (`render_glamour.go` /
 `render_default.go`), kept off the default build so it links no extra dependency. A
 CI linkage guard asserts the default binary excludes glamour symbols and the tagged
 binary includes them.
