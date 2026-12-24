@@ -108,7 +108,9 @@ func TestAppProgressPreference(t *testing.T) {
 		assert.Equal(t, withoutProgress(t, stripRows(layout.rows), mode), stripRows(m.viewer.active.rows), "%s: no other row changes", mode.label())
 		assert.Equal(t, layout.markers, m.viewer.active.markers)
 		assert.Equal(t, groupHeaders(layout), groupHeaders(m.viewer.active), "a filter changes no group")
-		assert.Equal(t, renderTranscript(vault.PlatformCodex, m.viewer.active.messages, m.styles, m.viewer.contentWidth(), visibility{prefs: m.prefs}), m.viewer.active)
+		// The rows are those of a fresh layout. The hidden notes keep theirs
+		// aside for the next p.
+		assert.Equal(t, renderTranscript(vault.PlatformCodex, m.viewer.active.messages, m.styles, m.viewer.contentWidth(), visibility{prefs: m.prefs}), withoutKept(m.viewer.active))
 		require.Len(t, m.viewer.active.msgRowStart, len(m.viewer.active.messages), "the canonical scope stays complete")
 
 		m = appFindKey(t, m, "p")
@@ -117,8 +119,9 @@ func TestAppProgressPreference(t *testing.T) {
 		m = appFindKey(t, m, "t")
 	}
 
-	// A printable toggle typed into a query or an editor is text.
-	for _, key := range []string{"p", "T"} {
+	// A printable toggle typed into a query or an editor is text. That holds
+	// for the rendering mode's key too, where the build binds it.
+	for _, key := range []string{"p", "T", "m"} {
 		typed := appFindKey(t, appFindKey(t, m, "/"), key)
 		assert.Equal(t, key, typed.viewer.find.input.Value())
 		assert.Equal(t, readerPrefs{}, typed.prefs)
@@ -369,6 +372,15 @@ func TestViewerProgressRevealRetires(t *testing.T) {
 	assert.Zero(t, rowsNamed(again.active, progressCommentary[0]))
 	assert.Equal(t, 1, rowsNamed(again.active, progressCalls[0]))
 	assert.True(t, again.opened.has(again.active.groups[0].key))
+
+	// The rows that retire it are laid out on the key, in the rendering mode
+	// the rows on screen have: the other mode, when one is pending, is the
+	// worker's to lay out.
+	pending := kept.setPrefs(readerPrefs{tools: toolsGrouped, hideProgress: true, plainText: true}).setPrefs(readerPrefs{tools: toolsGrouped, plainText: true})
+	assert.Equal(t, reveal{}, pending.reveal)
+	assert.False(t, pending.active.shown.prefs.plainText)
+	assert.Equal(t, shown.active.rows, pending.active.rows)
+	assert.True(t, pending.layoutStale(), "the mode is still to come")
 }
 
 // The heading of a detail follows T however the detail was opened. A detail

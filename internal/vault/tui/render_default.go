@@ -9,6 +9,10 @@ import "context"
 // dependency linked). The -tags glamour build renders user and assistant
 // bodies as Markdown instead — see render_glamour.go.
 
+// canRenderMarkdown says that this build has a Markdown renderer. It has none:
+// prose is plain text and the reader has no mode to switch.
+const canRenderMarkdown = false
+
 // rendersMarkdown reports whether a role's text is rendered as Markdown at
 // this width. This build never does, so no layout holds a draft.
 func rendersMarkdown(string, int) bool { return false }

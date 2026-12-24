@@ -110,7 +110,7 @@ func (m viewerModel) pushTarget(target viewerTarget, messages []vault.Transcript
 	m = m.resetFind()
 	m.target = target
 	rt := draftTranscript(m.activePlatform(), messages, m.styles, m.contentWidth(),
-		visibility{prefs: m.prefs, reveal: shown, detail: target.kind == viewerTargetTool})
+		frameFilter(m.prefs, shown, nil, target.kind == viewerTargetTool))
 	return m.setActive(rt, rt.rowForJump(line))
 }
 

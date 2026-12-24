@@ -5,11 +5,11 @@ import (
 )
 
 // A reflow prepares the rows of the normal view again away from Update: at a
-// new width, or with the Markdown a draft layout left as escaped source. It
-// runs on the frame's one worker (findController) as a normal request that
-// follows the reader: its result lands on the element and row the reader is
-// on when it applies, not where they were when it was queued. Until then the
-// rows on screen stay usable, clipped to the window.
+// new width, in the other rendering mode, or with the Markdown a draft layout
+// left as escaped source. It runs on the frame's one worker (findController)
+// as a normal request that follows the reader: its result lands on the element
+// and row the reader is on when it applies, not where they were when it was
+// queued. Until then the rows on screen stay usable, clipped to the window.
 
 // readingPlace is where the reader is in a normal layout: the element that
 // owns the top row and the row within that element's own text.
@@ -106,8 +106,9 @@ func (m viewerModel) reflowing() bool {
 }
 
 // layoutStale reports that the normal rows on screen are not the ones the
-// frame wants: they were wrapped to another width or laid out under another
-// filter, or some of them stand in for Markdown.
+// frame wants: they were wrapped to another width, laid out under another
+// filter or in the other rendering mode, or some of them stand in for
+// Markdown.
 func (m viewerModel) layoutStale() bool {
 	return m.wrapWidth != m.contentWidth() || m.active.shown != m.wanted() || m.active.drafts > 0
 }

@@ -31,15 +31,23 @@ func (t toolMode) label() string {
 	return "off"
 }
 
-// readerPrefs are the reader's visibility choices. The root model holds one
-// set for the whole invocation and hands each viewer a copy. The zero value is
-// the opening state.
+// readerPrefs are the reader's choices of what is shown and how. The root
+// model holds one set for the whole invocation and hands each viewer a copy.
+// The zero value is the opening state.
 type readerPrefs struct {
 	system       bool     // show decoded system messages
 	tools        toolMode // how tool activity is shown
 	hideEdits    bool     // hide edit markers, which an opening shows
 	hideProgress bool     // hide the prose of explicit commentary, which an opening shows dimmed
 	hideTimes    bool     // hide the recorded times, which an opening shows
+	plainText    bool     // show prose as its escaped source, which an opening renders as Markdown
+}
+
+// filter is what the preferences show, whatever the rendering mode: the mode
+// changes how prose is laid out and never which text has a row.
+func (p readerPrefs) filter() readerPrefs {
+	p.plainText = false
+	return p
 }
 
 // shows reports whether a message that is one display element is shown. A tool
@@ -272,9 +280,19 @@ func (v visibility) interrupts(messages []vault.TranscriptMessage, mi, i int) bo
 	return part.Detail != 0 && v.showsLinked(mi, i, di, messages[di])
 }
 
+// frameFilter is the filter of a frame's normal rows. A tool detail shows its
+// one message, which is no prose: its rows are the same in both rendering
+// modes, so its filter records none and the mode never makes them stale.
+func frameFilter(prefs readerPrefs, shown reveal, opened *openGroups, detail bool) visibility {
+	if detail {
+		prefs = prefs.filter()
+	}
+	return visibility{prefs: prefs, reveal: shown, opened: opened, detail: detail}
+}
+
 // wanted is the visibility of the active frame's normal layout.
 func (m viewerModel) wanted() visibility {
-	return visibility{prefs: m.prefs, reveal: m.reveal, opened: m.opened, detail: m.target.kind == viewerTargetTool}
+	return frameFilter(m.prefs, m.reveal, m.opened, m.target.kind == viewerTargetTool)
 }
 
 // revealAt is the reveal that keeps a position of the active frame's own scope
@@ -309,13 +327,14 @@ func (m viewerModel) appliedShown() visibility {
 // the frame's reveal. A reveal that was retired while its rows are still on
 // screen shows nothing the reader may copy or open any longer. A tool detail
 // shows its one message under every filter, so its rows follow the few
-// preferences that change them (forDetail).
+// preferences that change them (forDetail). Rows of another rendering mode
+// show the same text, as rows of another width do.
 func (m viewerModel) rowsFollowReader() bool {
 	applied := m.appliedShown()
 	if applied.detail {
 		return applied.prefs.forDetail() == m.prefs.forDetail()
 	}
-	return applied.prefs == m.prefs && applied.opened == m.opened && applied.reveal == m.reveal
+	return applied.prefs.filter() == m.prefs.filter() && applied.opened == m.opened && applied.reveal == m.reveal
 }
 
 // setPrefs applies the invocation's preferences to the active frame. Suspended
@@ -324,8 +343,20 @@ func (m viewerModel) setPrefs(p readerPrefs) viewerModel {
 	if p == m.prefs {
 		return m
 	}
+	filtered := p.filter() != m.prefs.filter()
 	m.prefs = p
 	if !m.ready {
+		return m
+	}
+	if !filtered {
+		// The rendering mode hides nothing. Normal rows stay until the reflow
+		// the scheduler queues replaces them (ensureLayout), and a plain find
+		// view has the same rows in both modes, so search work that prepares
+		// one goes on. Normal rows a cleared search or a return is waiting
+		// for are prepared in the mode the reader now wants.
+		if r := m.find.latest; r != nil && r.normal && !r.follow {
+			return m.reissueFind(true)
+		}
 		return m
 	}
 	return m.retireShownReveal().applyChoices()
@@ -361,12 +392,25 @@ func (m viewerModel) applyChoices() viewerModel {
 	return m
 }
 
+// inModeOf is the filter in the rendering mode that rows record.
+func (v visibility) inModeOf(rows visibility) visibility {
+	v.prefs.plainText = rows.prefs.plainText
+	return v
+}
+
+// filterOnUpdate is the frame's filter in the rendering mode its rows have. A
+// layout made on Update changes what is shown and never the mode, as it never
+// changes the width: the worker does both (ensureLayout).
+func (m viewerModel) filterOnUpdate() visibility {
+	return m.wanted().inModeOf(m.active.shown)
+}
+
 // refilter lays the normal view out again after a preference or reveal change,
 // without rendering what both filters show. Newly shown text is a draft: this
-// runs on Update, at the width the rows have. It keeps the top element and the
-// reader's row within it (readingPlace).
+// runs on Update, at the width and in the rendering mode the rows have. It
+// keeps the top element and the reader's row within it (readingPlace).
 func (m viewerModel) refilter() viewerModel {
-	want := m.wanted()
+	want := m.filterOnUpdate()
 	if m.active.shown == want {
 		return m
 	}
@@ -378,8 +422,11 @@ func (m viewerModel) refilter() viewerModel {
 	// rest.
 	if want.reveal.active && want.grouped() && rt.revealShownBy(want.reveal, want.opened) {
 		m.reveal = reveal{}
-		rt = rt.redrafted(m.styles, m.wanted())
+		rt = rt.redrafted(m.styles, m.filterOnUpdate())
 	}
+	// The rows this replaces are needed no longer: the search state must not
+	// keep them as the layout its next request starts from.
+	m.find.view.normal, m.find.view.normalWidth = rt, m.wrapWidth
 	return m.withLayout(rt, m.wrapWidth, rt.rowForPlace(place))
 }
 

@@ -935,6 +935,14 @@ func (m Model) updateView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.prefs.hideTimes = !m.prefs.hideTimes
 		m.viewer = m.viewer.setPrefs(m.prefs)
 		return m, nil
+	case "m":
+		// A build without a Markdown renderer has one mode and no switch.
+		if !canRenderMarkdown {
+			return m, nil
+		}
+		m.prefs.plainText = !m.prefs.plainText
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
 	case "c":
 		// The view is empty once quitting, whatever the viewer would paint.
 		if m.quitting || !m.viewer.showsTranscript() {

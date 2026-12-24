@@ -1191,3 +1191,138 @@ func TestReaderReflowLatency(t *testing.T) {
 		})
 	}
 }
+
+// m lays the other rendering mode out in the worker. The frame its key paints
+// is held to the interaction limit and the completed layout is recorded
+// beside it, in each direction, as for an opening and a resize. While the
+// worker is held, scrolling stays within the limit and the result lands where
+// the reader has moved to. A build without a Markdown renderer has one mode.
+func TestReaderModeLatency(t *testing.T) {
+	if !canRenderMarkdown {
+		t.Skip("this build has one rendering mode")
+	}
+	readerLatency(t, func(t *testing.T, m Model) {
+		m.viewer.vp.SetYOffset(len(m.viewer.active.rows) / 2)
+		// pending says what is wrong with the frame a mode key paints, or nothing.
+		pending := func(from, m Model, cmd tea.Cmd, hint string) string {
+			screen, v := ansi.Strip(m.View()), m.viewer
+			switch {
+			case cmd == nil || !v.reflowing() || m.prefs.plainText == from.prefs.plainText:
+				return "no layout of the other mode is queued"
+			case len(v.active.rows) != len(from.viewer.active.rows) || v.vp.YOffset != from.viewer.vp.YOffset:
+				return "the rows on screen did not stay"
+			case !strings.Contains(screen, "laying out…") || !strings.Contains(screen, hint):
+				return "the frame does not say what is pending"
+			case !v.showsTranscript() || displayWidth(screen) > 100:
+				return "the frame is not usable"
+			}
+			return ""
+		}
+		// complete says what is wrong with the rows of a finished mode change.
+		complete := func(from, m Model) string {
+			v, reading := m.viewer, from.viewer.active.placeAt(from.viewer.vp.YOffset)
+			switch {
+			case v.layoutStale() || v.active.drafts != 0 || v.active.shown.prefs != m.prefs:
+				return "the rows are not the ones the reader asked for"
+			case v.active.placeAt(v.vp.YOffset).pos != reading.pos:
+				return "the reader is on another element"
+			case strings.Contains(ansi.Strip(m.View()), "laying out…"):
+				return "the frame still says that work is pending"
+			}
+			return ""
+		}
+
+		var switching Model
+		var layout tea.Cmd
+		measureFindLatency(t, "mode/plain first-frame", func() time.Duration {
+			next, cmd := m.Update(keyMsg("m"))
+			switching, layout = next.(Model), cmd
+			if reason := pending(m, switching, cmd, "m plain text"); reason != "" {
+				t.Fatal("frame after m: " + reason)
+			}
+			return 0
+		})
+		var plain Model
+		observeLatency(t, "mode/plain complete", func() time.Duration {
+			plain = stepFindLatency(t, m, keyMsg("m"))
+			if reason := complete(m, plain); reason != "" || !plain.prefs.plainText {
+				t.Fatal("plain rows: " + reason)
+			}
+			return 0
+		})
+		measureFindLatency(t, "mode/markdown first-frame", func() time.Duration {
+			next, cmd := plain.Update(keyMsg("m"))
+			if reason := pending(plain, next.(Model), cmd, "m Markdown"); reason != "" {
+				t.Fatal("frame after the second m: " + reason)
+			}
+			return 0
+		})
+		observeLatency(t, "mode/markdown complete", func() time.Duration {
+			back := stepFindLatency(t, plain, keyMsg("m"))
+			if reason := complete(plain, back); reason != "" || back.prefs.plainText || len(back.viewer.active.rows) != len(m.viewer.active.rows) {
+				t.Fatal("rendered rows: " + reason)
+			}
+			return 0
+		})
+		t.Logf("rows rendered=%d plain=%d", len(m.viewer.active.rows), len(plain.viewer.active.rows))
+
+		// The worker is held from here on.
+		step, top := switching.viewer.vp.Height/2, switching.viewer.vp.YOffset
+		measureFindLatency(t, "held/mode-scroll", func() time.Duration {
+			next, cmd := switching.Update(keyMsg("pgdown"))
+			switching = next.(Model)
+			_ = switching.View()
+			top += step
+			if cmd != nil || switching.viewer.vp.YOffset != top {
+				t.Fatalf("scroll under a held mode change: offset %d, want %d", switching.viewer.vp.YOffset, top)
+			}
+			return 0
+		})
+		moved := switching
+		output := make(chan findResultMsg, 8)
+		submitFindLatency(t, layout, output)
+		switching = finishFindLatency(t, switching, output, func(cmd tea.Cmd) { submitFindLatency(t, cmd, output) })
+		if reason := complete(moved, switching); reason != "" || !switching.viewer.active.shown.prefs.plainText {
+			t.Fatal("held mode change: " + reason)
+		}
+	})
+}
+
+// Whatever replaces a layout leaves none behind. After rounds of tool modes,
+// filters, both rendering modes and two widths, the open reader retains what
+// it retained after the first rounds: a layout kept per round would be
+// megabytes on this workload. Each round ends at the width and under the
+// preferences it began with.
+func TestReaderRetainedHeap(t *testing.T) {
+	readerLatency(t, func(t *testing.T, m Model) {
+		opened := findRetainedHeap(m)
+		keys := []string{"t", "t", "t", "p", "p", "T", "T"}
+		if canRenderMarkdown {
+			keys = append(keys, "m", "m")
+		}
+		round := func(n int) {
+			// A subtest retires every command before the heap is read.
+			t.Run(fmt.Sprintf("round %d", n), func(t *testing.T) {
+				for _, key := range keys {
+					m = stepFindLatency(t, m, keyMsg(key))
+				}
+				m = stepFindLatency(t, m, tea.WindowSizeMsg{Width: 80, Height: 30})
+				m = stepFindLatency(t, m, tea.WindowSizeMsg{Width: 100, Height: 30})
+			})
+			if v := m.viewer; m.prefs != (readerPrefs{}) || v.layoutStale() || v.wrapWidth != 99 {
+				t.Fatalf("round %d ended with prefs %+v at width %d", n, m.prefs, v.wrapWidth)
+			}
+		}
+		round(1)
+		round(2)
+		settled := findRetainedHeap(m)
+		for n := 3; n <= 10; n++ {
+			round(n)
+		}
+		final := findRetainedHeap(m)
+		t.Logf("retained heap: opened=%d after 2 rounds=%+d after 10 rounds=%+d", opened, int64(settled)-int64(opened), int64(final)-int64(opened))
+		if grown := int64(final) - int64(settled); grown > 1<<20 {
+			t.Errorf("the reader retains %d more bytes after eight more rounds", grown)
+		}
+	})
+}

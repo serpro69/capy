@@ -571,6 +571,15 @@ func (m viewerModel) helpLine() string {
 	if m.active.hasSystem {
 		filter += toggleHint("s", "system", m.prefs.system)
 	}
+	// The mode the reader asked for, also while its rows are being laid out.
+	// A tool detail holds no prose.
+	if canRenderMarkdown && m.target.kind != viewerTargetTool {
+		if m.prefs.plainText {
+			filter += "m plain text · "
+		} else {
+			filter += "m Markdown · "
+		}
+	}
 	return fitRow(m.styles.Help.Render(filter+"ctrl+f fuzzy · v raw JSONL · "+keys), m.width)
 }
 
