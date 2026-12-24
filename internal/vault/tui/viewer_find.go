@@ -75,7 +75,7 @@ type findRequest struct {
 // wants is the filter the request's rows are laid out under, before any
 // selected occurrence replaces its reveal.
 func (r findRequest) wants() visibility {
-	return visibility{prefs: r.prefs, reveal: r.reveal, opened: r.opened, detail: r.toolDetail}
+	return frameFilter(r.prefs, r.reveal, r.opened, r.toolDetail)
 }
 
 type findResultMsg struct {
@@ -266,12 +266,18 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 	}
 	want := r.wants()
 	if r.normal {
-		// Normal rows are final here: Markdown is rendered, and a cancelled
-		// request stops between two elements.
+		// Normal rows are final here: Markdown is rendered where the reader
+		// wants it, and a cancelled request stops between two elements. Rows of
+		// another width serve none of the new ones. Rows of another filter or
+		// rendering mode serve the elements they still suit.
 		switch {
 		case f.normalWidth != r.width:
 			f.normal, result.err = layoutTranscript(ctx, nil, r.platform, f.normal.messages, r.styles, r.width, want, false)
 			f.normalWidth = r.width
+			// The plain rows a search left behind are of the earlier width
+			// too. The next search lays its own out: only the corpus, which
+			// has no width, is worth keeping.
+			f.projection, f.ownerProjection = nil, nil
 		case f.normal.shown != want || f.normal.drafts > 0:
 			f.normal, result.err = layoutTranscript(ctx, &f.normal, f.normal.platform, f.normal.messages, r.styles, f.normal.width, want, false)
 		}
@@ -284,6 +290,9 @@ func runFindRequest(ctx context.Context, r findRequest) findResultMsg {
 		result.err = ctx.Err()
 		return result
 	}
+	// A plain view shows the same rows in both rendering modes, so its
+	// projections record none and outlive a change of it.
+	want.prefs = want.prefs.filter()
 	if r.picker && r.pickerResults != nil && r.pickerResults.corpus.scope == r.scope {
 		// Picker caches belong to the picker until acceptance. The applied frame
 		// may still present a previous scope while a normal clear is pending.
@@ -623,7 +632,13 @@ func (m viewerModel) clearFindTo(anchor findPosition, seen bool) viewerModel {
 	if seen {
 		m.reveal = m.revealAt(m.find.view.normal.messages, anchor)
 	}
-	if m.find.view.normalWidth != m.contentWidth() || m.find.view.normal.shown != m.wanted() {
+	// Normal rows of another width or filter are prepared first, and land on
+	// the anchor. Rows that differ in the rendering mode alone return at once:
+	// the scheduler lays the other mode out where the reader is by then
+	// (ensureLayout), so a mode chosen during the search cannot bring the
+	// reader back here later.
+	normal := m.find.view.normal.shown
+	if m.find.view.normalWidth != m.contentWidth() || normal != m.wanted().inModeOf(normal) {
 		return m.queueFind("", anchor, anchor, false, true)
 	}
 	m.find.view.plain = false

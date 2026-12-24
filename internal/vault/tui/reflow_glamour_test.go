@@ -288,7 +288,23 @@ func TestGlamourRenderStartsNoCallWhenCancelled(t *testing.T) {
 
 	rows, failed := renderMarkdownBody(ctx, vault.RoleAssistant, "# heading", DefaultStyles(), 40)
 	assert.False(t, failed, "a call that was not made is no renderer failure")
-	assert.Equal(t, wrapBody("# heading", DefaultStyles().Body, 40), rows)
+	assert.Nil(t, rows, "a cancelled layout is discarded whole and gets no rows")
+
+	// A job cancelled while its call was in progress does nothing with the
+	// output: it is not checked, not trimmed and counts no failure, whatever
+	// the renderer returned.
+	renderer := renderMarkdown
+	t.Cleanup(func() { renderMarkdown = renderer })
+	for _, output := range []string{"a rendered row      ", "unsafe \x1b]52;c;ZXZpbA==\x07 output"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		renderMarkdown = func(context.Context, string, int) (string, error) {
+			cancel()
+			return output, nil
+		}
+		rows, failed = renderMarkdownBody(ctx, vault.RoleAssistant, "# heading", DefaultStyles(), 40)
+		assert.False(t, failed)
+		assert.Nil(t, rows)
+	}
 }
 
 // A layout cancelled inside its last message is discarded like any other: it

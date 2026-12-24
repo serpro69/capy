@@ -16,9 +16,13 @@ import (
 	"github.com/serpro69/capy/internal/vault"
 )
 
+// canRenderMarkdown says that this build has a Markdown renderer, so the
+// reader can switch between its output and plain text.
+const canRenderMarkdown = true
+
 // rendersMarkdown reports whether a role's text is rendered as Markdown at
 // this width. A layout made on Update gives such text a plain stand-in instead
-// (draftTranscript).
+// (draftTranscript), and the plain mode shows it that way.
 func rendersMarkdown(role string, width int) bool {
 	return width > 0 && (role == vault.RoleUser || role == vault.RoleAssistant)
 }
@@ -38,8 +42,13 @@ var renderMarkdown = glamourRender
 // the first WindowSizeMsg) falls back to wrapBody too. A failure is a renderer
 // error or output that is not safe to show: the rows are then the escaped
 // source, so the viewer never loses content to a styling failure. Text the
-// renderer is never given is no failure, and neither is a call that a
-// cancelled layout did not make: that layout is discarded whole.
+// renderer is never given is no failure. A layout whose context has ended is
+// discarded whole: it gets no rows and no failure, whether its call was made
+// or not.
+//
+// Rendered rows lose the padding the renderer fills its width with
+// (unpadded), unless a line of the source ends in whitespace: that can be a
+// code line's own, which the padding hides in the output.
 func renderMarkdownBody(ctx context.Context, role string, body string, st Styles, width int) (rows []string, failed bool) {
 	if !rendersMarkdown(role, width) {
 		return wrapBody(body, st.Body, width), false
@@ -54,8 +63,13 @@ func renderMarkdownBody(ctx context.Context, role string, body string, st Styles
 		}
 	}
 	out, err := renderMarkdown(ctx, escaped, width)
+	if ctx.Err() != nil {
+		// The layout is discarded whole. The call that was in progress has
+		// finished, and its output is neither checked nor trimmed.
+		return nil, false
+	}
 	if err != nil || !safeMarkdownOutput(out) {
-		return wrapBody(body, st.Body, width), ctx.Err() == nil
+		return wrapBody(body, st.Body, width), true
 	}
 	// glamour frames its output with a leading blank line (document margin) and a
 	// trailing newline. Trim both ends: markdown rendering already normalizes away
@@ -63,7 +77,11 @@ func renderMarkdownBody(ctx context.Context, role string, body string, st Styles
 	// glamour's own padding, keeping message spacing identical to the lipgloss
 	// path (layoutTranscript adds its own single blank separator between messages).
 	out = strings.Trim(out, "\n")
-	return strings.Split(out, "\n"), false
+	rows = strings.Split(out, "\n")
+	if endsLineInSpace(escaped) {
+		return rows, false
+	}
+	return unpadded(rows), false
 }
 
 // Only text, line breaks, tabs and numeric SGR styling may reach the

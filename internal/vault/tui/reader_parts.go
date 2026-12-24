@@ -35,10 +35,13 @@ type displayElement struct {
 	// whether or not the preferences would show it anyway: what it covers,
 	// and the prose around a call it reveals alone.
 	revealed bool
-	// draft marks rows that are the escaped source of text a final layout
-	// renders as Markdown. failed marks rows that are the escaped source
-	// because rendering it failed.
-	draft, failed bool
+	// form says what the rows of the element's own text are: those it paints,
+	// or those a hidden element keeps.
+	form bodyForm
+	// kept are the rows a hidden element had when a layout last showed it, for
+	// the layout that shows it again. Nil when it was never laid out, when
+	// its rows were of another rendering mode, and for a marker.
+	kept []string
 }
 
 // paintedSpan is a run of painted elements by their positions in
@@ -51,7 +54,9 @@ var noSpan = paintedSpan{from: 0, to: -1}
 
 // elementKey identifies an element's own text across layouts of the same
 // messages at the same width. A run of prose is literal exactly when its
-// message has prose outside it, so the key also decides how it renders.
+// message has prose outside it, so the key also decides how it renders. The
+// rendering mode is no part of it: an element has the rows of one mode at a
+// time, and their form says which (bodyForm).
 type elementKey struct{ message, first, limit int }
 
 func (e displayElement) key() elementKey {
@@ -410,12 +415,15 @@ func assistantProse(body string, parts []vault.TranscriptPart) string {
 	return out.String()
 }
 
-func (e displayElement) renderBody(ctx context.Context, m vault.TranscriptMessage, st Styles, width int, draft bool) elementRows {
+// renderBody lays out the own text of a call or a run of prose. source asks
+// for the escaped source of prose the rendered mode shows as Markdown
+// (bodyRows).
+func (e displayElement) renderBody(ctx context.Context, m vault.TranscriptMessage, st Styles, width int, source bool) elementRows {
 	part := m.Parts[e.first]
 	if part.Call {
 		return elementRows{rows: wrapBody(m.Body[part.Start:part.End], st.Body, width)}
 	}
-	body := e.renderProse(ctx, m, st, width, draft)
+	body := e.renderProse(ctx, m, st, width, source)
 	if m.Progress {
 		body.rows = st.subdued(body.rows)
 	}
@@ -424,7 +432,7 @@ func (e displayElement) renderBody(ctx context.Context, m vault.TranscriptMessag
 
 // renderProse lays out a run of prose: as Markdown where the run is all the
 // prose of its message, and literally otherwise.
-func (e displayElement) renderProse(ctx context.Context, m vault.TranscriptMessage, st Styles, width int, draft bool) elementRows {
+func (e displayElement) renderProse(ctx context.Context, m vault.TranscriptMessage, st Styles, width int, source bool) elementRows {
 	text := assistantProse(m.Body, m.Parts[e.first:e.limit])
 	// A visible call or marker can split a fence, list or reference
 	// definition. Keep both fragments literal instead of rendering incomplete
@@ -439,5 +447,5 @@ func (e displayElement) renderProse(ctx context.Context, m vault.TranscriptMessa
 			return elementRows{rows: wrapBody(text, st.Body, width)}
 		}
 	}
-	return bodyRows(ctx, m.Role, text, st, width, draft)
+	return bodyRows(ctx, m.Role, text, st, width, source)
 }

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/serpro69/capy/internal/vault"
@@ -44,6 +46,44 @@ func (r renderedTranscript) refiltered(st Styles, shown visibility) renderedTran
 func renderBody(role string, body string, st Styles, width int) []string {
 	rows, _ := renderMarkdownBody(context.Background(), role, body, st, width)
 	return rows
+}
+
+// withoutKept is a layout without the rows its hidden elements keep for the
+// layout that shows them again: what it paints and where, which is all a
+// fresh layout of the same transcript has.
+func withoutKept(r renderedTranscript) renderedTranscript {
+	r.elements = slices.Clone(r.elements)
+	for i := range r.elements {
+		if r.elements[i].hidden {
+			r.elements[i].kept, r.elements[i].form = nil, formLiteral
+		}
+	}
+	return r
+}
+
+// sameRows reports whether two sets of rows are the same strings in memory:
+// rows a layout reused, and not rows it laid out again with the same text.
+func sameRows(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] || a[i] != "" && unsafe.StringData(a[i]) != unsafe.StringData(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownRows returns the rows of the own text of the element with a key, where
+// the layout paints it. A marker has one row and no text of its own.
+func ownRows(r renderedTranscript, key elementKey) ([]string, bool) {
+	for i, e := range r.elements {
+		if e.key() == key && !e.header && !e.hidden && !isMarker(r.messages[e.message]) {
+			return r.body(i), true
+		}
+	}
+	return nil, false
 }
 
 // fullTools are the preferences of a reader that shows tool activity. A reader

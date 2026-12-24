@@ -47,8 +47,8 @@ type renderedTranscript struct {
 	elements    []displayElement          // complete physical display order, independent of canonical message order
 	groups      []toolGroup               // runs of tool activity in display order, grouped mode only
 	painted     []int                     // indices in elements of those that paint rows, in row order
-	drafts      int                       // painted elements whose rows stand in for Markdown (displayElement.draft)
-	failures    int                       // painted elements whose Markdown failed to render (displayElement.failed)
+	drafts      int                       // painted elements whose rows stand in for Markdown the rendered mode wants (formSource)
+	failures    int                       // painted elements whose Markdown failed to render (formFailed)
 	revealed    paintedSpan               // from the first to the last painted element the reveal covers
 	rows        []string                  // display rows, one line each (see INVARIANT)
 	msgRowStart []int                     // first row of each canonical message, not necessarily sorted; a hidden message has the row of its element (see displayElement)
@@ -60,8 +60,9 @@ type renderedTranscript struct {
 // rows for a viewport of the given content width. width <= 0 disables
 // wrapping. The platform selects the assistant label and the order of display
 // elements. Messages that shown hides get no rows. Text that the build
-// renders as Markdown gets its escaped source as a stand-in, so that no
-// renderer runs there. A reflow replaces the stand-ins away from Update
+// renders as Markdown gets its escaped source, so that no renderer runs
+// there. In the plain mode that is what the reader asked for. In the rendered
+// mode it is a stand-in, which a reflow replaces away from Update
 // (ensureLayout): only the worker makes a final layout (runFindRequest).
 func draftTranscript(p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility) renderedTranscript {
 	// The only error of a layout is its context's, and this one never ends.
@@ -79,30 +80,73 @@ func (r renderedTranscript) redrafted(st Styles, shown visibility) renderedTrans
 	return out
 }
 
+// bodyForm says what the rows of an element's own text are, which decides the
+// layouts that can reuse them.
+type bodyForm uint8
+
+const (
+	// formLiteral is text no rendering mode changes: a call, tool output, a
+	// diff, system text, or prose that a shown call splits.
+	formLiteral bodyForm = iota
+	// formSource is the escaped source of text the rendered mode shows as
+	// Markdown. The plain mode shows it as it is. In the rendered mode it is a
+	// stand-in, which only a draft takes.
+	formSource
+	// formRendered is what the rendered mode shows for such text.
+	formRendered
+	// formFailed is the escaped source of text whose rendering failed. The
+	// rendered mode keeps it and does not try again.
+	formFailed
+)
+
+// serves reports whether rows of this form are what a layout wants, in the
+// plain or the rendered mode, as a draft or a final one.
+func (f bodyForm) serves(plain, draft bool) bool {
+	switch f {
+	case formSource:
+		return plain || draft
+	case formRendered, formFailed:
+		return !plain
+	}
+	return true
+}
+
 // elementRows are the rows of one element's own text and what they are.
 type elementRows struct {
-	rows          []string
-	draft, failed bool
+	rows []string
+	form bodyForm
+	// painted marks rows that are a window of the layout they were painted
+	// in, which stays reachable through them.
+	painted bool
 }
 
 // layoutTranscript renders every visible element in display order. prev, when
 // set, is a layout of the same messages, platform, styles and width. A filter
 // can join or split the prose of a message, so its elements are matched by
-// their text (elementKey), not by their index. A draft gives Markdown its
-// escaped source as a stand-in and keeps any rows prev has. A final layout
-// renders it and takes no stand-in from prev. The worker passes its context,
-// which is checked between elements, inside a long diff and before a renderer
-// call starts: a call in progress finishes. A cancelled layout returns the
-// context's error and no usable rows.
+// their text (elementKey), not by their index. Each element has one set of
+// rows at a time: those prev has are reused where they are what this layout
+// wants (bodyForm.serves), shown or hidden, and are dropped otherwise, as
+// are those of an element this layout does not have, such as a run of prose
+// that a newly shown call splits. A draft gives Markdown its escaped source
+// as a stand-in and keeps any rows prev has. A final layout renders it and
+// takes no stand-in from prev. The plain mode wants the escaped source. The
+// worker passes its context, which is checked between elements, inside a long
+// diff and before a renderer call starts: a call in progress finishes. A
+// cancelled layout returns the context's error and no usable rows.
 func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility, draft bool) (renderedTranscript, error) {
 	out := newTranscriptLayout(p, messages, shown)
 	out.width = width
-	var rendered map[elementKey]elementRows
+	plain := shown.prefs.plainText
+	var laid map[elementKey]elementRows
 	if prev != nil {
-		rendered = make(map[elementKey]elementRows, len(prev.elements))
+		laid = make(map[elementKey]elementRows, len(prev.elements))
 		for i, e := range prev.elements {
-			if !e.hidden && !e.header && !isMarker(messages[e.message]) && (draft || !e.draft) {
-				rendered[e.key()] = elementRows{rows: prev.body(i), draft: e.draft, failed: e.failed}
+			switch {
+			case e.header || isMarker(messages[e.message]) || !e.form.serves(plain, draft):
+			case !e.hidden:
+				laid[e.key()] = elementRows{rows: prev.body(i), form: e.form, painted: true}
+			case e.kept != nil:
+				laid[e.key()] = elementRows{rows: e.kept, form: e.form}
 			}
 		}
 	}
@@ -112,6 +156,7 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 		}
 		if element.hidden {
 			out.skip(ei)
+			out.keep(ei, laid)
 			continue
 		}
 		i := element.message
@@ -152,11 +197,11 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 		if first {
 			out.rows = append(out.rows, st.transcriptMessageHeader(m, p, shown.prefs, width))
 		}
-		body, ok := rendered[element.key()]
+		body, ok := laid[element.key()]
 		switch {
 		case ok:
 		case element.limit != 0:
-			body = element.renderBody(ctx, m, st, width, draft)
+			body = element.renderBody(ctx, m, st, width, draft || plain)
 		case m.Role == vault.RoleTool && m.Diff:
 			// An expanded Edit/Write diff (A3): color by unified-diff prefix instead
 			// of word-wrapping as plain text (and never route through glamour, which
@@ -166,14 +211,14 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 				return out, err
 			}
 		default:
-			body = bodyRows(ctx, m.Role, m.Body, st, width, draft)
+			body = bodyRows(ctx, m.Role, m.Body, st, width, draft || plain)
 		}
 		out.rows = append(out.rows, body.rows...)
-		out.elements[ei].draft, out.elements[ei].failed = body.draft, body.failed
-		if body.draft {
+		out.elements[ei].form = body.form
+		switch {
+		case body.form == formSource && !plain:
 			out.drafts++
-		}
-		if body.failed {
+		case body.form == formFailed:
 			out.failures++
 		}
 		if element.closes {
@@ -184,16 +229,38 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 	return out, ctx.Err()
 }
 
-// bodyRows lays out text of a role the build may render as Markdown. A draft
-// takes the escaped source as a stand-in wherever a final layout would render
-// it. A final layout reports a renderer failure, whose rows are the escaped
-// source too.
-func bodyRows(ctx context.Context, role, text string, st Styles, width int, draft bool) elementRows {
-	if draft && rendersMarkdown(role, width) {
-		return elementRows{rows: wrapBody(text, st.Body, width), draft: true}
+// keep lets a hidden element retain the rows it had, so that showing it again
+// lays nothing out. Rows that were painted are copied out of their layout,
+// which they would otherwise keep reachable whole.
+func (r *renderedTranscript) keep(i int, laid map[elementKey]elementRows) {
+	e := &r.elements[i]
+	body, ok := laid[e.key()]
+	if !ok {
+		return
+	}
+	if body.painted {
+		body.rows = slices.Clone(body.rows)
+	}
+	e.kept, e.form = body.rows, body.form
+}
+
+// bodyRows lays out text of a role the build may render as Markdown. With
+// source set it takes the escaped source wherever the rendered mode would
+// render it: the plain mode's rows, and a draft's stand-in. Otherwise the
+// text is rendered, and a renderer failure is reported with rows that are the
+// escaped source too.
+func bodyRows(ctx context.Context, role, text string, st Styles, width int, source bool) elementRows {
+	switch {
+	case !rendersMarkdown(role, width):
+		return elementRows{rows: wrapBody(text, st.Body, width)}
+	case source:
+		return elementRows{rows: wrapBody(text, st.Body, width), form: formSource}
 	}
 	rows, failed := renderMarkdownBody(ctx, role, text, st, width)
-	return elementRows{rows: rows, failed: failed}
+	if failed {
+		return elementRows{rows: rows, form: formFailed}
+	}
+	return elementRows{rows: rows, form: formRendered}
 }
 
 // isMarker reports a message that paints one marker row instead of its text: a
@@ -380,6 +447,132 @@ func (s Styles) subdued(rows []string) []string {
 		out[i] = on + strings.ReplaceAll(row, sgrReset, sgrReset+on) + sgrReset
 	}
 	return out
+}
+
+// unpadded returns the rows of rendered Markdown without the spaces the
+// renderer adds on the right to fill its width: styled one by one, they are
+// most of what a rendered row weighs. Only a space that paints nothing is
+// padding. One under a background, an underline or a reversed style stays, as
+// do tabs and everything before the last cell that shows. A row whose style
+// is still open where it now ends is closed with a reset. The rows that are
+// returned share one compact copy and none of the padded text.
+//
+// The caller vouches that no such space is the source's own (endsLineInSpace).
+func unpadded(rows []string) []string {
+	type cut struct {
+		keep int
+		open bool
+	}
+	cuts := make([]cut, len(rows))
+	size, trimmed := 0, false
+	for i, row := range rows {
+		keep, open := paddingStart(row)
+		// A row that ends in no padding stays as it is, with the sequences
+		// that end it.
+		if strings.IndexByte(row[keep:], ' ') < 0 {
+			keep, open = len(row), false
+		}
+		cuts[i] = cut{keep, open}
+		size += keep
+		if open {
+			size += len(sgrReset)
+		}
+		trimmed = trimmed || keep < len(row)
+	}
+	if !trimmed {
+		return rows
+	}
+	var compact strings.Builder
+	compact.Grow(size)
+	ends := make([]int, len(rows))
+	for i, row := range rows {
+		compact.WriteString(row[:cuts[i].keep])
+		if cuts[i].open {
+			compact.WriteString(sgrReset)
+		}
+		ends[i] = compact.Len()
+	}
+	text, start := compact.String(), 0
+	out := make([]string, len(rows))
+	for i, end := range ends {
+		out[i], start = text[start:end], end
+	}
+	return out
+}
+
+// paddingStart returns where the trailing padding of a rendered row starts:
+// the end of its last cell that shows, which is anything but a space that no
+// style paints. open reports a style that is in effect there. A row the
+// function cannot read as text and SGR sequences is all content.
+func paddingStart(row string) (keep int, open bool) {
+	styled, painted := false, false // a style is in effect, and it shows on a space
+	for i := 0; i < len(row); {
+		switch {
+		case strings.HasPrefix(row[i:], "\x1b["):
+			end := strings.IndexByte(row[i:], 'm')
+			if end < 0 {
+				return len(row), false
+			}
+			styled, painted = sgrState(row[i+2:i+end], styled, painted)
+			i += end + 1
+			continue
+		case row[i] != ' ' || painted:
+			keep, open = i+1, styled
+		}
+		i++
+	}
+	return keep, open
+}
+
+// sgrState follows one SGR sequence's parameters: whether a style is in
+// effect after it and whether that style shows on a space. Colors of the
+// text, weight and slant do not. Every other attribute is taken to, until the
+// next reset.
+func sgrState(params string, styled, painted bool) (bool, bool) {
+	// A styled row has a sequence around every padding cell, so the
+	// parameters are walked in place.
+	for more := true; more; {
+		var field string
+		field, params, more = strings.Cut(params, ";")
+		switch field {
+		case "", "0":
+			styled, painted = false, false
+			continue
+		case "1", "2", "3", "22", "23", "39":
+		case "38", "48", "58":
+			// An extended color carries its own parameters, which are no
+			// attributes: 5;n or 2;r;g;b.
+			painted = painted || field != "38"
+			skip := 2
+			if strings.HasPrefix(params, "2;") || params == "2" {
+				skip = 4
+			}
+			for ; skip > 0 && more; skip-- {
+				_, params, more = strings.Cut(params, ";")
+			}
+		default:
+			text := len(field) == 2 && (field[0] == '3' || field[0] == '9') && field[1] >= '0' && field[1] <= '7'
+			painted = painted || !text
+		}
+		styled = true
+	}
+	return styled, painted
+}
+
+// endsLineInSpace reports whether a line of s ends in a space or a tab.
+// Markdown drops such whitespace everywhere but in a code block, whose lines
+// the renderer pads like any other: in its output the two cannot be told
+// apart.
+func endsLineInSpace(s string) bool {
+	for len(s) > 0 {
+		line, rest, _ := strings.Cut(s, "\n")
+		line = strings.TrimSuffix(line, "\r")
+		if n := len(line); n > 0 && (line[n-1] == ' ' || line[n-1] == '\t') {
+			return true
+		}
+		s = rest
+	}
+	return false
 }
 
 // markerRow renders a subagent launch marker. The leading glyph differs by state

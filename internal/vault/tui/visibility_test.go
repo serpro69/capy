@@ -1045,7 +1045,10 @@ func TestRefilteredMatchesFreshLayout(t *testing.T) {
 		for _, from := range filters {
 			prev := renderTranscript(platform, messages, st, 60, from)
 			for _, to := range filters {
-				assert.Equal(t, renderTranscript(platform, messages, st, 60, to), prev.refiltered(st, to),
+				// A layout made from another one paints what a fresh one
+				// paints. It also keeps the rows of what it hides, which
+				// TestLayoutKeepsHiddenRows checks.
+				assert.Equal(t, renderTranscript(platform, messages, st, 60, to), withoutKept(prev.refiltered(st, to)),
 					"%s: %+v to %+v", tc.name, from, to)
 			}
 		}
