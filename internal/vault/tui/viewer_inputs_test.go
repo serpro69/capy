@@ -31,7 +31,7 @@ func codeInputSession(t *testing.T) (vault.Session, string) {
 func codeInputViewer(t *testing.T) (viewerModel, string) {
 	t.Helper()
 	sess, code := codeInputSession(t)
-	return fullToolsViewer(80, 10).loadSession(sess, nil), code
+	return reflowed(t, fullToolsViewer(80, 10).loadSession(sess, nil)), code
 }
 
 func TestReaderMixedCopy(t *testing.T) {
@@ -105,7 +105,7 @@ func TestReaderPhysicalCalls(t *testing.T) {
 			assert.Contains(t, text, "after-edit")
 			v = findKey(t, v, "esc")
 			assert.Contains(t, ansi.Strip(v.View()), "after-edit")
-			v = v.setSize(45, 3)
+			v = reflowed(t, v.setSize(45, 3))
 			assert.Contains(t, ansi.Strip(v.View()), "after-edit")
 		})
 	}
@@ -169,7 +169,7 @@ func TestReaderProseAfterCall(t *testing.T) {
 	raw := jsonlLines(t, assistantLine("m", []map[string]any{
 		bashUse("before", "echo **literal**"), textBlock("**answer**"), bashUse("after", "ls"),
 	}))
-	v := fullToolsViewer(80, 10).loadSession(vault.Session{RawJSONL: raw}, nil)
+	v := reflowed(t, fullToolsViewer(80, 10).loadSession(vault.Session{RawJSONL: raw}, nil))
 	assert.Contains(t, v.active.content(), "echo **literal**")
 	want := renderBody(vault.RoleAssistant, "**answer**", v.styles, v.contentWidth())
 	assert.Contains(t, v.active.content(), strings.Join(want, "\n"))
@@ -194,7 +194,7 @@ func TestReaderProse(t *testing.T) {
 			for _, text := range tc.parts {
 				blocks = append(blocks, textBlock(text))
 			}
-			v := newViewerModel(DefaultStyles(), 80, 12).loadSession(vault.Session{RawJSONL: jsonlLines(t, assistantLine("m", blocks))}, nil)
+			v := reflowed(t, newViewerModel(DefaultStyles(), 80, 12).loadSession(vault.Session{RawJSONL: jsonlLines(t, assistantLine("m", blocks))}, nil))
 			text, ok := v.copyText()
 			require.True(t, ok)
 			assert.Equal(t, tc.want, text)
@@ -211,7 +211,7 @@ func TestReaderSilentCall(t *testing.T) {
 	raw := jsonlLines(t, assistantLine("m", []map[string]any{
 		quiet, textBlock("Before."), quiet, textBlock("After."), bashUse("visible", "ls"), quiet,
 	}))
-	v := fullToolsViewer(80, 3).loadSession(vault.Session{RawJSONL: raw}, nil)
+	v := reflowed(t, fullToolsViewer(80, 3).loadSession(vault.Session{RawJSONL: raw}, nil))
 	require.Len(t, v.active.messages, 1)
 	msg := v.active.messages[0]
 	require.Equal(t, "Before.\nAfter.\n→ Bash ls", msg.Body)

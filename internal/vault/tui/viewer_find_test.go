@@ -60,6 +60,14 @@ func settleViewerFind(t *testing.T, v viewerModel, cmd tea.Cmd) viewerModel {
 	return v
 }
 
+// reflowed runs the work the scheduler has for a viewer to its end, as the
+// program does after every message: a reflow of the normal view among it.
+func reflowed(t *testing.T, v viewerModel) viewerModel {
+	t.Helper()
+	v, cmd := v.nextFindCommand()
+	return settleViewerFind(t, v, cmd)
+}
+
 func findKey(t *testing.T, v viewerModel, key string) viewerModel {
 	t.Helper()
 	v, cmd, _ := v.Update(keyMsg(key))
@@ -209,7 +217,8 @@ func TestViewerFindCancelAfterResize(t *testing.T) {
 				assert.Equal(t, min(expected, len(v.active.rows)-v.vp.Height), v.vp.YOffset,
 					"cancel restores the original reading anchor even when the selected hit is now below the viewport")
 			} else {
-				assert.Equal(t, v.active.msgRowStart[1], v.vp.YOffset)
+				assert.Equal(t, 23, v.wrapWidth, "the normal rows follow the new width")
+				assert.Equal(t, v.active.msgRowStart[1]+5, v.vp.YOffset, "the reader's row within the message, which has more rows now")
 			}
 		})
 	}

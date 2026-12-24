@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"sort"
 	"strings"
 
@@ -34,6 +35,10 @@ type displayElement struct {
 	// whether or not the preferences would show it anyway: what it covers,
 	// and the prose around a call it reveals alone.
 	revealed bool
+	// draft marks rows that are the escaped source of text a final layout
+	// renders as Markdown. failed marks rows that are the escaped source
+	// because rendering it failed.
+	draft, failed bool
 }
 
 // paintedSpan is a run of painted elements by their positions in
@@ -405,34 +410,34 @@ func assistantProse(body string, parts []vault.TranscriptPart) string {
 	return out.String()
 }
 
-func (e displayElement) renderBody(m vault.TranscriptMessage, st Styles, width int) []string {
+func (e displayElement) renderBody(ctx context.Context, m vault.TranscriptMessage, st Styles, width int, draft bool) elementRows {
 	part := m.Parts[e.first]
 	if part.Call {
-		return wrapBody(m.Body[part.Start:part.End], st.Body, width)
+		return elementRows{rows: wrapBody(m.Body[part.Start:part.End], st.Body, width)}
 	}
-	rows := e.renderProse(m, st, width)
+	body := e.renderProse(ctx, m, st, width, draft)
 	if m.Progress {
-		return st.subdued(rows)
+		body.rows = st.subdued(body.rows)
 	}
-	return rows
+	return body
 }
 
 // renderProse lays out a run of prose: as Markdown where the run is all the
 // prose of its message, and literally otherwise.
-func (e displayElement) renderProse(m vault.TranscriptMessage, st Styles, width int) []string {
+func (e displayElement) renderProse(ctx context.Context, m vault.TranscriptMessage, st Styles, width int, draft bool) elementRows {
 	text := assistantProse(m.Body, m.Parts[e.first:e.limit])
 	// A visible call or marker can split a fence, list or reference
 	// definition. Keep both fragments literal instead of rendering incomplete
 	// Markdown.
 	for i := e.first - 1; i >= 0; i-- {
 		if !m.Parts[i].Call {
-			return wrapBody(text, st.Body, width)
+			return elementRows{rows: wrapBody(text, st.Body, width)}
 		}
 	}
 	for _, later := range m.Parts[e.limit:] {
 		if !later.Call {
-			return wrapBody(text, st.Body, width)
+			return elementRows{rows: wrapBody(text, st.Body, width)}
 		}
 	}
-	return renderBody(m.Role, text, st, width)
+	return bodyRows(ctx, m.Role, text, st, width, draft)
 }

@@ -130,8 +130,12 @@ func (m viewerModel) loadSession(sess vault.Session, files []vault.File) viewerM
 	// The stored platform (migration 0006) selects the decoder for the main
 	// transcript; sidecars stay Claude (openSubagent). OrClaude: a Session built
 	// in memory without the field (tests) is a Claude session.
+	//
+	// The first frame is a draft, laid out under the reader's preferences.
+	// The scheduler replaces its plain stand-ins with rendered Markdown once
+	// the width is measured (ensureLayout).
 	p := m.platform()
-	rt := renderTranscript(p, vault.ParseTranscript(p, sess.RawJSONL, m.subIDs), m.styles, m.contentWidth(), visibility{prefs: m.prefs})
+	rt := draftTranscript(p, vault.ParseTranscript(p, sess.RawJSONL, m.subIDs), m.styles, m.contentWidth(), visibility{prefs: m.prefs})
 	m.ready = true
 	return m.setActive(rt, 0)
 }
@@ -170,19 +174,19 @@ func (m viewerModel) withLayout(rt renderedTranscript, width, yOffset int) viewe
 }
 
 // normalViewport paints the current window without modifying the prepared
-// rows shared with suspended frames.
+// rows shared with suspended frames. Rows wrapped to an earlier width are
+// clipped to the window until their reflow applies.
 func (m viewerModel) normalViewport() string {
 	focus := m.active.rowForMarker(m.focusedMarker)
 	rows := make([]string, m.vp.Height)
 	if len(m.active.rows) == 0 && len(m.active.messages) > 0 {
 		rows[0] = m.emptyState()
 	}
-	for i := range rows {
-		row := m.vp.YOffset + i
-		if row >= len(m.active.rows) {
-			break
-		}
+	for i, row := range m.windowRows() {
 		line := m.active.rows[row]
+		if heading, ok := m.timelessHeading(row); ok {
+			line = heading
+		}
 		if row == focus {
 			line = m.active.focusedRows[m.focusedMarker]
 		}
@@ -194,27 +198,23 @@ func (m viewerModel) normalViewport() string {
 
 func (m viewerModel) setSize(width, height int) viewerModel {
 	widthChanged := width != m.width
+	measured := m.width <= 0 && width > 0
 	m.width = width
 	m.height = height
-	if m.find.editing || m.find.view.plain || m.find.latest != nil {
+	if m.searching() {
 		m = m.sizeFindInput()
 		if widthChanged {
 			m = m.reissueFind(false)
 		}
-	} else if m.ready && widthChanged {
-		// Use the message ordinal. SourceLine can span several messages.
-		return m.rewrap(m.findReadingAnchor())
+	} else if m.ready && measured {
+		return m.redraft()
 	}
+	// The normal view keeps its rows through a width change, clipped to the
+	// window, until the reflow the scheduler queues applies (ensureLayout).
 	// Keep the exact reading offset on height changes. A pending find resize
 	// has already captured its anchor from the previous window.
 	m.vp.resize(m.viewportHeight())
 	return m
-}
-
-func (m viewerModel) rewrap(anchor findPosition) viewerModel {
-	width := m.contentWidth()
-	rt := renderTranscript(m.activePlatform(), m.active.messages, m.styles, width, m.wanted())
-	return m.withLayout(rt, width, rt.rowForAnchor(anchor))
 }
 
 func (m viewerModel) Update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
@@ -245,7 +245,7 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 				m.vp.SetYOffset(offset + 3)
 			}
 			if m.vp.YOffset != offset {
-				m = m.scrolled()
+				m = m.scrolled(offset)
 			}
 		}
 		return m, nil, viewerNone
@@ -307,15 +307,17 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 	}
 	// Every case that reaches here scrolled this frame or left it in place.
 	if m.vp.YOffset != offset {
-		m = m.scrolled()
+		m = m.scrolled(offset)
 	}
 	return m, nil, viewerNone
 }
 
-// scrolled follows the reader's own scroll or marker jump: rows still being
-// prepared will land where the reader now is, and a reveal they left is
+// scrolled follows the reader's own scroll or marker jump from a row: it
+// steps over rows that are painted no longer (pastConcealed), rows still
+// being prepared will land where the reader now is, and a reveal they left is
 // retired.
-func (m viewerModel) scrolled() viewerModel {
+func (m viewerModel) scrolled(from int) viewerModel {
+	m = m.pastConcealed(from)
 	if m.find.place != nil {
 		live := m.findPlace()
 		m.find.place = &live
@@ -352,6 +354,19 @@ func (m viewerModel) focusMarker(delta int) viewerModel {
 		next = (m.focusedMarker + delta + n) % n
 	} else {
 		next = m.active.markerFromViewport(m.vp.YOffset, delta)
+	}
+	// Rows that await the reader are painted without what they have just
+	// hidden (concealed): a marker among it takes no focus.
+	hide := m.concealed()
+	shown := func(pos int) bool { return !m.active.rowConcealed(hide, m.active.rowForMarker(pos)) }
+	for range n {
+		if shown(next) {
+			break
+		}
+		next = (next + delta + n) % n
+	}
+	if !shown(next) {
+		return m
 	}
 	m.focusedMarker = next
 	if !m.focusedMarkerVisible() {
@@ -513,6 +528,9 @@ func (m viewerModel) header() string {
 		loc += " · child of " + shortID(m.sess.ParentUUID)
 	}
 	loc += " · " + displaySessionProject(m.sess)
+	if note := m.layoutNote(); note != "" {
+		loc = note + " · " + loc
+	}
 	// The title budget is measured in display cells (lipgloss.Width), not bytes:
 	// loc carries several multibyte "·" separators, and a byte count would
 	// truncate the title more aggressively than the terminal requires.

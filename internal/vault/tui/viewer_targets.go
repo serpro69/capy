@@ -85,8 +85,10 @@ func (m viewerModel) targetSnapshot() findSnapshot {
 	}
 	snapshot := findSnapshot{frame: f, parents: m.parents}
 	// A pending restoration decides where the frame resumes. A keepPlace
-	// request has no position of its own: the reader's place is the live one.
-	if desired := m.find.latest; desired != nil && (desired.normal || desired.restoreAnchor) && !desired.keepPlace {
+	// request and a reflow have no position of their own: the reader's place
+	// is the live one, and a reflow is queued again for whatever rows the
+	// frame then has (ensureLayout).
+	if desired := m.find.latest; desired != nil && (desired.normal || desired.restoreAnchor) && !desired.keepPlace && !desired.follow {
 		snapshot.normalRestore, snapshot.frame.anchor = desired.normal, desired.anchor
 	}
 	return snapshot
@@ -107,7 +109,7 @@ func (m viewerModel) pushTarget(target viewerTarget, messages []vault.Transcript
 	m.parents = append(m.parents[:len(m.parents):len(m.parents)], saved.frame)
 	m = m.resetFind()
 	m.target = target
-	rt := renderTranscript(m.activePlatform(), messages, m.styles, m.contentWidth(),
+	rt := draftTranscript(m.activePlatform(), messages, m.styles, m.contentWidth(),
 		visibility{prefs: m.prefs, reveal: shown, detail: target.kind == viewerTargetTool})
 	return m.setActive(rt, rt.rowForJump(line))
 }
@@ -129,6 +131,8 @@ func (m viewerModel) returnToParent() viewerModel {
 // epoch. Local back, child return and raw return share the same position and
 // pending-clear contract. Set the viewer dimensions and preferences before
 // calling: rows prepared under another width or other preferences are stale.
+// Normal rows are laid out under the current filter at once, at the width
+// they have, and the scheduler reflows them to a new one (ensureLayout).
 func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 	epoch, ctx := m.find.epoch, m.find.ctx
 	m.viewerTargetFrame = saved.clone()
@@ -145,6 +149,9 @@ func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 	}
 	m.vp.resize(m.viewportHeight())
 	m = m.retireShownReveal()
+	if !m.find.view.plain {
+		m = m.refilter()
+	}
 	if desired := saved.find.latest; desired != nil && desired.normal {
 		m = m.queueFind("", saved.anchor, saved.anchor, true, true)
 		m.find.latest.restoreAnchor = true
@@ -159,12 +166,8 @@ func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 		if place != nil {
 			m = m.keepFindPlace(*place)
 		}
-		return m
 	}
-	if rewrapped {
-		return m.rewrap(saved.anchor)
-	}
-	return m.refilter()
+	return m
 }
 
 func (r renderedTranscript) rowForAnchor(anchor findPosition) int {
@@ -220,17 +223,14 @@ func (r renderedTranscript) rowForJump(line int) int {
 	return row
 }
 
-// jumpTo preserves global FTS's transcript/SourceLine contract. Global entry
-// returns through the main frame, independently of any local nested detail.
-// The result's own source group is shown even when the preferences hide it,
-// and a collapsed message that stands for the line opens as its detail. The
-// root calls it on a freshly loaded session, so no search is active.
+// jumpTo preserves global FTS's transcript/SourceLine contract. The result's
+// own source group is shown even when the preferences hide it, and a collapsed
+// message that stands for the line opens as its detail. The root calls it on a
+// freshly loaded session, whose first layout it resolves against: no search is
+// active and no detail is open.
 func (m viewerModel) jumpTo(subagentID string, line int) viewerModel {
 	if subagentID != "" && m.subagentBytes(subagentID) == nil {
 		return m
-	}
-	for len(m.parents) > 0 {
-		m = m.returnToParent()
 	}
 	if subagentID != "" {
 		m = m.openSidecar(subagentID, line, true)

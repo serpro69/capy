@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"strings"
@@ -15,19 +16,33 @@ import (
 	"github.com/serpro69/capy/internal/vault"
 )
 
-// renderBody turns a message body into viewport display rows for a viewport of
-// the given content width.
+// rendersMarkdown reports whether a role's text is rendered as Markdown at
+// this width. A layout made on Update gives such text a plain stand-in instead
+// (draftTranscript).
+func rendersMarkdown(role string, width int) bool {
+	return width > 0 && (role == vault.RoleUser || role == vault.RoleAssistant)
+}
+
+// renderMarkdown is the renderer behind renderMarkdownBody. Tests replace it
+// to fail or to observe its calls.
+var renderMarkdown = glamourRender
+
+// renderMarkdownBody turns a message body into viewport display rows for a
+// viewport of the given content width, and reports a renderer failure.
 //
 // This is the -tags glamour path: user/assistant bodies (which are markdown)
 // are rendered through glamour for rich styling and syntax highlighting; every
 // other role (tool output, system text) falls back to the lipgloss word-wrap,
 // because tool results are frequently code/log payloads that markdown rendering
 // would mangle. A zero/negative width (the unwrapped contract, exercised before
-// the first WindowSizeMsg) and any glamour error also fall back to wrapBody, so
-// the viewer never loses content to a styling failure — it just shows it raw.
-func renderBody(role string, body string, st Styles, width int) []string {
-	if width <= 0 || (role != vault.RoleUser && role != vault.RoleAssistant) {
-		return wrapBody(body, st.Body, width)
+// the first WindowSizeMsg) falls back to wrapBody too. A failure is a renderer
+// error or output that is not safe to show: the rows are then the escaped
+// source, so the viewer never loses content to a styling failure. Text the
+// renderer is never given is no failure, and neither is a call that a
+// cancelled layout did not make: that layout is discarded whole.
+func renderMarkdownBody(ctx context.Context, role string, body string, st Styles, width int) (rows []string, failed bool) {
+	if !rendersMarkdown(role, width) {
+		return wrapBody(body, st.Body, width), false
 	}
 	// Glamour decodes character references after input escaping. Reject
 	// encoded controls even when they would look like legitimate SGR styles.
@@ -35,20 +50,20 @@ func renderBody(role string, body string, st Styles, width int) []string {
 	if strings.Contains(escaped, "&#") {
 		decoded := html.UnescapeString(escaped)
 		if terminal.EscapeText(decoded) != decoded {
-			return wrapBody(body, st.Body, width)
+			return wrapBody(body, st.Body, width), false
 		}
 	}
-	out, err := glamourRender(escaped, width)
+	out, err := renderMarkdown(ctx, escaped, width)
 	if err != nil || !safeMarkdownOutput(out) {
-		return wrapBody(body, st.Body, width)
+		return wrapBody(body, st.Body, width), ctx.Err() == nil
 	}
 	// glamour frames its output with a leading blank line (document margin) and a
 	// trailing newline. Trim both ends: markdown rendering already normalizes away
 	// any author-intended leading/trailing blank lines, so this strips only
 	// glamour's own padding, keeping message spacing identical to the lipgloss
-	// path (renderTranscript adds its own single blank separator between messages).
+	// path (layoutTranscript adds its own single blank separator between messages).
 	out = strings.Trim(out, "\n")
-	return strings.Split(out, "\n")
+	return strings.Split(out, "\n"), false
 }
 
 // Only text, line breaks, tabs and numeric SGR styling may reach the
@@ -75,13 +90,14 @@ func safeMarkdownOutput(s string) bool {
 }
 
 // glamourRenderer caches a single width-bound *glamour.TermRenderer.
-// renderTranscript styles every message at one width per pass, so one renderer
+// layoutTranscript styles every message at one width per pass, so one renderer
 // serves the whole pass; a terminal resize (a new width) rebuilds it. Building a
 // TermRenderer compiles a chroma style and is far too costly to do per message.
 //
-// The cache is package-level and guarded by a mutex. In practice renderTranscript
-// runs only on the single bubbletea goroutine, so contention is nil — the lock
-// exists so the lazy initialization is data-race-free regardless of caller.
+// The cache is package-level and guarded by a mutex. A frame's worker renders
+// one layout at a time (findController). Jobs of different frames can overlap:
+// one that was cancelled finishes the call it is in while the next frame's job
+// waits, and one that was cancelled while it waited starts no call.
 var (
 	glamourMu       sync.Mutex
 	glamourRenderer *glamour.TermRenderer
@@ -89,10 +105,14 @@ var (
 )
 
 // glamourRender renders markdown to ANSI-styled text wrapped at width, reusing
-// (or lazily building) the width-bound renderer.
-func glamourRender(body string, width int) (string, error) {
+// (or lazily building) the width-bound renderer. It returns the context's
+// error without rendering when the context ended while it waited its turn.
+func glamourRender(ctx context.Context, body string, width int) (string, error) {
 	glamourMu.Lock()
 	defer glamourMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if glamourRenderer == nil || glamourWidth != width {
 		r, err := glamour.NewTermRenderer(
 			glamour.WithAutoStyle(),

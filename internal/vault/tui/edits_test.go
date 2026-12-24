@@ -208,6 +208,7 @@ func TestViewerHiddenEditOutcomes(t *testing.T) {
 				v.prefs = shown
 				v = v.loadSession(tc.sess, nil)
 				v.find.ctx = t.Context()
+				v = reflowed(t, v)
 				edit := slices.IndexFunc(v.active.messages, func(m vault.TranscriptMessage) bool { return m.Edit })
 				require.GreaterOrEqual(t, edit, 0)
 				at := v.active.markerOf(edit)
@@ -268,7 +269,7 @@ func TestViewerHiddenEditOutcomes(t *testing.T) {
 				require.GreaterOrEqual(t, behind.focusedMarker, 0)
 				assert.Equal(t, edit, behind.active.markers[behind.focusedMarker])
 				assert.Contains(t, ansi.Strip(behind.View()), "▶ "+tc.marker)
-				assert.Equal(t, hidden.active.rows, hidden.loadSession(tc.sess, nil).active.rows, "an ordinary opening reveals nothing")
+				assert.Equal(t, hidden.active.rows, reflowed(t, hidden.loadSession(tc.sess, nil)).active.rows, "an ordinary opening reveals nothing")
 
 				// A detail the reader opened stays as it is when d is pressed inside
 				// it. Its marker is hidden on return.
@@ -278,7 +279,9 @@ func TestViewerHiddenEditOutcomes(t *testing.T) {
 				kept := detail.setPrefs(hiding)
 				assert.Equal(t, detail.active.rows, kept.active.rows)
 				assert.Equal(t, visibility{prefs: hiding, detail: true}, kept.active.shown)
-				assert.Contains(t, ansi.Strip(kept.setSize(60, 12).active.content()), tc.body, "a new width lays the detail out again")
+				narrow := reflowed(t, kept.setSize(60, 12))
+				require.Equal(t, 59, narrow.wrapWidth)
+				assert.Contains(t, ansi.Strip(narrow.active.content()), tc.body, "a new width lays the detail out again")
 				text, ok := kept.copyText()
 				require.True(t, ok)
 				assert.Equal(t, v.active.messages[edit].Body, text)

@@ -26,8 +26,8 @@ func codexChangesViewer(t *testing.T) viewerModel {
 		map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": map[string]any{
 			"type": "FileChange", "id": "nested-edit", "status": "completed", "changes": changes}}},
 	)
-	return newViewerModel(DefaultStyles(), 100, 24).loadSession(vault.Session{
-		UUID: "grouped-diff", Platform: vault.PlatformCodex, RawJSONL: raw}, nil)
+	return reflowed(t, newViewerModel(DefaultStyles(), 100, 24).loadSession(vault.Session{
+		UUID: "grouped-diff", Platform: vault.PlatformCodex, RawJSONL: raw}, nil))
 }
 
 func TestViewerCodexFileChanges(t *testing.T) {

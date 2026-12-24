@@ -37,7 +37,7 @@ func collapseSession(t *testing.T, body string) viewerModel {
 		toolResultLine(body),
 	)
 	sess := vault.Session{UUID: "abc1234567", Title: "collapse test", RawJSONL: main}
-	return fullToolsViewer(80, 24).loadSession(sess, nil)
+	return reflowed(t, fullToolsViewer(80, 24).loadSession(sess, nil))
 }
 
 // bigBody returns a body with more than collapseToolResultLines lines. 30 is

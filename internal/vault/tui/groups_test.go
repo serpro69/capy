@@ -479,7 +479,8 @@ func TestViewerToolGroupBeforeProse(t *testing.T) {
 	second := focusGroup(t, v.setSize(80, 4), 1)
 	second.vp.SetYOffset(second.active.rowForMarker(second.focusedMarker))
 	require.Equal(t, first+3, second.vp.YOffset)
-	second = second.setSize(60, 4)
+	second = reflowed(t, second.setSize(60, 4))
+	require.Equal(t, 59, second.wrapWidth)
 	assert.Equal(t, second.active.rowForMarker(1), second.vp.YOffset)
 	assert.Contains(t, ansi.Strip(second.active.rows[second.vp.YOffset]), "▸ 1 tool call · 1 command")
 	assert.Greater(t, second.vp.YOffset, second.active.rowForMarker(0))
@@ -956,7 +957,7 @@ func TestViewerToolGroupKeepsReadingPlace(t *testing.T) {
 			toolResultFor(id, "output of "+id),
 			toolResultFor("x"+id, "checked "+id))
 	}
-	v := groupedViewer(80, 8).loadSession(vault.Session{RawJSONL: jsonlLines(t, lines...)}, nil)
+	v := reflowed(t, groupedViewer(80, 8).loadSession(vault.Session{RawJSONL: jsonlLines(t, lines...)}, nil))
 	top := func(v viewerModel) string { return ansi.Strip(v.active.rows[v.vp.YOffset]) }
 	require.Len(t, v.active.groups, 6)
 
@@ -1019,8 +1020,8 @@ func TestViewerToolGroupKeepsReadingPlace(t *testing.T) {
 			assert.Equal(t, groupMarker(3), got.active.markers[got.focusedMarker], name)
 		}
 		require.Equal(t, at.active.rowForMarker(at.focusedMarker), at.vp.YOffset)
-		onTop(t, at.setSize(60, 8))
-		onTop(t, at.setSize(60, 8).restoreTarget(at.targetSnapshot().frame))
+		onTop(t, reflowed(t, at.setSize(60, 8)))
+		onTop(t, reflowed(t, at.setSize(60, 8).restoreTarget(at.targetSnapshot().frame)))
 		draft := resizeTargetViewer(t, findKey(t, at, "/"), 60)
 		cancelled := findKey(t, draft, "esc")
 		require.False(t, cancelled.find.view.plain, name)

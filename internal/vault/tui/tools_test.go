@@ -281,7 +281,7 @@ func TestReaderJoinedProse(t *testing.T) {
 	}
 	const joined = "Intro.\n\n```go\nfirst()\nsecond()\n```\n\nSee [the docs][ref].\n\nClosing.\n\n[ref]: https://example.com/docs"
 	sess := vault.Session{RawJSONL: jsonlLines(t, assistantLine("m", blocks))}
-	v := newViewerModel(DefaultStyles(), 80, 30).loadSession(sess, nil)
+	v := reflowed(t, newViewerModel(DefaultStyles(), 80, 30).loadSession(sess, nil))
 	msg := v.active.messages[0]
 	require.Len(t, msg.Parts, 5)
 	header := v.styles.transcriptMessageHeader(msg, vault.PlatformClaudeCode, v.prefs, v.contentWidth())
@@ -308,7 +308,7 @@ func TestReaderJoinedProse(t *testing.T) {
 	content := ansi.Strip(full.active.content())
 	assert.Contains(t, content, "→ Bash echo **raw**", "a call never passes through Markdown")
 	assert.Contains(t, content, "```go")
-	assert.Equal(t, whole, full.setPrefs(readerPrefs{}).active.rows)
+	assert.Equal(t, whole, reflowed(t, full.setPrefs(readerPrefs{})).active.rows)
 
 	// One revealed call splits the prose around it and leaves the rest joined.
 	revealed := renderTranscript(vault.PlatformClaudeCode, v.active.messages, v.styles, v.contentWidth(), visibility{reveal: reveal{message: 0, part: 4, active: true}})
@@ -418,7 +418,8 @@ func TestViewerFindHiddenTools(t *testing.T) {
 		assert.Contains(t, normal, "→ Bash grep needle-call src")
 		assert.Contains(t, normal, "Found it.")
 		assert.Zero(t, rowsNamed(v.active, "ls other"))
-		resized := v.setSize(60, 10)
+		resized := reflowed(t, v.setSize(60, 10))
+		require.Equal(t, 59, resized.wrapWidth)
 		assert.Equal(t, 1, rowsNamed(resized.active, "needle-call"), "a resize does not dismiss it")
 		other := v.setPrefs(readerPrefs{system: true})
 		assert.Equal(t, v.reveal, other.reveal, "nor does a preference that still hides it")
@@ -537,7 +538,8 @@ func TestViewerFindHiddenTools(t *testing.T) {
 	})
 
 	// Until the worker delivers the rows of a new preference, the old ones are
-	// still on screen. They must not keep what the reader has just hidden.
+	// still on screen, painted without what the reader has just hidden. They
+	// must not keep it revealed either.
 	t.Run("a clear over rows being replaced", func(t *testing.T) {
 		full := load(t).setPrefs(fullTools)
 		unmatched := searchViewer(t, full, "no such text")
@@ -559,8 +561,10 @@ func TestViewerFindHiddenTools(t *testing.T) {
 		require.Equal(t, 3, marked.active.markers[marked.focusedMarker], "the collapsed result")
 		require.True(t, marked.showsTranscript())
 		pending = marked.setPrefs(readerPrefs{})
-		require.Contains(t, ansi.Strip(pending.View()), "▶", "the old rows are still painted")
-		assert.False(t, pending.showsTranscript(), "nothing on them is copied")
+		require.Equal(t, fullTools, pending.appliedPrefs(), "the replacement has not been delivered")
+		assert.NotContains(t, ansi.Strip(pending.View()), "▶", "the marker the reader has just hidden is painted no longer")
+		assert.Contains(t, ansi.Strip(pending.View()), "Looking now", "what both filters show stays")
+		assert.False(t, pending.showsTranscript(), "nothing on the old rows is copied")
 		same, action := pending.openFocusedMarker()
 		assert.Equal(t, viewerNone, action)
 		assert.Equal(t, viewerTargetMain, same.target.kind)
@@ -651,7 +655,8 @@ func TestViewerToolDetailIgnoresPreference(t *testing.T) {
 	assert.Equal(t, rows, hidden.active.rows)
 	assert.Equal(t, visibility{detail: true}, hidden.active.shown)
 	for _, width := range []int{60, 80} {
-		hidden = hidden.setSize(width, 12)
+		hidden = reflowed(t, hidden.setSize(width, 12))
+		require.Equal(t, width-1, hidden.wrapWidth)
 		assert.Contains(t, ansi.Strip(hidden.active.content()), "package a", "width %d", width)
 	}
 	found := searchViewer(t, hidden, "package")

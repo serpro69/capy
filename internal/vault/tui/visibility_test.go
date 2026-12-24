@@ -36,8 +36,8 @@ func visibilityApp(t *testing.T, sess vault.Session, width, height int) Model {
 	st := &stubStore{sessions: []vault.Session{sess}, files: map[string][]vault.File{}}
 	m, err := newModel(t.Context(), st, Options{Mode: "view", SessionID: sess.UUID})
 	require.NoError(t, err)
-	next, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: height})
-	return next.(Model)
+	next, cmd := m.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	return settleAppFind(t, next.(Model), cmd)
 }
 
 func TestAppSystemPreference(t *testing.T) {
@@ -385,7 +385,8 @@ func TestViewerFindHiddenSystemClear(t *testing.T) {
 	t.Run("resize and marker focus keep it", func(t *testing.T) {
 		v := cleared(t, 70)
 		for _, size := range [][2]int{{70, 5}, {52, 5}, {70, 60}} {
-			v = v.setSize(size[0], size[1])
+			v = reflowed(t, v.setSize(size[0], size[1]))
+			require.Equal(t, size[0]-1, v.wrapWidth)
 			assert.Equal(t, 1, rowsNamed(v.active, "system needle one"), "%v", size)
 			assert.Equal(t, v.active.msgRowStart[1], v.vp.YOffset)
 		}
