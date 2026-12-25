@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/serpro69/capy/internal/vault"
@@ -50,6 +49,32 @@ func openChildAction(uuid string) viewerAction {
 // project path adds one more row (see viewportHeight).
 const viewerChromeRows = 2
 
+// readerViewport is copied with the frame. Only the prepared layout owns text.
+type readerViewport struct {
+	Height, YOffset int
+	total           int
+}
+
+func (v readerViewport) TotalLineCount() int { return v.total }
+
+func (v readerViewport) maxOffset() int { return max(0, v.total-v.Height) }
+
+func (v *readerViewport) SetYOffset(row int) {
+	v.YOffset = min(max(0, row), v.maxOffset())
+}
+
+func (v *readerViewport) resize(height int) {
+	v.Height = height
+	v.SetYOffset(v.YOffset)
+}
+
+func (v readerViewport) ScrollPercent() float64 {
+	if bottom := v.maxOffset(); bottom > 0 {
+		return float64(v.YOffset) / float64(bottom)
+	}
+	return 1
+}
+
 // viewerModel renders a session transcript and nested local detail frames. It owns no store handle: the app fetches the session +
 // sidecars and hands them in via loadSession, and the viewer keeps the sidecar
 // File set so it can open a subagent's transcript (search-jump or marker) without
@@ -66,6 +91,9 @@ type viewerModel struct {
 	sess   vault.Session
 	files  []vault.File
 	subIDs []string // sorted subagent ids, for ParseTranscript's launch mapping
+	// prefs is the root model's copy for this viewer (setPrefs). Each frame's
+	// layout records the visibility it was built with.
+	prefs readerPrefs
 
 	// The embedded active frame and local return stack are the sole owners of
 	// target, reading and search state. Root session frames remain in app.go.
@@ -82,7 +110,7 @@ func newViewerModel(styles Styles, width, height int) viewerModel {
 		height: height,
 		viewerTargetFrame: viewerTargetFrame{
 			focusedMarker: -1,
-			vp:            viewport.New(width, max(1, height-viewerChromeRows)),
+			vp:            readerViewport{Height: max(1, height-viewerChromeRows)},
 			find:          findController{ctx: context.Background()},
 		},
 	}
@@ -94,7 +122,6 @@ func newViewerModel(styles Styles, width, height int) viewerModel {
 func (m viewerModel) loadSession(sess vault.Session, files []vault.File) viewerModel {
 	m = m.resetFind()
 	m.sess = sess
-	m.vp.Height = m.viewportHeight()
 	m.files = files
 	m.subIDs = sortedSubagentIDs(files)
 	m.parents = nil
@@ -103,8 +130,12 @@ func (m viewerModel) loadSession(sess vault.Session, files []vault.File) viewerM
 	// The stored platform (migration 0006) selects the decoder for the main
 	// transcript; sidecars stay Claude (openSubagent). OrClaude: a Session built
 	// in memory without the field (tests) is a Claude session.
+	//
+	// The first frame is a draft, laid out under the reader's preferences.
+	// The scheduler replaces its plain stand-ins with rendered Markdown once
+	// the width is measured (ensureLayout).
 	p := m.platform()
-	rt := renderTranscript(p, vault.ParseTranscript(p, sess.RawJSONL, m.subIDs), m.styles, m.contentWidth())
+	rt := draftTranscript(p, vault.ParseTranscript(p, sess.RawJSONL, m.subIDs), m.styles, m.contentWidth(), visibility{prefs: m.prefs})
 	m.ready = true
 	return m.setActive(rt, 0)
 }
@@ -116,55 +147,70 @@ func (m viewerModel) loadSession(sess vault.Session, files []vault.File) viewerM
 func (m viewerModel) platform() vault.Platform { return m.sess.Platform.OrClaude() }
 
 // setActive swaps the active transcript into the viewport at the given offset
-// and clears any marker focus. Value receiver returning the model (the bubbletea
-// value-model convention) — every viewerModel method passes/returns by value.
+// and clears any marker focus, reveal and opened group. Value receiver
+// returning the model (the bubbletea value-model convention) — every
+// viewerModel method passes/returns by value.
 func (m viewerModel) setActive(rt renderedTranscript, yOffset int) viewerModel {
 	m = m.resetFind()
-	m.active = rt
-	m.wrapWidth = m.contentWidth()
 	m.focusedMarker = -1
-	m.vp.SetContent(m.viewportContent())
+	m.reveal, m.opened = rt.shown.reveal, rt.shown.opened
+	return m.withLayout(rt, m.contentWidth(), yOffset)
+}
+
+// Install rows and bounds together. Plain find supplies its own transcript,
+// whose structural and wrapped rows can differ from the normal presentation.
+// The focus stays on its marker, wherever the new rows put it. When they hide
+// it inside a closed group, the focus moves to that group's header, and it is
+// dropped when they show neither. Markers are matched by canonical message or
+// by group, so rt must lay out the scope of the rows it replaces: a caller
+// that changes the scope resets the focus first (setActive) or brings the
+// owner's rows along (showFindTarget). Wide regions start at their first cell
+// again: an offset belongs to the rows it was chosen on.
+func (m viewerModel) withLayout(rt renderedTranscript, width, yOffset int) viewerModel {
+	m.focusedMarker = rt.markerLike(m.active, m.focusedMarker)
+	m.active, m.wrapWidth, m.pan = rt, width, nil
+	m.vp = readerViewport{Height: m.viewportHeight(), total: len(rt.rows)}
 	m.vp.SetYOffset(yOffset)
 	return m
 }
 
-// viewportContent is the active transcript's content with the focused marker row
-// (if any) re-styled as focused. Computing the focus overlay at content time —
-// rather than mutating the rows slice — avoids aliasing the backing array shared
-// between active and suspended frames. The per-keystroke copy is cheap (a slice of string
-// headers).
-func (m viewerModel) viewportContent() string {
-	return m.active.focusedContent(m.styles, m.focusedMarker)
+// normalViewport paints the current window without modifying the prepared
+// rows shared with suspended frames. The focused marker is painted in its
+// focused form, and every other row with what stands beside it (paintRow).
+func (m viewerModel) normalViewport() string {
+	focus := m.active.rowForMarker(m.focusedMarker)
+	rows := make([]string, m.vp.Height)
+	if len(m.active.rows) == 0 && len(m.active.messages) > 0 {
+		rows[0] = m.emptyState()
+	}
+	for i, row := range m.windowRows() {
+		if row == focus {
+			rows[i] = fitRow(m.active.focusedRows[m.focusedMarker], m.width)
+			continue
+		}
+		rows[i] = m.paintRow(row)
+	}
+	return strings.Join(rows, "\n")
 }
 
 func (m viewerModel) setSize(width, height int) viewerModel {
 	widthChanged := width != m.width
+	measured := m.width <= 0 && width > 0
 	m.width = width
 	m.height = height
-	m.vp.Width = width
-	m.vp.Height = m.viewportHeight()
-	if !m.ready {
-		return m
-	}
-	if m.find.editing || m.find.view.plain || m.find.latest != nil {
+	if m.searching() {
 		m = m.sizeFindInput()
 		if widthChanged {
-			return m.resizeFind()
+			m = m.reissueFind(false)
 		}
+	} else if m.ready && measured {
+		return m.redraft()
 	}
-	if !widthChanged {
-		// Editor/status rows change only the height. Preserve an offset within a
-		// long message instead of snapping back to that message's source line.
-		m.vp.SetYOffset(m.vp.YOffset)
-		return m
-	}
-	// Normal rendering promises message-level restoration after a re-wrap.
-	// Use the message ordinal: SourceLine is not unique across display messages.
-	anchor := m.findReadingAnchor()
-	m.active = renderTranscript(m.activePlatform(), m.active.messages, m.styles, m.contentWidth())
-	m.wrapWidth = m.contentWidth()
-	m.vp.SetContent(m.viewportContent())
-	m.vp.SetYOffset(m.rowForMessage(anchor.message))
+	// The normal view keeps its rows through a width change, clipped to the
+	// window, until the reflow the scheduler queues applies (ensureLayout).
+	// Keep the exact reading offset on height changes. A pending find resize
+	// has already captured its anchor from the previous window.
+	m.vp.resize(m.viewportHeight())
 	return m
 }
 
@@ -185,11 +231,24 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 	}
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
-		var cmd tea.Cmd
-		m.vp, cmd = m.vp.Update(msg)
-		return m, cmd, viewerNone
+		// Preserve the former viewport's vertical wheel step if an event
+		// arrives. This does not enable terminal mouse reporting.
+		if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionPress && !mouse.Shift {
+			offset := m.vp.YOffset
+			switch mouse.Button {
+			case tea.MouseButtonWheelUp:
+				m.vp.SetYOffset(offset - 3)
+			case tea.MouseButtonWheelDown:
+				m.vp.SetYOffset(offset + 3)
+			}
+			if m.vp.YOffset != offset {
+				m = m.scrolled(offset)
+			}
+		}
+		return m, nil, viewerNone
 	}
 
+	offset := m.vp.YOffset
 	switch key.String() {
 	case "/":
 		return m.startFind(), nil, viewerNone
@@ -211,17 +270,23 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 		}
 		return m, nil, viewerBack
 	case "j", "down":
-		m.vp.ScrollDown(1)
+		m.vp.SetYOffset(m.vp.YOffset + 1)
 	case "k", "up":
-		m.vp.ScrollUp(1)
+		m.vp.SetYOffset(m.vp.YOffset - 1)
 	case "g", "home":
-		m.vp.GotoTop()
+		m.vp.SetYOffset(0)
 	case "G", "end":
-		m.vp.GotoBottom()
+		m.vp.SetYOffset(m.vp.maxOffset())
 	case "ctrl+d", "pgdown", " ":
-		m.vp.HalfPageDown()
+		m.vp.SetYOffset(m.vp.YOffset + m.vp.Height/2)
 	case "ctrl+u", "pgup", "b":
-		m.vp.HalfPageUp()
+		m.vp.SetYOffset(m.vp.YOffset - m.vp.Height/2)
+	case "h":
+		m = m.panned(func(offset int) int { return offset - 1 })
+	case "l":
+		m = m.panned(func(offset int) int { return offset + 1 })
+	case "0":
+		m = m.panned(func(int) int { return 0 })
 	case "n":
 		if m.exactFindActive() {
 			m = m.stepFind(1)
@@ -243,7 +308,24 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 		m, action = m.openFocusedMarker()
 		return m, nil, action
 	}
+	// Every case that reaches here scrolled this frame or left it in place.
+	if m.vp.YOffset != offset {
+		m = m.scrolled(offset)
+	}
 	return m, nil, viewerNone
+}
+
+// scrolled follows the reader's own scroll or marker jump from a row: it
+// steps over rows that are painted no longer (pastConcealed), rows still
+// being prepared will land where the reader now is, and a reveal they left is
+// retired.
+func (m viewerModel) scrolled(from int) viewerModel {
+	m = m.pastConcealed(from)
+	if m.find.place != nil {
+		live := m.findPlace()
+		m.find.place = &live
+	}
+	return m.retireLeftReveal()
 }
 
 // focusMarker moves the focused openable marker by delta (±1), scrolling to it
@@ -276,13 +358,20 @@ func (m viewerModel) focusMarker(delta int) viewerModel {
 	} else {
 		next = m.active.markerFromViewport(m.vp.YOffset, delta)
 	}
-	m.focusedMarker = next
-	// Re-render so the newly-focused marker is highlighted (not just scrolled into
-	// view). Then scroll only if it's off-screen — focusedMarkerVisible now reports
-	// on `next`, since m.focusedMarker == next.
-	if !m.find.view.plain {
-		m.vp.SetContent(m.viewportContent())
+	// Rows that await the reader are painted without what they have just
+	// hidden (concealed): a marker among it takes no focus.
+	hide := m.concealed()
+	shown := func(pos int) bool { return !m.active.rowConcealed(hide, m.active.rowForMarker(pos)) }
+	for range n {
+		if shown(next) {
+			break
+		}
+		next = (next + delta + n) % n
 	}
+	if !shown(next) {
+		return m
+	}
+	m.focusedMarker = next
 	if !m.focusedMarkerVisible() {
 		if row := m.active.rowForMarker(next); row >= 0 {
 			m.vp.SetYOffset(row)
@@ -311,12 +400,16 @@ func (m viewerModel) focusedMarkerVisible() bool {
 // (A1). The third — a marker carrying a ChildUUID, i.e. a Codex sub-agent that
 // is its own archived SESSION — needs a store read the viewer cannot perform,
 // so it returns an openChildAction for the root Model to resolve (design § TUI)
-// and leaves the viewer untouched. No-op (viewerNone) when no marker is focused.
+// and leaves the viewer untouched. A group header opens or closes its group in
+// place and keeps the focus. No-op (viewerNone) when no marker is focused.
 func (m viewerModel) openFocusedMarker() (viewerModel, viewerAction) {
-	if m.focusedMarker < 0 || m.focusedMarker >= len(m.active.markers) {
+	if m.focusedMarker < 0 || m.focusedMarker >= len(m.active.markers) || m.rowsAwaitReader() {
 		return m, viewerNone
 	}
 	mi := m.active.markers[m.focusedMarker]
+	if g, ok := markerGroup(mi); ok {
+		return m.toggleGroup(m.active.groups[g].key), viewerNone
+	}
 	msg := m.active.messages[mi]
 	switch {
 	case msg.Role == vault.RoleSubagent:
@@ -340,14 +433,14 @@ func (m viewerModel) View() string {
 	if !m.ready {
 		return "no session loaded"
 	}
-	if m.find.editing || m.find.view.plain || m.find.err != "" {
+	if m.findShown() {
 		return m.findView()
 	}
 	rows := []string{m.header()}
 	if m.hasOriginalPath() {
 		rows = append(rows, fitRow(m.styles.StatusBar.Render("Original path: "+displayPath(m.sess.ProjectPath)), m.width))
 	}
-	return strings.Join(append(rows, m.vp.View(), m.helpLine()), "\n")
+	return strings.Join(append(rows, m.normalViewport(), m.helpLine()), "\n")
 }
 
 func (m viewerModel) hasOriginalPath() bool {
@@ -362,23 +455,44 @@ func (m viewerModel) viewportHeight() int {
 	return max(1, m.height-rows)
 }
 
-// currentMessage returns the transcript message rendered at the top of the
-// viewport — what the `c` (copy) key acts on. It is the last message whose
-// rendered rows start at or before the current scroll offset (the message the
-// user is reading). Returns false for an unloaded or empty transcript.
+// currentMessage resolves the canonical source of the top display element. A
+// group header is synthetic and has none.
 func (m viewerModel) currentMessage() (vault.TranscriptMessage, bool) {
-	if !m.ready || len(m.active.messages) == 0 {
+	e, ok := m.active.elementAt(m.vp.YOffset)
+	if !m.ready || !ok || e.header {
 		return vault.TranscriptMessage{}, false
 	}
-	idx := 0
-	for i, start := range m.active.msgRowStart {
-		if start <= m.vp.YOffset {
-			idx = i
-		} else {
-			break
-		}
+	return m.active.messages[e.message], true
+}
+
+// groupOnTop reports whether the top row belongs to the header of a tool
+// group, which has no text of its own to copy, and whether that group is open.
+func (m viewerModel) groupOnTop() (open, ok bool) {
+	e, ok := m.active.elementAt(m.vp.YOffset)
+	if !m.ready || !ok || !e.header {
+		return false, false
 	}
-	return m.active.messages[idx], true
+	return m.active.groups[e.group-1].open, true
+}
+
+func (m viewerModel) copyText() (string, bool) {
+	msg, ok := m.currentMessage()
+	if !ok || len(msg.Parts) == 0 {
+		return msg.Body, ok
+	}
+	e, _ := m.active.elementAt(m.vp.YOffset)
+	part := msg.Parts[e.first]
+	if part.Call {
+		if part.Detail != 0 {
+			return m.active.messages[e.message+part.Detail].Body, true
+		}
+		return part.CallText(msg.Body), true
+	}
+	// Prose the reader hid is not copied with the run a search revealed.
+	if shown := m.active.shown; !shown.prefs.showsProse(msg) && !shown.reveal.covers(e.message) {
+		return assistantProse(msg.Body, msg.Parts[e.first:e.limit]), true
+	}
+	return assistantProse(msg.Body, msg.Parts), true
 }
 
 // setSessionMeta refreshes the loaded session's metadata (title/project state)
@@ -392,7 +506,8 @@ func (m viewerModel) setSessionMeta(sess vault.Session) viewerModel {
 	}
 	sess.RawJSONL = m.sess.RawJSONL
 	m.sess = sess
-	m.vp.Height = m.viewportHeight()
+	// handleRenameResult lays out the status and header together. Clamping
+	// here would lose a row when the status replaces the original path.
 	return m
 }
 
@@ -416,6 +531,9 @@ func (m viewerModel) header() string {
 		loc += " · child of " + shortID(m.sess.ParentUUID)
 	}
 	loc += " · " + displaySessionProject(m.sess)
+	if note := m.layoutNote(); note != "" {
+		loc = note + " · " + loc
+	}
 	// The title budget is measured in display cells (lipgloss.Width), not bytes:
 	// loc carries several multibyte "·" separators, and a byte count would
 	// truncate the title more aggressively than the terminal requires.
@@ -440,7 +558,44 @@ func (m viewerModel) helpLine() string {
 			keys = "esc/q return to " + back + " · / find · ]/[ marker · enter open · c copy"
 		}
 	}
-	return fitRow(m.styles.Help.Render("ctrl+f fuzzy · v raw JSONL · "+keys), m.width)
+	// The toggles lead so that a narrow terminal keeps their state readable.
+	// Each shows only where it changes the rows: an opened tool detail shows
+	// its message under every preference.
+	filter := ""
+	if m.active.hasTools && m.target.kind != viewerTargetTool {
+		filter = "t tools " + m.prefs.tools.label() + " · "
+	}
+	if m.active.hasEdits && m.target.kind != viewerTargetTool {
+		filter += toggleHint("d", "edits", !m.prefs.hideEdits)
+	}
+	if m.active.hasProgress {
+		filter += toggleHint("p", "progress", !m.prefs.hideProgress)
+	}
+	if m.active.hasSystem {
+		filter += toggleHint("s", "system", m.prefs.system)
+	}
+	// The mode the reader asked for, also while its rows are being laid out.
+	// A tool detail holds no prose.
+	if canRenderMarkdown && m.target.kind != viewerTargetTool {
+		if m.prefs.plainText {
+			filter += "m plain text · "
+		} else {
+			filter += "m Markdown · "
+		}
+	}
+	// Only where the window shows a region it cannot hold.
+	if m.overflows() {
+		filter += "h/l pan · 0 reset · "
+	}
+	return fitRow(m.styles.Help.Render(filter+"ctrl+f fuzzy · v raw JSONL · "+keys), m.width)
+}
+
+// toggleHint names a key and the state of what it shows or hides.
+func toggleHint(key, name string, on bool) string {
+	if on {
+		return key + " " + name + " on · "
+	}
+	return key + " " + name + " off · "
 }
 
 // contentWidth is the wrap width for body text (a small right margin avoids the

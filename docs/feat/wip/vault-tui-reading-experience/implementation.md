@@ -59,6 +59,8 @@ Keep three concerns separate.
 
 For prose, start with the ordered text parts joined by a single newline and retain boundary offsets. Promote a boundary between ordinary prose parts to a blank line for display and copy. Keep the single separator within a continuous structure such as a fence, table or list. If uncertain, retain the original separator. Use the same join for plain and styled modes. Do not modify canonical search fields. A literal arrow in prose is text.
 
+Accepted exception (maintainer, 2026-12-22): the join tracks block constructs only. A link, emphasis or code span split across two text parts gets a blank line. No assistant message with more than one text part was found in local Claude or Codex archives. See [Task 3](tasks.md#task-3-keep-assistant-prose-and-calls-distinct).
+
 **Step → verify:** Exercise text → call → text, split fences, paragraph breaks, launch-only and call-only entries, repeated or missing IDs and long executable input. Reproduce `TestCodexFileChangeLegacy_AnchorsAndWarnings` with both custom and function calls. Verify A → edit → B on screen, and check scanner and export parity.
 
 ## 4. Recognize all edit outcomes

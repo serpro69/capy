@@ -50,11 +50,69 @@ func multiMarkerSession(t *testing.T) vault.Session {
 	return vault.Session{UUID: "multimark0000000", Title: "multi marker nav", RawJSONL: jsonlLines(t, lines...)}
 }
 
+func TestViewer_FocusAfterTabbedProse(t *testing.T) {
+	v := fullFindViewer(t, []vault.TranscriptMessage{
+		{Role: vault.RoleAssistant, Body: "this\tthat"},
+		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "next"},
+	}, 30, 12).focusMarker(1)
+
+	screen := v.View()
+	assert.NotContains(t, screen, "\t")
+	assert.Contains(t, screen, "this    that")
+	rows := strings.Split(screen, "\n")
+	require.Len(t, rows, v.height)
+	for _, row := range rows {
+		assert.LessOrEqual(t, displayWidth(row), v.width)
+	}
+	assert.Contains(t, rows[1+v.active.rowForMarker(0)], "▶ next")
+}
+
+func TestViewer_FocusPaintsOnlyVisibleRows(t *testing.T) {
+	v := fullFindViewer(t, []vault.TranscriptMessage{
+		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "first", Body: "a\nb"},
+		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "second", Body: "c"},
+		{Role: vault.RoleTool, Body: strings.Repeat("filler\n", 10)},
+		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "last", Body: "d"},
+	}, 60, 7)
+	base := v.active.content()
+	// The prepared rows are now the only installed document. Even a
+	// byte-identical re-render would replace their backing array.
+	previous := &v.active.rows[0]
+	replacements := 0
+	step := func(key, label string, offset int) {
+		t.Helper()
+		v, _, _ = v.Update(keyMsg(key))
+		screen := v.View()
+		if current := &v.active.rows[0]; current != previous {
+			replacements++
+			previous = current
+		}
+		assert.Equal(t, offset, v.vp.YOffset)
+		assert.Equal(t, base, v.active.content())
+		assert.Equal(t, v.vp.Height+viewerChromeRows, strings.Count(screen, "\n")+1)
+		if label == "" {
+			assert.NotContains(t, screen, "▶")
+			return
+		}
+		assert.Equal(t, 1, strings.Count(screen, "▶"))
+		assert.Contains(t, screen, "▶ "+label)
+	}
+	bottom := len(v.active.rows) - v.vp.Height
+	step("]", "first  ⋯ 2 line(s)", 0)
+	step("]", "second", 0)
+	step("G", "", bottom)
+	step("g", "second", 0)
+	step("]", "last", bottom)
+	step("]", "first", 0)
+	step("[", "last", bottom)
+	assert.Zero(t, replacements, "focus must reuse the installed document")
+}
+
 // TestViewer_FocusMarkerResolvesFromViewport is the core A4 behavior: once the
 // focused marker has scrolled out of view, ]/[ pick the next/prev marker relative
 // to the current viewport — not by replaying from a stale focusedMarker±1.
 func TestViewer_FocusMarkerResolvesFromViewport(t *testing.T) {
-	v := newViewerModel(DefaultStyles(), 80, 8).loadSession(multiMarkerSession(t), nil)
+	v := fullToolsViewer(80, 8).loadSession(multiMarkerSession(t), nil)
 	require.Len(t, v.active.markers, 3)
 	r1, r2 := v.active.rowForMarker(1), v.active.rowForMarker(2)
 	require.Less(t, v.active.rowForMarker(0), r1)
@@ -87,7 +145,7 @@ func TestViewer_FocusMarkerResolvesFromViewport(t *testing.T) {
 // returns false for -1, so navigation resolves from the viewport top.
 func TestViewer_FocusMarkerFromInitialStateUsesViewport(t *testing.T) {
 	mk := func() viewerModel {
-		return newViewerModel(DefaultStyles(), 80, 8).loadSession(multiMarkerSession(t), nil)
+		return fullToolsViewer(80, 8).loadSession(multiMarkerSession(t), nil)
 	}
 	const last = 2 // multiMarkerSession has three markers
 
@@ -111,7 +169,7 @@ func TestViewer_FocusMarkerFromInitialStateUsesViewport(t *testing.T) {
 // preserved while the focused marker stays on screen: ]/[ step marker-by-marker
 // with wraparound (the pre-A4 behavior, now the "visible" branch).
 func TestViewer_FocusMarkerSequentialWhenVisible(t *testing.T) {
-	v := newViewerModel(DefaultStyles(), 80, 8).loadSession(multiMarkerSession(t), nil)
+	v := fullToolsViewer(80, 8).loadSession(multiMarkerSession(t), nil)
 	require.Len(t, v.active.markers, 3)
 
 	v = v.focusMarker(1)
@@ -152,7 +210,7 @@ func TestViewer_FocusMarkerLastMarkerNearBottomWraps(t *testing.T) {
 		}
 	}
 	sess := vault.Session{UUID: "lastmark00000000", RawJSONL: jsonlLines(t, lines...)}
-	v := newViewerModel(DefaultStyles(), 80, 8).loadSession(sess, nil)
+	v := fullToolsViewer(80, 8).loadSession(sess, nil)
 	require.Len(t, v.active.markers, 2)
 
 	last := len(v.active.markers) - 1
@@ -196,7 +254,7 @@ func TestViewer_FocusMarkerKeepsViewportWhenVisible(t *testing.T) {
 			[]map[string]any{textBlock(fmt.Sprintf("bottom filler %d", j))}))
 	}
 	sess := vault.Session{UUID: "closemarks000000", RawJSONL: jsonlLines(t, lines...)}
-	v := newViewerModel(DefaultStyles(), 80, 12).loadSession(sess, nil)
+	v := fullToolsViewer(80, 12).loadSession(sess, nil)
 	require.Len(t, v.active.markers, 2)
 
 	r0, r1 := v.active.rowForMarker(0), v.active.rowForMarker(1)
@@ -242,10 +300,9 @@ func TestRenderTranscript_MarkerRowsAreSingleLine(t *testing.T) {
 		// label is the spawn's task name / prompt and may carry newlines too.
 		{Role: vault.RoleSubagent, Body: "review the commit\nand report back", ChildUUID: codexChildID, Openable: true, SourceLine: 4},
 	}
-	rt := renderTranscript(vault.PlatformCodex, msgs, DefaultStyles(), 80)
+	rt := renderTranscript(vault.PlatformCodex, msgs, DefaultStyles(), 80, visibility{})
 
-	// No rendered row may contain an embedded newline — the viewport splits content
-	// on "\n", so a multi-line row would desync the row index from the line index.
+	// An embedded newline would move later markers below their recorded rows.
 	for i, row := range rt.rows {
 		assert.NotContains(t, row, "\n", "row %d must be a single line", i)
 	}

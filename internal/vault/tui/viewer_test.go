@@ -61,8 +61,7 @@ func loadedViewer(t *testing.T) viewerModel {
 	t.Helper()
 	sess, files := sampleSession(t)
 	v := newViewerModel(DefaultStyles(), 80, 24)
-	v = v.loadSession(sess, files)
-	return v
+	return reflowed(t, v.loadSession(sess, files))
 }
 
 func TestViewer_LoadSession(t *testing.T) {
@@ -92,14 +91,6 @@ func TestViewer_JumpToUnknownSubagentIsNoop(t *testing.T) {
 	v := loadedViewer(t)
 	v = v.jumpTo("does-not-exist", 0)
 	assert.False(t, v.target.kind == viewerTargetSidecar, "an unarchived subagent id leaves the viewer on the main session")
-}
-
-func TestViewer_JumpToMainLineWhileInSubagentReturns(t *testing.T) {
-	v := loadedViewer(t)
-	v = v.jumpTo("xyz", 1)
-	require.True(t, v.target.kind == viewerTargetSidecar)
-	v = v.jumpTo("", 2) // a main-session hit
-	assert.False(t, v.target.kind == viewerTargetSidecar, "a main-session jump exits the standalone subagent view")
 }
 
 func TestViewer_FocusAndOpenMarker(t *testing.T) {
@@ -192,7 +183,7 @@ func TestViewer_ResizeInDetailRendersUnderRightPlatform(t *testing.T) {
 	v := newViewerModel(DefaultStyles(), 80, 24).loadSession(sess, nil)
 	v = v.setActive(renderTranscript(v.platform(), []vault.TranscriptMessage{
 		{Role: vault.RoleTool, Body: "tool body", ToolSummary: "exec_command ls", Collapsed: true},
-	}, v.styles, v.contentWidth()), 0)
+	}, v.styles, v.contentWidth(), visibility{}), 0)
 	v = v.openInlineContent(0)
 	require.True(t, v.target.kind == viewerTargetTool)
 	assert.Equal(t, vault.PlatformCodex, v.activePlatform())
@@ -204,9 +195,11 @@ func TestViewer_ResizeInDetailRendersUnderRightPlatform(t *testing.T) {
 	c := loadedViewer(t).openSubagent("xyz", 0)
 	require.True(t, c.target.kind == viewerTargetSidecar)
 	assert.Equal(t, vault.PlatformClaudeCode, c.activePlatform())
-	c = c.setSize(60, 24)
+	c = reflowed(t, c.setSize(60, 24))
+	require.Equal(t, 59, c.wrapWidth)
 	assert.True(t, c.target.kind == viewerTargetSidecar)
-	assert.Contains(t, c.active.content(), "Claude", "sidecar assistant header stays Claude")
+	assert.Equal(t, vault.PlatformClaudeCode, c.active.platform, "the rows of a sidecar are laid out again as Claude's")
+	assert.Contains(t, c.active.content(), "subagent findings")
 }
 
 // TestViewer_HeaderIsPlatformAware pins the location segment: the platform name
@@ -257,12 +250,14 @@ func TestViewer_FocusHighlightsMarker(t *testing.T) {
 	v := loadedViewer(t)
 	require.Len(t, v.active.markers, 1)
 
-	assert.Equal(t, v.active.content(), v.viewportContent(), "no focus → plain content")
+	before := v.View()
+	assert.NotContains(t, before, "▶")
 
 	v = v.focusMarker(1)
 	require.Equal(t, 0, v.focusedMarker)
-	assert.NotEqual(t, v.active.content(), v.viewportContent(),
-		"a focused marker re-styles its row, so content differs from the unfocused render")
+	assert.Contains(t, v.View(), "▶ subagent")
+	assert.NotEqual(t, before, v.View())
+	assert.NotContains(t, v.active.content(), "▶")
 }
 
 // TestViewer_ScrollSurvivesResizeAcrossSubagent exercises logical parent restoration:

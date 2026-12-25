@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 )
 
 // transcript.go is the TUI viewer's consumer over the transcript model. Like
@@ -54,6 +55,11 @@ const (
 // Openable are set only on RoleSubagent markers; Collapsed/ToolSummary only on
 // RoleTool messages.
 type TranscriptMessage struct {
+	// Parts describes the original assistant body without changing its search
+	// bytes. A launch with no assistant body carries its own physical line.
+	Parts      []TranscriptPart `json:"-"`
+	LaunchLine *int             `json:"-"`
+
 	Role       string
 	Body       string
 	SourceLine int
@@ -86,17 +92,33 @@ type TranscriptMessage struct {
 	Collapsed   bool
 	ToolSummary string
 
-	// Diff marks a RoleTool message whose Body is a reconstructed diff (A3) or a
-	// recorded edit group. Groups may include unavailable-data/status sections.
-	// The viewer colors it by line prefix on expand (tui render.go renderDiffBody)
-	// and the marker uses ToolSummary's counts or outcome instead of a line
-	// count. Set only alongside Collapsed.
+	// Edit classifies a RoleTool message as a file edit: a result whose diff was
+	// reconstructed (A3), or a recorded edit group in any state, including one
+	// with no hunks. The evidence is decoded, never a tool name, so an ordinary
+	// patch output is not an edit. The marker shows ToolSummary's counts or
+	// outcome instead of a line count. Producers set it only alongside
+	// Collapsed; an opened detail keeps it. Kept out of JSON so the transcript
+	// goldens are unchanged.
+	Edit bool `json:"-"`
+
+	// Diff marks an Edit whose Body carries rendered hunks. Groups may include
+	// unavailable-data/status sections. The viewer colors it by line prefix on
+	// expand (tui render.go renderDiffBody). Set only alongside Edit.
 	Diff bool
 
 	// Queued marks a RoleUser message recovered from a queued_command attachment
 	// (A2) — a prompt the user submitted while the assistant was mid-turn. The
 	// viewer annotates its header "· queued"; it is otherwise a normal user turn.
 	Queued bool
+
+	// Time is the recorded time of the entry the message stands for, zero when
+	// the entry carries none. A marker appended for one call of an assistant
+	// entry has none: the entry's time belongs to its message alone. Progress
+	// marks an assistant message decoded as interim commentary
+	// (Entry.Commentary), which the viewer subdues and can hide. Both are kept
+	// out of JSON so the transcript goldens are unchanged.
+	Time     time.Time `json:"-"`
+	Progress bool      `json:"-"`
 }
 
 // SubagentRelPath returns the vault_files relative path that stores a subagent
@@ -139,15 +161,20 @@ func ParseTranscript(p Platform, raw []byte, subagentIDs []string) []TranscriptM
 // decoder is pre-policy — see transcript_model.go):
 //
 //   - A Human entry is a RoleUser message anchored to its LineIndex.
-//   - A ToolResult with a Diff is a collapsed Diff marker (ToolSummary carries
+//   - A FileChange entry is one collapsed Edit group whatever its recorded
+//     state (viewerFileChangeMessage).
+//   - A ToolResult with a Diff is a collapsed Edit marker (ToolSummary carries
 //     the "+a −b" stat, Body the unified diff) even when its Body is empty
 //     (D18); otherwise an empty Body is skipped, an excludedResultTools result or
 //     one over the collapse thresholds is a collapsed marker with the full Body,
 //     and everything else is inline with the CallSummary prefix (viewerToolMessage).
+//     Without a Diff a result is tool activity, even beside a recorded group.
 //   - An Assistant message keeps one body in part order, with compact
 //     placeholders for long executable inputs. Input and launch markers
 //     follow the body in call order (D19).
 //   - A System entry is shown unless SearchOnly (D7).
+//   - The message that stands for an entry carries its recorded time, and an
+//     assistant message its commentary phase (Time, Progress).
 //
 // Output for Claude sessions is byte-identical to the pre-model parser
 // (golden_test.go, parity_canary_test.go). A nil transcript yields nil. An entry
@@ -172,7 +199,7 @@ func transcriptMessages(t *Transcript, subagentIDs []string) []TranscriptMessage
 				msgs = append(msgs, viewerFileChangeMessage(e, t.Meta.CWD))
 			}
 		case EntryHuman:
-			msgs = append(msgs, TranscriptMessage{Role: RoleUser, Body: e.Text, SourceLine: e.LineIndex, Queued: e.Queued})
+			msgs = append(msgs, TranscriptMessage{Role: RoleUser, Body: e.Text, SourceLine: e.LineIndex, Queued: e.Queued, Time: e.Timestamp})
 
 		case EntryToolResult:
 			if alias := outputAliases[e.CallID]; alias != "" {
@@ -181,7 +208,7 @@ func transcriptMessages(t *Transcript, subagentIDs []string) []TranscriptMessage
 			if e.FileChangeID != "" && e.ReportedSuccess && e.Body != "" && changeStates[e.FileChangeID] == FileChangeCompleted {
 				msgs = append(msgs, TranscriptMessage{
 					Role: RoleTool, Body: e.Body, SourceLine: e.LineIndex, Heading: "Tool result",
-					Collapsed: true, ToolSummary: "apply_patch · output",
+					Collapsed: true, ToolSummary: "apply_patch · output", Time: e.Timestamp,
 				})
 				continue
 			}
@@ -190,9 +217,9 @@ func transcriptMessages(t *Transcript, subagentIDs []string) []TranscriptMessage
 			}
 
 		case EntryAssistant:
-			body, details, sourceAnchor := assistantBodyAndDetails(e.Parts)
-			if body != "" {
-				msgs = append(msgs, TranscriptMessage{Role: RoleAssistant, Body: body, SourceLine: e.LineIndex, SourceAnchor: sourceAnchor})
+			assistant, details := assistantBodyAndDetails(e)
+			if assistant.Body != "" {
+				msgs = append(msgs, assistant)
 			}
 			for _, detail := range details {
 				detail.SourceLine = e.LineIndex
@@ -206,7 +233,7 @@ func transcriptMessages(t *Transcript, subagentIDs []string) []TranscriptMessage
 			if e.SearchOnly {
 				continue
 			}
-			msgs = append(msgs, TranscriptMessage{Role: RoleSystem, Body: e.Text, SourceLine: e.LineIndex})
+			msgs = append(msgs, TranscriptMessage{Role: RoleSystem, Body: e.Text, SourceLine: e.LineIndex, Time: e.Timestamp})
 
 		default:
 			// Fail loud, not silent: an unknown Kind (including the EntryUnknown
@@ -244,7 +271,9 @@ func viewerToolMessage(e Entry) (TranscriptMessage, bool) {
 			Role: RoleTool, Body: e.Diff.Text, SourceLine: e.LineIndex,
 			Collapsed:   true,
 			ToolSummary: fmt.Sprintf("%s (+%d −%d)", e.CallSummary, e.Diff.Added, e.Diff.Removed),
+			Edit:        true,
 			Diff:        true,
+			Time:        e.Timestamp,
 		}, true
 	}
 	if e.Body == "" {
@@ -255,10 +284,10 @@ func viewerToolMessage(e Entry) (TranscriptMessage, bool) {
 		// summary + line count (see tui toolMarkerRow).
 		return TranscriptMessage{
 			Role: RoleTool, Body: e.Body, SourceLine: e.LineIndex,
-			Collapsed: true, ToolSummary: e.CallSummary,
+			Collapsed: true, ToolSummary: e.CallSummary, Time: e.Timestamp,
 		}, true
 	}
-	return TranscriptMessage{Role: RoleTool, Body: prefixToolResult(e.CallSummary, e.Body), SourceLine: e.LineIndex}, true
+	return TranscriptMessage{Role: RoleTool, Body: prefixToolResult(e.CallSummary, e.Body), SourceLine: e.LineIndex, Time: e.Timestamp}, true
 }
 
 // overCollapseThreshold reports whether a tool result or executable input is

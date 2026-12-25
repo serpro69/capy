@@ -19,10 +19,22 @@ import (
 
 func findTestViewer(t *testing.T, messages []vault.TranscriptMessage, width, height int) viewerModel {
 	t.Helper()
+	return prefsFindViewer(t, readerPrefs{}, messages, width, height)
+}
+
+// fullFindViewer is findTestViewer for a reader that shows tool activity.
+func fullFindViewer(t *testing.T, messages []vault.TranscriptMessage, width, height int) viewerModel {
+	t.Helper()
+	return prefsFindViewer(t, fullTools, messages, width, height)
+}
+
+func prefsFindViewer(t *testing.T, prefs readerPrefs, messages []vault.TranscriptMessage, width, height int) viewerModel {
+	t.Helper()
 	v := newViewerModel(DefaultStyles(), width, height)
+	v.prefs = prefs
 	v.sess = vault.Session{UUID: "find-test", Title: "Find test"}
 	v.ready = true
-	rt := renderTranscript(vault.PlatformClaudeCode, messages, v.styles, v.contentWidth())
+	rt := renderTranscript(vault.PlatformClaudeCode, messages, v.styles, v.contentWidth(), visibility{prefs: prefs})
 	v.target = viewerTarget{kind: viewerTargetMain, scope: v.sess.UUID,
 		source: viewerTranscriptSource{session: v.sess.UUID, platform: vault.PlatformClaudeCode}}
 	v = v.setActive(rt, 0)
@@ -46,6 +58,14 @@ func settleViewerFind(t *testing.T, v viewerModel, cmd tea.Cmd) viewerModel {
 		}
 	}
 	return v
+}
+
+// reflowed runs the work the scheduler has for a viewer to its end, as the
+// program does after every message: a reflow of the normal view among it.
+func reflowed(t *testing.T, v viewerModel) viewerModel {
+	t.Helper()
+	v, cmd := v.nextFindCommand()
+	return settleViewerFind(t, v, cmd)
 }
 
 func findKey(t *testing.T, v viewerModel, key string) viewerModel {
@@ -197,7 +217,8 @@ func TestViewerFindCancelAfterResize(t *testing.T) {
 				assert.Equal(t, min(expected, len(v.active.rows)-v.vp.Height), v.vp.YOffset,
 					"cancel restores the original reading anchor even when the selected hit is now below the viewport")
 			} else {
-				assert.Equal(t, v.active.msgRowStart[1], v.vp.YOffset)
+				assert.Equal(t, 23, v.wrapWidth, "the normal rows follow the new width")
+				assert.Equal(t, v.active.msgRowStart[1]+5, v.vp.YOffset, "the reader's row within the message, which has more rows now")
 			}
 		})
 	}
@@ -333,7 +354,7 @@ func TestAppFindAsyncSameSessionReopen(t *testing.T) {
 	old := first()
 	oldEpoch := m.viewer.find.epoch
 	var err error
-	m, err = m.openSession(m.viewer.sess.UUID, modeList, "", 0) // in-TUI opens pass full IDs
+	m, err = m.openSession(m.viewer.sess.UUID, modeList, nil) // in-TUI opens pass full IDs
 	require.NoError(t, err)
 	require.Greater(t, m.viewer.find.epoch, oldEpoch)
 	next, current := m.Update(keyMsg("/"))
@@ -407,7 +428,7 @@ func TestViewerFindResizeDuringNormalRestore(t *testing.T) {
 }
 
 func TestViewerFindClearMarkerFocus(t *testing.T) {
-	v := findTestViewer(t, []vault.TranscriptMessage{
+	v := fullFindViewer(t, []vault.TranscriptMessage{
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "first", Body: "first body"},
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "second", Body: "second body"},
 	}, 80, 20)
@@ -417,27 +438,28 @@ func TestViewerFindClearMarkerFocus(t *testing.T) {
 	v = findKey(t, v, "]")
 	require.Equal(t, 1, v.focusedMarker)
 	v = findKey(t, v, "esc")
-	assert.Contains(t, ansi.Strip(v.vp.View()), "▶ second")
-	assert.NotContains(t, ansi.Strip(v.vp.View()), "▶ first")
+	assert.Contains(t, ansi.Strip(v.View()), "▶ second")
+	assert.NotContains(t, ansi.Strip(v.View()), "▶ first")
 	v, _, _ = v.Update(keyMsg("enter"))
 	assert.Contains(t, v.View(), "second body")
 }
 
 func TestViewerFindMarkerChangeDuringRestore(t *testing.T) {
-	v := findTestViewer(t, []vault.TranscriptMessage{
+	v := fullFindViewer(t, []vault.TranscriptMessage{
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "first", Body: "first body"},
 		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "second", Body: "second body"},
 	}, 80, 20)
 	v = v.focusMarker(1)
 	v = searchViewer(t, v, "missing")
 	v = findKey(t, v, "]")
+	v = resizeTargetViewer(t, v, 60) // force a normal rewrap even with focus painted live
 	v, restore, _ := v.Update(keyMsg("esc"))
 	require.NotNil(t, restore)
 	v, _, _ = v.Update(keyMsg("]"))
 	require.Equal(t, 0, v.focusedMarker)
 	v = settleViewerFind(t, v, restore)
-	assert.Contains(t, ansi.Strip(v.vp.View()), "▶ first")
-	assert.NotContains(t, ansi.Strip(v.vp.View()), "▶ second")
+	assert.Contains(t, ansi.Strip(v.View()), "▶ first")
+	assert.NotContains(t, ansi.Strip(v.View()), "▶ second")
 	v, _, _ = v.Update(keyMsg("enter"))
 	assert.Contains(t, v.View(), "first body")
 }
@@ -462,7 +484,7 @@ func TestViewerFindReopenDuringRestore(t *testing.T) {
 			v = settleViewerFind(t, v, restore)
 			assert.False(t, v.find.view.plain)
 			assert.Empty(t, v.find.view.query)
-			expected := renderTranscript(v.activePlatform(), v.active.messages, v.styles, v.contentWidth())
+			expected := renderTranscript(v.activePlatform(), v.active.messages, v.styles, v.contentWidth(), visibility{})
 			assert.Equal(t, expected.rows, v.active.rows, "restore must prepare the actual current width")
 		})
 	}

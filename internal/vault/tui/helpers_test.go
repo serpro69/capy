@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/serpro69/capy/internal/vault"
+	"github.com/stretchr/testify/require"
 )
 
 // displayWidth is the ANSI-aware terminal width of the widest line in s — what
@@ -18,6 +23,135 @@ func displayWidth(s string) int { return lipgloss.Width(s) }
 
 // firstLine returns the first row of a rendered view.
 func firstLine(s string) string { return strings.SplitN(s, "\n", 2)[0] }
+
+// fixtureClock is what a header shows beside its label for the fixture lines
+// of this package, which were all recorded within one minute: the local HH:MM,
+// as the viewer prints it.
+var fixtureClock = " · " + time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC).Local().Format("15:04")
+
+// fixtureTime is the same time as it ends the first row of an assistant
+// message, where no label stands before it.
+var fixtureTime = strings.TrimPrefix(fixtureClock, " · ")
+
+// terminalStyles are the standard styles as a terminal shows them: one that
+// takes the 16-color palette, or one that takes no styling, whatever terminal
+// the test binary itself runs on. Every style is bound to a renderer of that
+// kind. The package's default renderer settles its own color profile first, so
+// that the environment set here changes the styles of no other test.
+func terminalStyles(t *testing.T, styled bool) Styles {
+	t.Helper()
+	lipgloss.ColorProfile()
+	if styled {
+		t.Setenv("NO_COLOR", "")
+		t.Setenv("CLICOLOR_FORCE", "1")
+	} else {
+		t.Setenv("NO_COLOR", "1")
+		t.Setenv("CLICOLOR_FORCE", "")
+	}
+	renderer := lipgloss.NewRenderer(io.Discard)
+	st := DefaultStyles()
+	fields := reflect.ValueOf(&st).Elem()
+	for i := range fields.NumField() {
+		style := fields.Field(i).Interface().(lipgloss.Style)
+		fields.Field(i).Set(reflect.ValueOf(style.Renderer(renderer)))
+	}
+	require.Equal(t, styled, st.RoleUser.Render("x") != "x", "the test renderer reads its profile from the environment")
+	return st
+}
+
+// promptTopRow is the top border of a prompt at a content width, as a row
+// without styling shows it: the label, with its time where it has one, and the
+// rule that fills the width.
+func promptTopRow(label string, width int) string {
+	return "╭─ " + label + " " + strings.Repeat("─", width-lipgloss.Width("╭─ "+label+" ╮")) + "╮"
+}
+
+// promptBottomRow is the bottom border of a prompt at a content width.
+func promptBottomRow(width int) string {
+	return "╰" + strings.Repeat("─", width-2) + "╯"
+}
+
+// renderTranscript is the final layout of a transcript, made at once: the rows
+// a viewer shows once its worker has delivered. Production code makes a final
+// layout only in the worker (runFindRequest), so that no renderer runs on
+// Update, and these three helpers exist for tests alone.
+func renderTranscript(p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility) renderedTranscript {
+	out, _ := layoutTranscript(context.Background(), nil, p, messages, st, width, shown, false)
+	return out
+}
+
+// refiltered is the final layout of the same transcript under another
+// visibility, which reuses the final rows r has.
+func (r renderedTranscript) refiltered(st Styles, shown visibility) renderedTranscript {
+	out, _ := layoutTranscript(context.Background(), &r, r.platform, r.messages, st, r.width, shown, false)
+	return out
+}
+
+// renderBody is the final rows of one message body.
+func renderBody(role string, body string, st Styles, width int) []string {
+	rows, _, _ := renderMarkdownBody(context.Background(), role, body, st, width)
+	return rows
+}
+
+// withoutKept is a layout without the rows its hidden elements keep for the
+// layout that shows them again: what it paints and where, which is all a
+// fresh layout of the same transcript has.
+func withoutKept(r renderedTranscript) renderedTranscript {
+	r.elements = slices.Clone(r.elements)
+	for i := range r.elements {
+		if r.elements[i].hidden {
+			r.elements[i].kept, r.elements[i].form = nil, formLiteral
+		}
+	}
+	return r
+}
+
+// sameRows reports whether two sets of rows are the same strings in memory:
+// rows a layout reused, and not rows it laid out again with the same text.
+func sameRows(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] || a[i] != "" && unsafe.StringData(a[i]) != unsafe.StringData(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownRows returns the rows of the own text of the element with a key, where
+// the layout paints it. A marker has one row and no text of its own.
+func ownRows(r renderedTranscript, key elementKey) ([]string, bool) {
+	for i, e := range r.elements {
+		if e.key() == key && !e.header && !e.hidden && !isMarker(r.messages[e.message]) {
+			return r.body(i), true
+		}
+	}
+	return nil, false
+}
+
+// fullTools are the preferences of a reader that shows tool activity. A reader
+// opens with it hidden, so a test of how calls, inputs and results are
+// presented selects this mode.
+var fullTools = readerPrefs{tools: toolsFull}
+
+// fullToolsViewer is an empty viewer that shows tool activity.
+func fullToolsViewer(width, height int) viewerModel {
+	v := newViewerModel(DefaultStyles(), width, height)
+	v.prefs = fullTools
+	return v
+}
+
+// appliedPrefs returns the preferences of the rows on screen.
+func (m viewerModel) appliedPrefs() readerPrefs { return m.appliedShown().prefs }
+
+// showTools selects full tool mode for the whole invocation, as t does.
+func showTools(m Model) Model {
+	m.prefs = fullTools
+	m.viewer = m.viewer.setPrefs(m.prefs)
+	return m
+}
 
 // jsonlLines renders maps as newline-delimited compact JSON — the on-disk shape
 // of a session/subagent transcript.

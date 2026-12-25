@@ -173,7 +173,7 @@ func TestAppFindPicker(t *testing.T) {
 		assert.Equal(t, "answer", m.viewer.find.view.query)
 	})
 	t.Run("accepted span brackets and marker navigation", func(t *testing.T) {
-		v := findTestViewer(t, []vault.TranscriptMessage{
+		v := fullFindViewer(t, []vault.TranscriptMessage{
 			{Body: "first α---界---Z last"},
 			{Role: vault.RoleTool, Collapsed: true, ToolSummary: "Read file", Body: "data"},
 		}, 70, 9)

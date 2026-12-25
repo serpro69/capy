@@ -29,11 +29,17 @@ func codexFamilyApp(t *testing.T, sessions ...vault.Session) (Model, *stubStore)
 	return tm.(Model), st
 }
 
+// press sends keys and drops the commands they return, except a reflow of the
+// viewer's rows, which it runs to its end: an opened session, a new width and
+// newly shown Markdown are laid out away from Update.
 func press(t *testing.T, m Model, keys ...string) Model {
 	t.Helper()
 	for _, k := range keys {
-		next, _ := m.Update(keyMsg(k))
+		next, cmd := m.Update(keyMsg(k))
 		m = next.(Model)
+		if m.mode == modeView && m.viewer.reflowing() {
+			m = settleAppFind(t, m, cmd)
+		}
 	}
 	return m
 }

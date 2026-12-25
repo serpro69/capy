@@ -93,10 +93,47 @@ func TestTranscriptCodeInput_OrderedDetails(t *testing.T) {
 	assert.Equal(t, codeB, msgs[3].Body)
 	assert.Equal(t, "child-id", msgs[4].ChildUUID)
 	assert.True(t, msgs[4].Openable)
+	require.Len(t, msgs[0].Parts, 8)
+	for i, want := range []string{"before", "→ exec · input", "between", "", "→ exec short", "→ exec · input", "", "after"} {
+		part := msgs[0].Parts[i]
+		assert.Equal(t, want, msgs[0].Body[part.Start:part.End])
+		assert.Equal(t, []int{0, 1, 0, 2, 0, 3, 4, 0}[i], part.Detail)
+		assert.Equal(t, 7, part.Line)
+	}
 	for i, msg := range msgs {
 		assert.Equal(t, 7, msg.SourceLine)
 		assert.Equal(t, i == 0, msg.SourceAnchor)
 	}
+}
+
+func TestTranscriptCallLines(t *testing.T) {
+	a := codexCustomToolCallLine(at(0), "same", "exec", "text(1)")
+	b := codexFunctionCallLine(t, at(2), "same", "exec_command", map[string]any{"cmd": "echo two"})
+	web := codexWebSearchCallLine(at(3), map[string]any{"type": "search", "query": "three"})
+	event := legacyChangeEvent(at(1), "event", true, "completed")
+	raw := codexRollout(t, codexLegacy, a, event, b, web)
+	tr := decodeCodexRaw(t, raw)
+	require.Len(t, tr.Entries, 2)
+	require.Len(t, tr.Entries[0].Parts, 3)
+	msgs := transcriptMessages(tr, nil)
+	require.Len(t, msgs, 2)
+	require.Len(t, msgs[0].Parts, 3)
+	for i, line := range []int{0, 2, 3} {
+		call := tr.Entries[0].Parts[i].Call
+		require.NotNil(t, call.PhysicalLine)
+		assert.Equal(t, line, *call.PhysicalLine)
+		part := msgs[0].Parts[i]
+		assert.Equal(t, line, part.Line)
+		assert.Equal(t, call.Name, part.Name)
+		assert.Equal(t, call.ID, part.ID)
+		assert.Equal(t, "→ "+call.Summary, msgs[0].Body[part.Start:part.End])
+	}
+	assert.Equal(t, 0, msgs[0].SourceLine)
+	assert.Equal(t, 1, msgs[1].SourceLine)
+	assert.NotContains(t, string(marshalGolden(t, msgs)), "Parts")
+	assert.NotContains(t, string(marshalGolden(t, tr)), "PhysicalLine")
+	without := codexRollout(t, codexLegacy, a, b, web)
+	assert.Equal(t, codexCompatibilityOutputs(t, without), codexCompatibilityOutputs(t, raw))
 }
 
 func TestTranscriptCodeInput_OutputAliases(t *testing.T) {
@@ -171,4 +208,75 @@ func BenchmarkExecutableInputThreshold(b *testing.B) {
 			}
 		})
 	}
+}
+
+// A boundary between text parts becomes a paragraph only outside a fenced or
+// lazy block. Fence structure the line scan cannot resolve keeps the original
+// single newline for the rest of the message.
+func TestProseBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		parts     []string
+		paragraph bool // promotion of the last part
+	}{
+		{"ordinary prose", []string{"First.", "Second."}, true},
+		{"list continuation", []string{"- first", "- second"}, false},
+		{"open fence", []string{"```\ncode a", "code b\n```"}, false},
+		{"closed fence", []string{"```\ncode\n```", "After."}, true},
+		{"closer with trailing spaces", []string{"```\ncode\n```  ", "After."}, true},
+		{"carriage returns", []string{"```\r\ncode\r\n```\r", "After."}, true},
+		{"indented literal fence", []string{"```\n    ```\ncode a", "code b\n```"}, false},
+		{"tab-indented literal fence", []string{"~~~\n\t~~~\ncode a", "code b\n~~~"}, false},
+		{"no-break space is not indentation", []string{"```\n\u00a0```\ncode a", "code b\n```"}, false},
+		{"closer indented up to three", []string{"```\ncode\n   ```", "After."}, true},
+		{"shorter run inside a longer fence", []string{"````\n```\ncode", "more\n````"}, false},
+		{"nested fence closes at its own indent", []string{"- item\n    ```\n    code\n    ```\n\nDone.", "After."}, true},
+		{"nested closer behind a tab stop", []string{"- item\n    ```\n    code\n  \t```\n\nDone.", "After."}, true},
+		{"nested fence keeps deeper literal", []string{"- item\n    ```\n        ```\n    code", "more"}, false},
+		{"nested closer between the two rules", []string{"- item\n\n    ```\n    a\n     ```\n\n    ```\n  b", "  c\n    ```"}, false},
+		{"fence after a list marker", []string{"- ```\n  a\n\n  b", "  c\n  ```"}, false},
+		{"uncertainty lasts for the message", []string{"> ```\n> a\n> ```\n\nDone.", "After.", "Last."}, false},
+		{"later uncertainty keeps the boundary before it", []string{"First.", "Second.\n\n> ~~~\n> example\n> ~~~"}, true},
+		{"later uncertainty stops the boundary after it", []string{"First.", "Second.\n\n> ~~~\n> example\n> ~~~", "Third."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b proseBoundary
+			var got bool
+			for _, part := range tc.parts {
+				got = b.add(part)
+			}
+			assert.Equal(t, tc.paragraph, got)
+		})
+	}
+}
+
+// A call without a summary has no bytes in the canonical body. It keeps its
+// place and identity among the parts without separating the prose around it.
+func TestTranscriptSilentCall(t *testing.T) {
+	line := 4
+	tr := &Transcript{Entries: []Entry{
+		{Kind: EntryAssistant, LineIndex: 3, Parts: []Part{
+			{Text: "Before."},
+			{Call: &ToolCall{ID: "quiet", PhysicalLine: &line}},
+			{Text: "After."},
+			{Call: &ToolCall{Name: "Bash", Summary: "Bash ls"}},
+		}},
+		{Kind: EntryAssistant, LineIndex: 5, Parts: []Part{{Call: &ToolCall{ID: "alone"}}}},
+	}}
+	msgs := transcriptMessages(tr, nil)
+	require.Len(t, msgs, 1, "a call-only entry without a summary still has no message")
+	m := msgs[0]
+	assert.Equal(t, "Before.\nAfter.\n→ Bash ls", m.Body)
+	require.Len(t, m.Parts, 4)
+	quiet := m.Parts[1]
+	assert.True(t, quiet.Silent())
+	assert.Equal(t, "quiet", quiet.ID)
+	assert.Equal(t, 4, quiet.Line)
+	assert.Equal(t, len("Before."), quiet.Start)
+	assert.Empty(t, quiet.CallText(m.Body))
+	assert.True(t, m.Parts[2].Paragraph, "the silent call does not hide the paragraph boundary")
+	assert.Equal(t, "After.", m.Body[m.Parts[2].Start:m.Parts[2].End])
+	assert.False(t, m.Parts[3].Silent())
+	assert.Equal(t, "→ Bash ls", m.Body[m.Parts[3].Start:m.Parts[3].End])
+	assert.Equal(t, "Bash ls", m.Parts[3].CallText(m.Body))
 }

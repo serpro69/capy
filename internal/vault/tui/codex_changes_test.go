@@ -26,8 +26,8 @@ func codexChangesViewer(t *testing.T) viewerModel {
 		map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": map[string]any{
 			"type": "FileChange", "id": "nested-edit", "status": "completed", "changes": changes}}},
 	)
-	return newViewerModel(DefaultStyles(), 100, 24).loadSession(vault.Session{
-		UUID: "grouped-diff", Platform: vault.PlatformCodex, RawJSONL: raw}, nil)
+	return reflowed(t, newViewerModel(DefaultStyles(), 100, 24).loadSession(vault.Session{
+		UUID: "grouped-diff", Platform: vault.PlatformCodex, RawJSONL: raw}, nil))
 }
 
 func TestViewerCodexFileChanges(t *testing.T) {
@@ -68,6 +68,55 @@ func TestViewerCodexFileChanges(t *testing.T) {
 	assert.Contains(t, ansi.Strip(v.View()), "[new example]")
 }
 
+// editOutcome is one state a Codex file-change event records, with the text
+// its marker shows.
+type editOutcome struct {
+	name, status string
+	changes      any
+	marker       string
+}
+
+func editOutcomes() []editOutcome {
+	update := map[string]any{"/archive/project/a": map[string]any{"type": "update", "unified_diff": "@@ -1 +1 @@\n-old\n+new\n"}}
+	return []editOutcome{
+		{"failed", "failed", update, "Patch failed"},
+		{"declined", "declined", update, "Patch declined"},
+		{"unconfirmed", "", update, "Patch unconfirmed"},
+		{"unreadable changes", "completed", nil, "Patch completed · diff unavailable"},
+		{"empty file list", "completed", map[string]any{}, "Patch completed · no file changes recorded"},
+		{"incomplete", "completed", map[string]any{"a": nil}, "1 file changed · diff incomplete"},
+		{"complete", "completed", update, "1 file changed (+1 −1)"},
+	}
+}
+
+// event is the record of the outcome, without an envelope timestamp.
+func (o editOutcome) event() map[string]any {
+	item := map[string]any{"type": "FileChange", "id": "edit", "changes": o.changes}
+	if o.status != "" {
+		item["status"] = o.status
+	}
+	return map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": item}}
+}
+
+// A recorded edit shows its outcome on the marker whether or not hunks exist.
+// Only ordinary collapsed results report an omitted line count.
+func TestViewerEditOutcomeMarkers(t *testing.T) {
+	for _, tc := range editOutcomes() {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := jsonlLines(t, tc.event())
+			v := newViewerModel(DefaultStyles(), 100, 24).loadSession(vault.Session{
+				UUID: "edit-outcome", Platform: vault.PlatformCodex, RawJSONL: raw}, nil)
+			require.Len(t, v.active.markers, 1)
+			assert.Equal(t, "▸ "+tc.marker+"  (enter to expand)", ansi.Strip(v.active.rows[v.active.rowForMarker(0)]))
+			v = v.focusMarker(1)
+			assert.Contains(t, ansi.Strip(v.View()), "▶ "+tc.marker+"  (enter to expand)")
+			v, _ = v.openFocusedMarker()
+			assert.Equal(t, tc.marker, v.target.label)
+			assert.Contains(t, ansi.Strip(v.active.content()), "▌ File changes · ")
+		})
+	}
+}
+
 func TestTranscriptHeadingOverride(t *testing.T) {
 	for _, tc := range []struct{ name, heading, want string }{
 		{"default", "", "▌ Tool result"},
@@ -77,10 +126,10 @@ func TestTranscriptHeadingOverride(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			messages := []vault.TranscriptMessage{{Role: vault.RoleTool, Heading: tc.heading, Body: "**literal**\n+diff"}}
 			st := DefaultStyles()
-			rendered := renderTranscript(vault.PlatformCodex, messages, st, 80)
+			rendered := renderTranscript(vault.PlatformCodex, messages, st, 80, visibility{prefs: fullTools})
 			assert.Equal(t, tc.want, ansi.Strip(rendered.rows[0]))
 			assert.Contains(t, ansi.Strip(rendered.content()), "**literal**", "tool bodies bypass Markdown in both builds")
-			v := findTestViewer(t, messages, 80, 24)
+			v := fullFindViewer(t, messages, 80, 24)
 			v = searchViewer(t, v, "literal")
 			assert.Equal(t, tc.want, ansi.Strip(v.active.rows[0]))
 			for _, row := range v.active.rows {
@@ -106,11 +155,11 @@ func TestViewerCodexDirectPatchOutput(t *testing.T) {
 		map[string]any{"type": "response_item", "payload": map[string]any{
 			"type": "custom_tool_call_output", "call_id": "direct", "output": string(inner)}},
 	)
-	v := newViewerModel(DefaultStyles(), 100, 24).loadSession(vault.Session{
+	v := fullToolsViewer(100, 24).loadSession(vault.Session{
 		UUID: "legacy-direct", Platform: vault.PlatformCodex, RawJSONL: raw}, nil)
 	require.Len(t, v.active.markers, 2, "one grouped edit and one compact result")
 	assert.Contains(t, v.active.content(), "1 file changed (+1 −0)")
-	assert.Contains(t, v.active.content(), "apply_patch · output")
+	assert.Contains(t, v.active.content(), "apply_patch · output  ⋯ 4 line(s)", "the call output stays ordinary tool activity")
 	assert.NotContains(t, v.active.content(), "Success.")
 	assert.NotContains(t, v.active.content(), "input fallback")
 	v = v.focusMarker(1)

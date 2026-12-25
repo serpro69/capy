@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/serpro69/capy/internal/vault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,7 +14,7 @@ func TestRenderTranscript_RowMapAndMarkers(t *testing.T) {
 	sess, files := sampleSession(t)
 	ids := sortedSubagentIDs(files)
 	msgs := vault.ParseTranscript(vault.PlatformClaudeCode, sess.RawJSONL, ids)
-	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80)
+	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80, visibility{})
 
 	require.Equal(t, len(msgs), len(rt.msgRowStart))
 	// Row starts are monotonically non-decreasing and the content has as many
@@ -33,7 +34,7 @@ func TestRenderTranscript_RowMapAndMarkers(t *testing.T) {
 func TestRenderTranscript_RowForLine(t *testing.T) {
 	sess, _ := sampleSession(t)
 	msgs := vault.ParseTranscript(vault.PlatformClaudeCode, sess.RawJSONL, nil)
-	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80)
+	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80, visibility{})
 
 	// Source line 3 is the final assistant message ("final answer"); its row must
 	// contain that body once we scroll there.
@@ -45,6 +46,21 @@ func TestRenderTranscript_RowForLine(t *testing.T) {
 	assert.Equal(t, 0, rt.rowForLine(-1))
 	// A line past the end resolves to the last message's start (clamped forward).
 	assert.GreaterOrEqual(t, rt.rowForLine(9999), rt.msgRowStart[len(msgs)-1])
+}
+
+// content lets tests inspect the entire layout, including off-screen rows.
+func (r renderedTranscript) content() string {
+	return strings.Join(r.rows, "\n")
+}
+
+// onScreen reports whether a row of the message lies in the window.
+func (r renderedTranscript) onScreen(message, top, height int) bool {
+	for i, e := range r.elements {
+		if !e.hidden && e.message == message && e.row < top+height && r.end(i) > top {
+			return true
+		}
+	}
+	return false
 }
 
 func TestRenderTranscript_ContentJoinsRows(t *testing.T) {
@@ -59,7 +75,7 @@ func TestRenderTranscript_QueuedUserHeaderAnnotated(t *testing.T) {
 		{Role: vault.RoleUser, Body: "normal turn"},
 		{Role: vault.RoleUser, Body: "in-flight turn", Queued: true},
 	}
-	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 0)
+	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 0, visibility{})
 
 	normalHdr := rt.rows[rt.msgRowStart[0]]
 	queuedHdr := rt.rows[rt.msgRowStart[1]]
@@ -69,26 +85,27 @@ func TestRenderTranscript_QueuedUserHeaderAnnotated(t *testing.T) {
 	assert.Contains(t, queuedHdr, "queued", "the queued turn header is annotated")
 }
 
-// TestRenderTranscript_AssistantHeaderIsPlatformAware pins that the platform
-// reaches the assistant header and nothing else: the same messages render the
-// same rows under both platforms except for that one label.
-func TestRenderTranscript_AssistantHeaderIsPlatformAware(t *testing.T) {
+// TestRenderTranscript_AssistantLabelIsPlatformAware pins where the platform
+// names the assistant. The normal view gives an assistant message no heading,
+// so the same messages have the same rows under both platforms: the viewer's
+// header names the platform there. A plain find view heads every message, and
+// the assistant's heading carries the platform's name.
+func TestRenderTranscript_AssistantLabelIsPlatformAware(t *testing.T) {
+	st := DefaultStyles()
 	msgs := []vault.TranscriptMessage{
 		{Role: vault.RoleUser, Body: "hi"},
 		{Role: vault.RoleAssistant, Body: "hello"},
 		{Role: vault.RoleTool, Body: "out", ToolSummary: "exec_command ls"},
 	}
-	claude := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 0)
-	codex := renderTranscript(vault.PlatformCodex, msgs, DefaultStyles(), 0)
-	require.Equal(t, len(claude.rows), len(codex.rows))
+	claude := renderTranscript(vault.PlatformClaudeCode, msgs, st, 0, visibility{prefs: fullTools})
+	codex := renderTranscript(vault.PlatformCodex, msgs, st, 0, visibility{prefs: fullTools})
+	assert.Equal(t, claude.rows, codex.rows, "no row of the normal view depends on the platform")
+	assert.Contains(t, ansi.Strip(claude.rows[claude.msgRowStart[1]]), "hello", "the message starts on its text")
 
-	assert.Contains(t, claude.rows[claude.msgRowStart[1]], "Claude")
-	assert.Contains(t, codex.rows[codex.msgRowStart[1]], "Codex")
-	for i := range claude.rows {
-		if i == claude.msgRowStart[1] {
-			continue
-		}
-		assert.Equal(t, claude.rows[i], codex.rows[i], "row %d must not depend on the platform", i)
+	assert.Equal(t, "▌ Claude", ansi.Strip(st.transcriptMessageHeader(msgs[1], vault.PlatformClaudeCode, readerPrefs{}, 0)))
+	assert.Equal(t, "▌ Codex", ansi.Strip(st.transcriptMessageHeader(msgs[1], vault.PlatformCodex, readerPrefs{}, 0)))
+	for _, m := range []vault.TranscriptMessage{msgs[0], msgs[2]} {
+		assert.Equal(t, st.transcriptMessageHeader(m, vault.PlatformClaudeCode, readerPrefs{}, 0), st.transcriptMessageHeader(m, vault.PlatformCodex, readerPrefs{}, 0))
 	}
 }
 
@@ -101,7 +118,9 @@ func TestMarkerRow_ChildUUIDLabel(t *testing.T) {
 	row := st.markerRow(child, false)
 	assert.Contains(t, row, "subagent "+shortID(codexChildID)+": review")
 	assert.Contains(t, row, "(enter to open)")
-	assert.Equal(t, row, st.markerRowFor(child, false), "the focus-overlay dispatch renders the same label")
+	rt := renderTranscript(vault.PlatformCodex, []vault.TranscriptMessage{child}, st, 80, visibility{})
+	assert.Equal(t, row, rt.rows[0])
+	assert.Equal(t, st.markerRow(child, true), rt.focusedRows[0])
 
 	claude := vault.TranscriptMessage{Role: vault.RoleSubagent, Body: "explore", AgentID: "agent-xyz", Openable: true}
 	assert.Contains(t, st.markerRow(claude, false), "subagent "+shortID("agent-xyz")+": explore",
@@ -148,7 +167,7 @@ func TestRenderedTranscript_MarkerFromViewport(t *testing.T) {
 func TestRenderTranscript_LineForRowInvertsRowForLine(t *testing.T) {
 	sess, _ := sampleSession(t)
 	msgs := vault.ParseTranscript(vault.PlatformClaudeCode, sess.RawJSONL, nil)
-	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80)
+	rt := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 80, visibility{})
 
 	// For each message, the row it starts at maps back to its source line.
 	for i, m := range msgs {

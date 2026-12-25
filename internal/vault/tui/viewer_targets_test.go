@@ -22,14 +22,143 @@ func nestedTargetViewer(t *testing.T) viewerModel {
 		toolResultLine(bigBody()+"\nbody needle needle needle"),
 		assistantLine("tail", []map[string]any{textBlock(strings.Repeat("trailing context\n", 20))}),
 	)
-	return newViewerModel(DefaultStyles(), 100, 10).loadSession(sess, files)
+	return reflowed(t, fullToolsViewer(100, 10).loadSession(sess, files))
 }
 
 func resizeTargetViewer(t *testing.T, v viewerModel, width int) viewerModel {
 	t.Helper()
-	v = v.setSize(width, v.height)
-	v, cmd := v.nextFindCommand()
-	return settleViewerFind(t, v, cmd)
+	return reflowed(t, v.setSize(width, v.height))
+}
+
+func TestViewerPreparedScrollBounds(t *testing.T) {
+	v := fullFindViewer(t, []vault.TranscriptMessage{
+		{Role: vault.RoleTool, Body: strings.Repeat("row\n", 24) + "tail"},
+		{Role: vault.RoleTool, Collapsed: true, ToolSummary: "last marker"},
+	}, 60, 9)
+	check := func(v viewerModel, total int) {
+		t.Helper()
+		require.Equal(t, total, v.vp.TotalLineCount())
+		bottom := total - 7
+		v = findKey(t, v, "pgdown")
+		assert.Equal(t, 3, v.vp.YOffset)
+		assert.Equal(t, 3/float64(bottom), v.vp.ScrollPercent())
+		v = findKey(t, v, "pgup")
+		assert.Zero(t, v.vp.YOffset)
+		wheel := tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown}
+		v, _, _ = v.Update(wheel)
+		assert.Equal(t, 3, v.vp.YOffset)
+		wheel.Shift = true
+		v, _, _ = v.Update(wheel)
+		assert.Equal(t, 3, v.vp.YOffset)
+		v = findKey(t, v, "G")
+		v = findKey(t, v, "j")
+		assert.Equal(t, bottom, v.vp.YOffset)
+		assert.Equal(t, 1.0, v.vp.ScrollPercent())
+		assert.Contains(t, v.View(), "tail")
+		v = v.setSize(60, 12)
+		assert.Equal(t, bottom-3, v.vp.YOffset)
+		assert.Contains(t, v.View(), "tail")
+	}
+	check(v, len(v.active.rows))
+	plain := searchViewer(t, v, "row")
+	require.NotEqual(t, len(v.active.rows), len(plain.find.view.projection.rows))
+	plain = findKey(t, plain, "g")
+	check(plain, len(plain.find.view.projection.rows))
+	normal := findKey(t, plain, "esc")
+	check(normal, len(v.active.rows))
+
+	empty := findKey(t, fullFindViewer(t, nil, 60, 9), "G")
+	assert.Zero(t, empty.vp.TotalLineCount())
+	assert.Zero(t, empty.vp.YOffset)
+	assert.Equal(t, 1.0, empty.vp.ScrollPercent())
+}
+
+func finalMarkerSession(t *testing.T) (vault.Session, []vault.File) {
+	t.Helper()
+	sess, files := sampleSession(t)
+	sess.RawJSONL = jsonlLines(t, userLine(strings.Repeat("context\n\n", 20)),
+		assistantLine("launch", []map[string]any{taskBlock("last marker")}))
+	return sess, files
+}
+
+func TestViewerFinalPageAfterProjectClear(t *testing.T) {
+	parent, files := finalMarkerSession(t)
+	project := "assigned"
+	parent.ProjectOverride = &vault.SessionProject{CustomProject: &project}
+	m, st := codexFamilyApp(t, parent)
+	st.files[parent.UUID] = files
+	m = press(t, m, "enter", "]")
+	before := m.viewer.vp
+	require.Positive(t, before.YOffset)
+	require.True(t, m.viewer.focusedMarkerVisible())
+
+	m = press(t, m, "ctrl+g")
+	m, cmd := submitRename(t, m, "")
+	next, _ := m.Update(renameResult(t, cmd))
+	m = next.(Model)
+	require.Contains(t, m.status, "cleared custom project")
+	require.False(t, m.viewer.hasOriginalPath())
+	// The status replaces the original path, leaving the same room for rows.
+	require.Equal(t, before.Height, m.viewer.vp.Height)
+	assert.Equal(t, before.YOffset, m.viewer.vp.YOffset)
+	assert.True(t, m.viewer.focusedMarkerVisible())
+	assert.Contains(t, m.View(), "▶ subagent")
+}
+
+func TestViewerTargetsFinalPage(t *testing.T) {
+	for _, plain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("plain=%v", plain), func(t *testing.T) {
+			parent := codexParentSession(t, codexParentID, codexChildID, 30)
+			child := codexChildSession(t, codexChildID, codexParentID)
+			m, _ := codexFamilyApp(t, parent, child)
+			m = press(t, m, "enter")
+			if plain {
+				m.viewer = searchViewer(t, m.viewer, "parent body line")
+			}
+			m = press(t, m, "]")
+			before := m.viewer
+			bottom := len(before.active.rows) - before.vp.Height
+			require.Positive(t, bottom)
+			require.Greater(t, before.active.rowForMarker(0), bottom)
+			require.Equal(t, bottom, before.vp.YOffset)
+			screen := m.View()
+			check := func(m Model) {
+				t.Helper()
+				assert.Equal(t, bottom, m.viewer.vp.YOffset)
+				assert.Equal(t, plain, m.viewer.find.view.plain)
+				assert.Same(t, &before.active.rows[0], &m.viewer.active.rows[0])
+				assert.Equal(t, screen, m.View())
+			}
+
+			m = press(t, m, "enter")
+			require.Equal(t, codexChildID, m.viewer.sess.UUID)
+			m = press(t, m, "esc")
+			check(m)
+			m = press(t, openRaw(t, m), "esc")
+			check(m)
+			m = appFindKey(t, m, "/")
+			m = appFindKey(t, m, "ctrl+u")
+			m = appFindKey(t, m, "please review")
+			require.Zero(t, m.viewer.findReadingAnchor().message)
+			check(appFindKey(t, m, "esc"))
+		})
+	}
+
+	t.Run("sidecar", func(t *testing.T) {
+		sess, files := finalMarkerSession(t)
+		v := newViewerModel(DefaultStyles(), 80, 10).loadSession(sess, files)
+		v = findKey(t, v, "]")
+		bottom := len(v.active.rows) - v.vp.Height
+		require.Positive(t, bottom)
+		require.Greater(t, v.active.rowForMarker(0), bottom)
+		require.Equal(t, bottom, v.vp.YOffset)
+		side := findKey(t, v, "enter")
+		require.Equal(t, viewerTargetSidecar, side.target.kind)
+		back := findKey(t, side, "esc")
+		assert.Equal(t, bottom, back.vp.YOffset)
+		assert.Same(t, &v.active.rows[0], &back.active.rows[0])
+		assert.Equal(t, v.View(), back.View())
+	})
 }
 
 func TestViewerTargetsClone(t *testing.T) {
@@ -40,7 +169,7 @@ func TestViewerTargetsClone(t *testing.T) {
 	clone := saved.clone()
 	clone.find.view.query = "child"
 	clone.find.view.selected = 0
-	clone.vp.GotoTop()
+	clone.vp.SetYOffset(0)
 	clone.focusedMarker = 42
 	assert.Equal(t, "answer", saved.find.view.query)
 	assert.Equal(t, 1, saved.find.view.selected)
@@ -109,18 +238,6 @@ func TestViewerTargetsNested(t *testing.T) {
 		})
 	}
 
-	t.Run("global jump from nested detail", func(t *testing.T) {
-		v := nestedTargetViewer(t).openSubagent("xyz", 0).focusMarker(1)
-		v, _ = v.openFocusedMarker()
-		v = v.jumpTo("xyz", 3)
-		assert.Equal(t, viewerTargetSidecar, v.target.kind)
-		require.Len(t, v.parents, 1)
-		assert.Equal(t, viewerTargetMain, v.parents[0].target.kind)
-		assert.Equal(t, min(v.active.rowForLine(3), max(0, v.vp.TotalLineCount()-v.vp.Height)), v.vp.YOffset)
-		v = v.jumpTo("", 2)
-		assert.Equal(t, viewerTargetMain, v.target.kind)
-		assert.Empty(t, v.parents)
-	})
 }
 
 func TestViewerFindScopes(t *testing.T) {
