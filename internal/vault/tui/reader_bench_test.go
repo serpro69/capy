@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -160,6 +161,25 @@ func TestReaderFocusLatency(t *testing.T) {
 	})
 }
 
+// endsInTime matches the recorded time that ends the first row of an assistant
+// message, after the blank cells that separate it from the text.
+var endsInTime = regexp.MustCompile(` {2,}\d\d:\d\d$`)
+
+// ownText is the text of a painted row without what the reader paints beside
+// it: the side borders of a prompt, the cue of an assistant message and the
+// time that ends its row. A border row of a prompt is returned as it is.
+func ownText(painted string) string {
+	text := strings.TrimSpace(ansi.Strip(painted))
+	if strings.HasPrefix(text, "╭") || strings.HasPrefix(text, "╰") {
+		return text
+	}
+	text = strings.TrimSuffix(strings.TrimPrefix(text, "│"), "│")
+	for _, glyph := range []string{glyphAnswer, glyphProgress} {
+		text = strings.TrimPrefix(text, glyph+" ")
+	}
+	return strings.TrimSpace(endsInTime.ReplaceAllString(strings.TrimSpace(text), ""))
+}
+
 func TestReaderScrollLatency(t *testing.T) {
 	readerLatency(t, func(t *testing.T, m Model) {
 		m = showTools(m) // the rows of the frozen workload, as before tools could be hidden
@@ -183,7 +203,7 @@ func TestReaderScrollLatency(t *testing.T) {
 			screen := strings.Split(m.View(), "\n")
 			top += step
 			if m.viewer.vp.YOffset != top || m.viewer.focusedMarker != -1 ||
-				strings.TrimSpace(ansi.Strip(screen[1])) != strings.TrimSpace(shown(top)) {
+				ownText(screen[1]) != strings.TrimSpace(shown(top)) {
 				t.Fatalf("wrong scroll position or painted row at %d", top)
 			}
 			return 0
@@ -262,7 +282,7 @@ func TestReaderToolsLatency(t *testing.T) {
 			shown := m.viewer.active
 			t.Logf("%-22s n=1   first=%8.3fms rows=%d→%d markers=%d→%d", name, float64(took)/float64(time.Millisecond),
 				len(hidden.rows), len(shown.rows), len(hidden.markers), len(shown.markers))
-			if m.viewer.findReadingAnchor() != reading || strings.TrimSpace(ansi.Strip(screen[1])) != top || took > 100*time.Millisecond {
+			if m.viewer.findReadingAnchor() != reading || ownText(screen[1]) != top || took > 100*time.Millisecond {
 				t.Fatalf("%s took %v or lost the reading position", name, took)
 			}
 			return shown, took
@@ -291,7 +311,7 @@ func TestReaderToolsLatency(t *testing.T) {
 			screen := strings.Split(m.View(), "\n")
 			want := modes[m.prefs.tools]
 			if len(m.viewer.active.rows) != len(want.rows) || len(m.viewer.active.markers) != len(want.markers) ||
-				m.viewer.findReadingAnchor() != reading || strings.TrimSpace(ansi.Strip(screen[1])) != top {
+				m.viewer.findReadingAnchor() != reading || ownText(screen[1]) != top {
 				t.Fatalf("wrong rows or reading position in mode %q", m.prefs.tools.label())
 			}
 			return 0
@@ -458,6 +478,13 @@ func TestReaderEditsLatency(t *testing.T) {
 		}
 		reading := m.viewer.findReadingAnchor()
 		top := strings.TrimSpace(ansi.Strip(shown.rows[m.viewer.vp.YOffset]))
+		// A marker is one row, and a blank row goes with it where it stood
+		// between two blocks: the rows without the edits are those of a fresh
+		// layout.
+		hiddenRows := len(renderTranscript(m.viewer.platform(), shown.messages, m.styles, m.viewer.contentWidth(), visibility{prefs: hiddenEdits}).rows)
+		if len(shown.rows)-hiddenRows < edits {
+			t.Fatalf("rows without edits = %d of %d, with %d edits", hiddenRows, len(shown.rows), edits)
+		}
 		// first times one transition and holds it to the interaction limit.
 		first := func(name string, transition func()) {
 			t.Helper()
@@ -482,13 +509,13 @@ func TestReaderEditsLatency(t *testing.T) {
 			screen := strings.Split(m.View(), "\n")
 			rows, markers := len(shown.rows), edits
 			if m.prefs.hideEdits {
-				rows, markers = rows-edits, 0 // a marker is one row
+				rows, markers = hiddenRows, 0
 			}
 			v := m.viewer
 			if len(v.active.rows) != rows || len(v.active.markers) != markers {
 				t.Fatalf("edits hidden=%v: rows = %d, want %d; markers = %d, want %d", m.prefs.hideEdits, len(v.active.rows), rows, len(v.active.markers), markers)
 			}
-			if at := strings.TrimSpace(ansi.Strip(screen[1])); v.findReadingAnchor() != reading || at != top {
+			if at := ownText(screen[1]); v.findReadingAnchor() != reading || at != top {
 				t.Fatalf("edits hidden=%v: reading %+v on %q, want %+v on %q", m.prefs.hideEdits, v.findReadingAnchor(), at, reading, top)
 			}
 		}
@@ -617,10 +644,10 @@ func TestReaderProgressLatency(t *testing.T) {
 		}
 		m.viewer.vp.SetYOffset(len(shown.rows) / 2)
 		current, ok := m.viewer.currentMessage()
-		if !ok || current.Progress || current.Time.IsZero() {
-			t.Fatal("the reader starts on a message that a filter removes or that records no time")
+		if !ok || current.Role != vault.RoleUser || current.Time.IsZero() {
+			t.Fatal("the reader starts on a message without a border, or one that records no time")
 		}
-		// The reader's own row is text: T changes the heading above it.
+		// The reader's own row is text: T changes the border above it.
 		heading := shown.msgRowStart[m.viewer.findReadingAnchor().message]
 		if m.viewer.vp.YOffset == heading {
 			m.viewer.vp.SetYOffset(heading + 1)
@@ -645,7 +672,7 @@ func TestReaderProgressLatency(t *testing.T) {
 		// placed says what moved under the reader, or nothing.
 		placed := func() string {
 			screen := strings.Split(m.View(), "\n")
-			if at := strings.TrimSpace(ansi.Strip(screen[1])); m.viewer.findReadingAnchor() != reading || at != top {
+			if at := ownText(screen[1]); m.viewer.findReadingAnchor() != reading || at != top {
 				return fmt.Sprintf("reading %+v on %q, want %+v on %q", m.viewer.findReadingAnchor(), at, reading, top)
 			}
 			return ""
@@ -709,7 +736,9 @@ func TestReaderProgressLatency(t *testing.T) {
 			}
 		}
 		first("filter/progress first hide", toggle)
-		if !m.prefs.hideProgress || rows[true] > rows[false]-3*progress {
+		// A note is at least one row. The blank row after it stays where an
+		// edit or a group of calls follows the note.
+		if !m.prefs.hideProgress || rows[true] > rows[false]-progress {
 			t.Fatalf("hiding %d notes removed %d rows", progress, rows[false]-rows[true])
 		}
 		first("filter/progress first show", toggle)
@@ -843,7 +872,7 @@ func TestReaderSystemFilterLatency(t *testing.T) {
 	first := time.Since(start)
 	t.Logf("%-22s n=1   first=%8.3fms", "filter/system first", float64(first)/float64(time.Millisecond))
 	if len(m.viewer.active.rows) != hidden+300 || m.viewer.findReadingAnchor() != reading ||
-		strings.TrimSpace(ansi.Strip(screen[1])) != top || first > 100*time.Millisecond {
+		ownText(screen[1]) != top || first > 100*time.Millisecond {
 		t.Fatalf("first reveal took %v or shows the wrong rows or reading position", first)
 	}
 	next, _ = m.Update(keyMsg("s"))
@@ -860,7 +889,7 @@ func TestReaderSystemFilterLatency(t *testing.T) {
 			rows += 300 // a header, one body row and a separator each
 		}
 		if len(m.viewer.active.rows) != rows || m.viewer.findReadingAnchor() != reading ||
-			strings.TrimSpace(ansi.Strip(screen[1])) != top {
+			ownText(screen[1]) != top {
 			t.Fatalf("wrong rows or reading position with system=%v", m.prefs.system)
 		}
 		return 0

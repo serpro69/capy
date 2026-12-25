@@ -27,10 +27,19 @@ type displayElement struct {
 	group  int
 	header bool
 	// leads marks the element that stands for its message's first row: the
-	// first one shown, or the first of a message that shows nothing. A shown
-	// message is headed there. closes marks the last one shown, which a
-	// separator follows.
+	// first one shown, or the first of a message that shows nothing. closes
+	// marks an element that a blank row follows. In a plain find view that is
+	// the last one shown of its message. The normal view separates blocks
+	// instead (arrange).
 	leads, closes bool
+	// headed marks an element whose rows start with one structural row before
+	// its own text: the heading of its message, the top border of a prompt or
+	// the only row of a marker. A plain find view heads every message where it
+	// leads. The normal view heads no assistant message (arrange).
+	headed bool
+	// cue is what the normal view paints beside the element's own text. A
+	// plain find view has none.
+	cue cueKind
 	// revealed marks an element the layout's reveal keeps on screen for,
 	// whether or not the preferences would show it anyway: what it covers,
 	// and the prose around a call it reveals alone.
@@ -167,12 +176,12 @@ func (r *renderedTranscript) addCall(mi, i int) int {
 	return 1
 }
 
-// markEnds sets leads and closes on elements in display order: for each
-// message the first and the last element shown, or the first one of a message
-// that shows nothing. A group header heads no message. It can close the one
-// its first member belongs to, as that member does when it is the last one
-// shown: the separator then follows the header whether its group is open or
-// closed, and the header keeps its row when the reader toggles it.
+// markEnds sets leads, headed and closes on elements in display order: for
+// each message the first and the last element shown, or the first one of a
+// message that shows nothing. A group header heads no message. It can close
+// the one its first member belongs to, as that member does when it is the
+// last one shown: the separator then follows the header whether its group is
+// open or closed, and the header keeps its row when the reader toggles it.
 func markEnds(elements []displayElement, messages int) {
 	lead, tail := make([]int, messages), make([]int, messages)
 	for i := range lead {
@@ -197,12 +206,13 @@ func markEnds(elements []displayElement, messages int) {
 			lead[e.message] = i // nothing of the message is shown
 		}
 		e.leads, e.closes = lead[e.message] == i, tail[e.message] == i
+		e.headed = e.leads
 	}
 }
 
 // begin places a visible element on the next row and records the inverse
 // mapping for wrapped and structural rows alike. It reports whether the
-// element heads its message.
+// element leads its message.
 func (r *renderedTranscript) begin(i int) bool {
 	e := &r.elements[i]
 	e.row = len(r.rows)
@@ -323,11 +333,12 @@ func (r renderedTranscript) end(i int) int {
 	return len(r.rows)
 }
 
-// body returns the rows of a visible element's own text, without the header
-// and the separator its place in the message gives it. Not for a marker.
+// body returns the rows of a visible element's own text, without the header,
+// the bottom border and the separator its place in the transcript gives it.
+// Not for a marker.
 func (r renderedTranscript) body(i int) []string {
 	e := r.elements[i]
-	start, end := e.row+e.headerRows(), r.end(i)
+	start, end := e.row+e.headerRows(), r.end(i)-e.footRows()
 	if e.closes {
 		end--
 	}
@@ -351,10 +362,20 @@ func (r renderedTranscript) revealOnScreen(top, height int) bool {
 	return r.elements[r.painted[r.revealed.from]].row < top+height && end > top
 }
 
-// headerRows counts the row a leading element starts with before its own
-// text: the header of its message, or the only row of a marker.
+// headerRows counts the row an element starts with before its own text: the
+// header of its message, the top border of a prompt or the only row of a
+// marker.
 func (e displayElement) headerRows() int {
-	if e.leads {
+	if e.headed {
+		return 1
+	}
+	return 0
+}
+
+// footRows counts the row that follows an element's own text before any
+// separator: the bottom border of a prompt.
+func (e displayElement) footRows() int {
+	if e.cue == cuePrompt {
 		return 1
 	}
 	return 0
@@ -421,7 +442,8 @@ func assistantProse(body string, parts []vault.TranscriptPart) string {
 
 // renderBody lays out the own text of a call or a run of prose. source asks
 // for the escaped source of prose the rendered mode shows as Markdown
-// (bodyRows).
+// (bodyRows). A call starts in the first cell, like the markers it stands
+// among. Prose leaves the gutter.
 func (e displayElement) renderBody(ctx context.Context, m vault.TranscriptMessage, st Styles, width int, source bool) elementRows {
 	part := m.Parts[e.first]
 	if part.Call {
@@ -443,12 +465,12 @@ func (e displayElement) renderProse(ctx context.Context, m vault.TranscriptMessa
 	// Markdown.
 	for i := e.first - 1; i >= 0; i-- {
 		if !m.Parts[i].Call {
-			return elementRows{rows: wrapBody(text, st.Body, width)}
+			return elementRows{rows: wrapProse(text, st.Body, width)}
 		}
 	}
 	for _, later := range m.Parts[e.limit:] {
 		if !later.Call {
-			return elementRows{rows: wrapBody(text, st.Body, width)}
+			return elementRows{rows: wrapProse(text, st.Body, width)}
 		}
 	}
 	return bodyRows(ctx, m.Role, text, st, width, source)

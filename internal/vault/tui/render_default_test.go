@@ -11,8 +11,9 @@ import (
 )
 
 // In the default build, renderBody must be byte-for-byte the lipgloss word-wrap
-// (wrapBody) for every role — markdown is NOT rendered. This guards the design
-// goal that the default build's behavior is unchanged by the glamour seam.
+// for every role — markdown is NOT rendered. Prose leaves its gutter
+// (wrapProse) and any other text starts in the first cell (wrapBody). This
+// guards the design goal that the default build links no renderer.
 func TestRenderBody_DefaultIsLipglossOnly(t *testing.T) {
 	st := DefaultStyles()
 	md := "# Heading\n\nSome **bold** text\n\n- one\n- two\n"
@@ -21,7 +22,10 @@ func TestRenderBody_DefaultIsLipglossOnly(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			got := renderBody(role, md, st, 80)
 			want := wrapBody(md, st.Body, 80)
-			assert.Equal(t, want, got, "default renderBody must equal wrapBody (no markdown styling)")
+			if isProse(role) {
+				want = wrapProse(md, st.Body, 80)
+			}
+			assert.Equal(t, want, got, "default renderBody must equal the plain wrap (no markdown styling)")
 		})
 	}
 }

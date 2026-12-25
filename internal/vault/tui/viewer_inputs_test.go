@@ -65,7 +65,10 @@ func TestReaderMixedCopy(t *testing.T) {
 		t.Fatalf("missing row %q", text)
 	}
 	for _, v := range []viewerModel{m.viewer, searchViewer(t, m.viewer, "Last paragraph")} {
-		copyRow(v, "▌ Claude", prose)
+		if v.find.view.plain {
+			// Only a plain find view heads an assistant message.
+			copyRow(v, "▌ Claude", prose)
+		}
 		copyRow(v, "→ literal", prose)
 		copyRow(v, "echo **raw**", "Bash echo **raw**")
 		copyRow(v, "Last paragraph", prose)
@@ -199,7 +202,7 @@ func TestReaderProse(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, tc.want, text)
 			assert.Equal(t, strings.Join(tc.parts, "\n"), v.active.messages[0].Body)
-			assert.Equal(t, renderBody(vault.RoleAssistant, tc.want, v.styles, v.contentWidth()), v.active.rows[1:len(v.active.rows)-1])
+			assert.Equal(t, renderBody(vault.RoleAssistant, tc.want, v.styles, v.contentWidth()), v.active.rows[:len(v.active.rows)-1])
 		})
 	}
 }
@@ -224,8 +227,7 @@ func TestReaderSilentCall(t *testing.T) {
 	text, ok := v.copyText()
 	require.True(t, ok)
 	assert.Equal(t, prose, text)
-	want := append([]string{v.styles.transcriptMessageHeader(msg, vault.PlatformClaudeCode, v.prefs, v.contentWidth())},
-		renderBody(vault.RoleAssistant, prose, v.styles, v.contentWidth())...)
+	want := renderBody(vault.RoleAssistant, prose, v.styles, v.contentWidth())
 	assert.Equal(t, append(want, wrapBody("→ Bash ls", v.styles.Body, v.contentWidth())...), v.active.rows[:len(v.active.rows)-1])
 	v.vp.SetYOffset(len(v.active.rows) - 2)
 	require.Contains(t, v.active.rows[v.vp.YOffset], "→ Bash ls")
@@ -239,14 +241,19 @@ func TestReaderSilentCall(t *testing.T) {
 func TestViewerCodeInputSourceJump(t *testing.T) {
 	v, _ := codeInputViewer(t)
 	require.Len(t, v.active.markers, 2)
-	assert.Equal(t, 2, strings.Count(ansi.Strip(v.active.content()), "▌ Codex"),
-		"the owning entry has one header; the trailing separate entry has one")
+	cued := 0
+	for _, e := range v.active.elements {
+		if e.cue != cueNone {
+			cued++
+		}
+	}
+	assert.Equal(t, 2, cued, "the owning entry has one cue; the trailing separate entry has one")
+	assert.NotContains(t, ansi.Strip(v.active.content()), "▌ Codex")
 	assert.True(t, v.active.messages[0].SourceAnchor)
 	assert.Greater(t, v.active.msgRowStart[1], v.vp.Height)
 	for _, line := range []int{1, 2, 3, 4} {
 		v = v.jumpTo("", line)
-		assert.Contains(t, ansi.Strip(v.View()), "▌ Codex")
-		assert.Contains(t, ansi.Strip(v.View()), "needle visible early", "source line %d", line)
+		assert.Contains(t, ansi.Strip(v.View()), glyphAnswer+" needle visible early", "source line %d", line)
 	}
 	// Local marker return and rewrap use ordinals, so SourceAnchor cannot pull
 	// a detail return back up to the assistant's header.

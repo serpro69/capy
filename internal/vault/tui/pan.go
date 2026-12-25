@@ -20,6 +20,10 @@ import (
 // the window as it is when it is painted (maxPan), so a block that fitted the
 // width it was laid out for is in reach as soon as the window is narrower,
 // before the rows of the new width arrive.
+//
+// A region inside a prompt is painted between the prompt's borders
+// (regionWindow): its window is narrower, and starts after the cell the left
+// border stands in.
 
 // wideSpan is one such run: rows [first, limit) of a layout, or of one
 // element's own text, and the cells of its widest row.
@@ -28,6 +32,9 @@ type wideSpan struct {
 	// gaps marks rows that hold runs of blank cells as their length (gap), to
 	// be drawn only where a window shows them: a table's.
 	gaps bool
+	// framed marks a region of a layout that lies inside a prompt, whose
+	// borders take a cell on either side of it.
+	framed bool
 }
 
 // from returns the span counted from another first row.
@@ -78,13 +85,35 @@ func maxPan(width, window int) int {
 	return width - window + 1
 }
 
+// regionWindow is where the rows of a region are painted: the cell of a row
+// that stands first before the reader pans, and how many cells are shown. A
+// region fills the terminal's width from its first cell. One inside a prompt
+// lies between the prompt's borders: the left one stands in the first cell of
+// the gutter. A window that was not measured shows a region whole.
+func (m viewerModel) regionWindow(region int) (base, cells int) {
+	span := m.active.wide[region]
+	switch {
+	case span.framed:
+		return 1, max(m.contentWidth()-2, 0)
+	case m.width <= 0:
+		return 0, span.width
+	}
+	return 0, m.width
+}
+
+// regionPan is how far a region pans in its window as it is now.
+func (m viewerModel) regionPan(region int) int {
+	base, cells := m.regionWindow(region)
+	return maxPan(m.active.wide[region].width-base, cells)
+}
+
 // panOf is the offset a region is painted at: the reader's, held to the extent
 // the region has in the window as it is now.
 func (m viewerModel) panOf(region int) int {
 	if region < 0 || region >= len(m.pan) {
 		return 0
 	}
-	return min(m.pan[region], maxPan(m.active.wide[region].width, m.width))
+	return min(m.pan[region], m.regionPan(region))
 }
 
 // panned moves every region the window paints, each within its own extent.
@@ -97,7 +126,7 @@ func (m viewerModel) panned(move func(offset int) int) viewerModel {
 			continue
 		}
 		at := m.panOf(region)
-		to := min(max(move(at), 0), maxPan(m.active.wide[region].width, m.width))
+		to := min(max(move(at), 0), m.regionPan(region))
 		if to == at && (region >= len(m.pan) || m.pan[region] == at) {
 			continue
 		}
@@ -118,23 +147,19 @@ func (m viewerModel) panned(move func(offset int) int) viewerModel {
 func (m viewerModel) overflows() bool {
 	return slices.ContainsFunc(m.windowRows(), func(row int) bool {
 		region := m.active.wideAt(row)
-		return region >= 0 && maxPan(m.active.wide[region].width, m.width) > 0
+		return region >= 0 && m.regionPan(region) > 0
 	})
 }
 
 // paintWide paints a row of a region at the reader's offset, or reports that
-// the row is in none. A window that was not measured shows the region whole.
+// the row is in none. The borders of a prompt are no part of it (paintPrompt).
 func (m viewerModel) paintWide(row int, line string) (string, bool) {
 	region := m.active.wideAt(row)
 	if region < 0 {
 		return "", false
 	}
-	span := m.active.wide[region]
-	window := m.width
-	if window <= 0 {
-		window = span.width
-	}
-	return m.styles.panRow(line, m.panOf(region), window, span.gaps), true
+	base, cells := m.regionWindow(region)
+	return m.styles.panRow(line, base, m.panOf(region), cells, m.active.wide[region].gaps), true
 }
 
 // Overflow cues stand in the first and the last cell of a panned row. They
@@ -145,24 +170,27 @@ const (
 )
 
 // panRow paints the slice of a wide row that a window of the given cells
-// shows from an offset on. A panned row gives its first cell to the cue that
-// says it does not start at its first cell, and a row with more to its right
-// ends in the other cue, so the text between them never hides under one. A
-// blank row of a panned region keeps that cell blank: every row of a region
-// starts in the same column. A window too narrow for cues shows none. Only
-// the cells up to the window's right edge are read, however long the row is.
-func (s Styles) panRow(row string, offset, window int, gaps bool) string {
+// shows from an offset on. The window starts at the row's cell base before the
+// reader pans: the cells left of it are a gutter that something else is
+// painted in. A panned row gives its first cell to the cue that says it does
+// not start at its first cell, and a row with more to its right ends in the
+// other cue, so the text between them never hides under one. A blank row of a
+// panned region keeps that cell blank: every row of a region starts in the
+// same column. A window too narrow for cues shows none. Only the cells up to
+// the window's right edge are read, however long the row is.
+func (s Styles) panRow(row string, base, offset, window int, gaps bool) string {
 	cues := window >= cueWindow
 	cells := window
 	if cues && offset > 0 {
 		cells--
 	}
-	cut := cutCells(row, offset, cells, gaps)
+	from := base + offset
+	cut := cutCells(row, from, cells, gaps)
 	text := cut.text
 	if cues && cut.more {
 		// Every cell up to the cue is taken: a grapheme across the edge
 		// leaves its cells blank.
-		text = cutCells(row, offset, cells-1, gaps).text + s.Help.Render(cueRight)
+		text = cutCells(row, from, cells-1, gaps).text + s.Help.Render(cueRight)
 	}
 	switch {
 	case !cues || offset <= 0:

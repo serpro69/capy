@@ -57,12 +57,13 @@ func TestViewerOpensPlainThenRendersMarkdown(t *testing.T) {
 	assert.Zero(t, v.active.drafts)
 	assert.Zero(t, v.active.failures)
 	// The style of a test run has no terminal to style for: it keeps emphasis
-	// and heading marks, and renders inline code and list items.
+	// marks, heading marks and the backticks of inline code, and renders list
+	// items.
 	rendered := ansi.Strip(v.active.content())
-	for _, syntax := range []string{"`handler`", "- first", "- second"} {
+	for _, syntax := range []string{"- first", "- second"} {
 		assert.NotContains(t, rendered, syntax, "Markdown is rendered")
 	}
-	for _, text := range []string{"summarize", "Summary", "The handler now", "Details", "• first", "• second"} {
+	for _, text := range []string{"summarize", "Summary", "The `handler` now", "Details", "• first", "• second"} {
 		assert.Contains(t, rendered, text)
 	}
 	assert.NotContains(t, rendered, "go test")
@@ -125,7 +126,7 @@ func TestViewerNewlyShownProseIsDraftFirst(t *testing.T) {
 func TestViewerMarkdownFailureIsReported(t *testing.T) {
 	renderer := renderMarkdown
 	t.Cleanup(func() { renderMarkdown = renderer })
-	renderMarkdown = func(context.Context, string, int) (string, error) {
+	renderMarkdown = func(context.Context, string, int, markdownLook) (string, error) {
 		return "", errors.New("renderer broke on the handler")
 	}
 
@@ -190,7 +191,7 @@ func TestAppJumpHeldThroughRendering(t *testing.T) {
 	assert.Less(t, marker(m), draftRow, "the rendered prose above it has fewer rows")
 	assert.Equal(t, result, m.viewer.active.markers[m.viewer.focusedMarker])
 	assert.True(t, m.viewer.focusedMarkerVisible(), "the reader is still on the result's marker")
-	assert.NotContains(t, ansi.Strip(m.viewer.active.content()), "`line`")
+	assert.Contains(t, ansi.Strip(m.viewer.active.content()), "prose. One `line`", "the lines of the source are one paragraph")
 }
 
 // No renderer runs on Update: an opening, a first width, a choice that shows
@@ -200,13 +201,13 @@ func TestViewerUpdateNeverRendersMarkdown(t *testing.T) {
 	renderer := renderMarkdown
 	t.Cleanup(func() { renderMarkdown = renderer })
 	working, onUpdate, inWorker := false, 0, 0
-	renderMarkdown = func(ctx context.Context, body string, width int) (string, error) {
+	renderMarkdown = func(ctx context.Context, body string, width int, look markdownLook) (string, error) {
 		if working {
 			inWorker++
 		} else {
 			onUpdate++
 		}
-		return renderer(ctx, body, width)
+		return renderer(ctx, body, width, look)
 	}
 	work := func(v viewerModel) viewerModel {
 		t.Helper()
@@ -258,9 +259,9 @@ func TestViewerReflowCancelsBetweenMessages(t *testing.T) {
 	require.Equal(t, 3, v.active.drafts)
 	v, rendering := held(t, v)
 	calls := 0
-	renderMarkdown = func(ctx context.Context, body string, width int) (string, error) {
+	renderMarkdown = func(ctx context.Context, body string, width int, look markdownLook) (string, error) {
 		calls++
-		out, err := renderer(ctx, body, width)
+		out, err := renderer(ctx, body, width, look)
 		v = v.invalidateFind() // as a key would, while this call is in progress
 		return out, err
 	}
@@ -281,7 +282,7 @@ func TestGlamourRenderStartsNoCallWhenCancelled(t *testing.T) {
 	resetGlamourCache()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	out, err := glamourRender(ctx, "# heading", 40)
+	out, err := glamourRender(ctx, "# heading", 40, markdownLook{})
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Empty(t, out)
 	assert.Nil(t, currentGlamourRenderer(), "no renderer was built for the cancelled width")
@@ -297,7 +298,7 @@ func TestGlamourRenderStartsNoCallWhenCancelled(t *testing.T) {
 	t.Cleanup(func() { renderMarkdown = renderer })
 	for _, output := range []string{"a rendered row      ", "unsafe \x1b]52;c;ZXZpbA==\x07 output"} {
 		ctx, cancel := context.WithCancel(t.Context())
-		renderMarkdown = func(context.Context, string, int) (string, error) {
+		renderMarkdown = func(context.Context, string, int, markdownLook) (string, error) {
 			cancel()
 			return output, nil
 		}
@@ -317,11 +318,11 @@ func TestViewerReflowCancelledInLastMessage(t *testing.T) {
 	require.Equal(t, 3, v.active.drafts)
 	v, rendering := held(t, v)
 	calls := 0
-	renderMarkdown = func(ctx context.Context, body string, width int) (string, error) {
+	renderMarkdown = func(ctx context.Context, body string, width int, look markdownLook) (string, error) {
 		if calls++; calls == 3 {
 			v = v.invalidateFind() // the key arrives while the job waits its turn
 		}
-		return renderer(ctx, body, width)
+		return renderer(ctx, body, width, look)
 	}
 	result := findResult(t, rendering)
 	require.Equal(t, 3, calls)
@@ -342,7 +343,7 @@ func TestViewerReflowCancelledInLastMessage(t *testing.T) {
 func TestViewerUnsafeMarkdownOutputIsDiscarded(t *testing.T) {
 	renderer := renderMarkdown
 	t.Cleanup(func() { renderMarkdown = renderer })
-	renderMarkdown = func(context.Context, string, int) (string, error) {
+	renderMarkdown = func(context.Context, string, int, markdownLook) (string, error) {
 		return "styled \x1b]52;c;ZXZpbA==\x07 and \x1b[2J text", nil
 	}
 	v := reflowed(t, newViewerModel(DefaultStyles(), 80, 30).loadSession(markdownSession(t), nil))

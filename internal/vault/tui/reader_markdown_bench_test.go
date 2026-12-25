@@ -59,7 +59,7 @@ func BenchmarkReaderMarkdownLayout(b *testing.B) {
 					}
 					renderer := renderMarkdown
 					defer func() { renderMarkdown = renderer }()
-					renderMarkdown = func(_ context.Context, body string, _ int) (string, error) { return dark.Render(body) }
+					renderMarkdown = func(_ context.Context, body string, _ int, _ markdownLook) (string, error) { return dark.Render(body) }
 				}
 				b.ReportAllocs()
 				var rt renderedTranscript

@@ -46,9 +46,9 @@ const (
 	maxHighlightBytes = 64 << 10
 	maxHighlightLines = 1024
 
-	// markdownMargin is the left margin the renderer's standard styles give a
-	// document. They give a code block the same margin again.
-	markdownMargin = 2
+	// markdownMargin is the left margin of a rendered document: the gutter
+	// every row of prose leaves. A code block has the same margin again.
+	markdownMargin = proseGutter
 
 	// tableGutter is how many cells separate two columns of a table.
 	tableGutter = 2
@@ -449,7 +449,7 @@ func (p markdownPlan) rows(ctx context.Context, st Styles, width int) (rows []st
 		var span wideSpan
 		switch piece.kind {
 		case pieceProse:
-			if part, ok = markdownRows(ctx, p.run(piece), width); !ok {
+			if part, ok = markdownRows(ctx, p.run(piece), st, width); !ok {
 				return nil, nil, false
 			}
 			part = unpadded(trimBlankRows(part))
@@ -773,16 +773,17 @@ func (p markdownPlan) tableRows(ctx context.Context, n ast.Node, st Styles) ([]s
 }
 
 // literalRows shows a document as its escaped source: wrapped like any plain
-// text, except for the lines of its code blocks and tables, which keep one
-// row each and are its regions. A cancelled layout gets rows that are not
-// used.
+// prose, except for the lines of its code blocks and tables, which keep one
+// row each after the gutter and are its regions. A cancelled layout gets rows
+// that are not used.
 func (p markdownPlan) literalRows(ctx context.Context, st Styles, width int) (rows []string, wide []wideSpan) {
 	at := 0
 	wrapTo := func(end int) {
 		if end > at {
-			rows = append(rows, wrapBody(strings.TrimSuffix(p.text[at:end], "\n"), st.Body, width)...)
+			rows = append(rows, wrapProse(strings.TrimSuffix(p.text[at:end], "\n"), st.Body, width)...)
 		}
 	}
+	gutter := strings.Repeat(" ", markdownMargin)
 	for _, lines := range p.intact {
 		wrapTo(lines[0])
 		part := strings.Split(strings.TrimSuffix(p.text[lines[0]:lines[1]], "\n"), "\n")
@@ -790,7 +791,7 @@ func (p markdownPlan) literalRows(ctx context.Context, st Styles, width int) (ro
 			if i%layoutCheckRows == 0 && ctx.Err() != nil {
 				return nil, nil
 			}
-			part[i] = st.Body.Render(line)
+			part[i] = st.Body.Render(gutter + line)
 		}
 		wide = append(wide, widestSpan(part).from(len(rows)))
 		rows = append(rows, part...)

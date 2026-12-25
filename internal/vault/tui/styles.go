@@ -14,14 +14,23 @@ import "github.com/charmbracelet/lipgloss"
 // The default build is lipgloss-only — glamour (rich markdown / syntax
 // highlighting) is excluded to keep the binary lean (see docs/feat/wip/vault/design.md
 // §Dependencies). The opt-in `-tags glamour` build renders user/assistant
-// markdown through glamour (render_glamour.go); these lipgloss styles still
-// apply to role headers, subagent markers, and panel chrome in both builds.
+// markdown through glamour (render_glamour.go), which takes its colors from
+// these styles too (markdownLook); they apply to role cues, prompt borders,
+// subagent markers, and panel chrome in both builds.
+//
+// No style sets a background or the color of ordinary text: the terminal's
+// own foreground is readable on its background, light or dark. Color never
+// carries a distinction alone: a glyph, a border or a label says the same
+// where the terminal takes no styling.
 type Styles struct {
-	// Role styles for the viewer headers and search-result rows.
+	// Role styles for the viewer headers, role cues and search-result rows.
 	RoleUser      lipgloss.Style
 	RoleAssistant lipgloss.Style
 	RoleTool      lipgloss.Style
 	RoleSystem    lipgloss.Style
+
+	// Prompt draws the border around a user prompt.
+	Prompt lipgloss.Style
 
 	// Subagent launch markers: dimmed when visible-only, accented when openable.
 	Marker         lipgloss.Style
@@ -29,8 +38,10 @@ type Styles struct {
 	MarkerFocused  lipgloss.Style
 
 	// Progress dims explicit commentary, on top of the styling its rows have.
-	// Time is the recorded time beside a role label.
+	// System dims the text of a system message. Time is the recorded time of
+	// an entry, beside its label or at the end of its first row.
 	Progress lipgloss.Style
+	System   lipgloss.Style
 	Time     lipgloss.Style
 
 	// Body text and structural chrome.
@@ -45,6 +56,12 @@ type Styles struct {
 	DiffAdd  lipgloss.Style
 	DiffDel  lipgloss.Style
 	DiffHunk lipgloss.Style
+
+	// Rendered Markdown: headings, inline code and link targets. Emphasis is
+	// weight and slant alone, and quote bars and rules are in the status style.
+	Heading    lipgloss.Style
+	InlineCode lipgloss.Style
+	Link       lipgloss.Style
 
 	// Tokens of a highlighted code block in rendered Markdown. Every other
 	// token is in the body style.
@@ -68,7 +85,6 @@ const (
 	colMagenta = lipgloss.Color("5")
 	colBlue    = lipgloss.Color("4")
 	colGray    = lipgloss.Color("8")
-	colWhite   = lipgloss.Color("7")
 	colRed     = lipgloss.Color("1")
 )
 
@@ -80,15 +96,18 @@ func DefaultStyles() Styles {
 		RoleTool:      lipgloss.NewStyle().Foreground(colYellow),
 		RoleSystem:    lipgloss.NewStyle().Foreground(colMagenta),
 
+		Prompt: lipgloss.NewStyle().Foreground(colCyan),
+
 		Marker:         lipgloss.NewStyle().Foreground(colGray).Faint(true),
 		MarkerOpenable: lipgloss.NewStyle().Foreground(colBlue),
 		MarkerFocused:  lipgloss.NewStyle().Foreground(colBlue).Bold(true).Reverse(true),
 
 		Progress: lipgloss.NewStyle().Faint(true),
+		System:   lipgloss.NewStyle().Faint(true),
 		Time:     lipgloss.NewStyle().Foreground(colGray),
 
-		Body:      lipgloss.NewStyle().Foreground(colWhite),
-		Title:     lipgloss.NewStyle().Foreground(colWhite).Bold(true),
+		Body:      lipgloss.NewStyle(),
+		Title:     lipgloss.NewStyle().Bold(true),
 		StatusBar: lipgloss.NewStyle().Foreground(colGray),
 		Help:      lipgloss.NewStyle().Foreground(colGray).Faint(true),
 		ErrorMsg:  lipgloss.NewStyle().Foreground(colRed).Bold(true),
@@ -97,14 +116,18 @@ func DefaultStyles() Styles {
 		DiffDel:  lipgloss.NewStyle().Foreground(colRed),
 		DiffHunk: lipgloss.NewStyle().Foreground(colCyan),
 
+		Heading:    lipgloss.NewStyle().Foreground(colBlue).Bold(true),
+		InlineCode: lipgloss.NewStyle().Foreground(colYellow),
+		Link:       lipgloss.NewStyle().Foreground(colBlue).Underline(true),
+
 		CodeComment: lipgloss.NewStyle().Foreground(colGray),
 		CodeKeyword: lipgloss.NewStyle().Foreground(colMagenta),
 		CodeString:  lipgloss.NewStyle().Foreground(colGreen),
 		CodeNumber:  lipgloss.NewStyle().Foreground(colCyan),
 
-		ResultSelected: lipgloss.NewStyle().Foreground(colWhite).Bold(true).Reverse(true),
+		ResultSelected: lipgloss.NewStyle().Bold(true).Reverse(true),
 		ResultMeta:     lipgloss.NewStyle().Foreground(colGray),
-		Snippet:        lipgloss.NewStyle().Foreground(colWhite),
+		Snippet:        lipgloss.NewStyle(),
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/serpro69/capy/internal/vault"
+	"github.com/stretchr/testify/require"
 )
 
 // displayWidth is the ANSI-aware terminal width of the widest line in s — what
@@ -25,6 +28,48 @@ func firstLine(s string) string { return strings.SplitN(s, "\n", 2)[0] }
 // of this package, which were all recorded within one minute: the local HH:MM,
 // as the viewer prints it.
 var fixtureClock = " · " + time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC).Local().Format("15:04")
+
+// fixtureTime is the same time as it ends the first row of an assistant
+// message, where no label stands before it.
+var fixtureTime = strings.TrimPrefix(fixtureClock, " · ")
+
+// terminalStyles are the standard styles as a terminal shows them: one that
+// takes the 16-color palette, or one that takes no styling, whatever terminal
+// the test binary itself runs on. Every style is bound to a renderer of that
+// kind. The package's default renderer settles its own color profile first, so
+// that the environment set here changes the styles of no other test.
+func terminalStyles(t *testing.T, styled bool) Styles {
+	t.Helper()
+	lipgloss.ColorProfile()
+	if styled {
+		t.Setenv("NO_COLOR", "")
+		t.Setenv("CLICOLOR_FORCE", "1")
+	} else {
+		t.Setenv("NO_COLOR", "1")
+		t.Setenv("CLICOLOR_FORCE", "")
+	}
+	renderer := lipgloss.NewRenderer(io.Discard)
+	st := DefaultStyles()
+	fields := reflect.ValueOf(&st).Elem()
+	for i := range fields.NumField() {
+		style := fields.Field(i).Interface().(lipgloss.Style)
+		fields.Field(i).Set(reflect.ValueOf(style.Renderer(renderer)))
+	}
+	require.Equal(t, styled, st.RoleUser.Render("x") != "x", "the test renderer reads its profile from the environment")
+	return st
+}
+
+// promptTopRow is the top border of a prompt at a content width, as a row
+// without styling shows it: the label, with its time where it has one, and the
+// rule that fills the width.
+func promptTopRow(label string, width int) string {
+	return "╭─ " + label + " " + strings.Repeat("─", width-lipgloss.Width("╭─ "+label+" ╮")) + "╮"
+}
+
+// promptBottomRow is the bottom border of a prompt at a content width.
+func promptBottomRow(width int) string {
+	return "╰" + strings.Repeat("─", width-2) + "╯"
+}
 
 // renderTranscript is the final layout of a transcript, made at once: the rows
 // a viewer shows once its worker has delivered. Production code makes a final

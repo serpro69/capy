@@ -240,14 +240,17 @@ func (m viewerModel) concealed() []bool {
 // where the row was laid out before the reader hid the times. T hides no row,
 // so nothing is concealed for it: the headings of rows that await the reader
 // are laid out again as they are painted, also in a tool detail. Showing the
-// times again waits for the rows that have them.
+// times again waits for the rows that have them. The normal view does not
+// wait: it is laid out again on the key, and the border of a prompt and the
+// time beside an assistant message's cue are painted from those rows
+// (timesShown). The border of a prompt is no heading of this kind.
 func (m viewerModel) timelessHeading(row int) (string, bool) {
 	t := m.active
 	if !m.prefs.hideTimes || t.shown.prefs.hideTimes {
 		return "", false
 	}
 	e, ok := t.elementAt(row)
-	if !ok || !e.leads || e.header || row != e.row || isMarker(t.messages[e.message]) {
+	if !ok || !e.headed || row != e.row || isMarker(t.messages[e.message]) {
 		return "", false
 	}
 	return m.styles.transcriptMessageHeader(t.messages[e.message], t.platform, m.prefs, m.wrapWidth), true

@@ -198,7 +198,8 @@ func TestViewer_ResizeInDetailRendersUnderRightPlatform(t *testing.T) {
 	c = reflowed(t, c.setSize(60, 24))
 	require.Equal(t, 59, c.wrapWidth)
 	assert.True(t, c.target.kind == viewerTargetSidecar)
-	assert.Contains(t, c.active.content(), "Claude", "sidecar assistant header stays Claude")
+	assert.Equal(t, vault.PlatformClaudeCode, c.active.platform, "the rows of a sidecar are laid out again as Claude's")
+	assert.Contains(t, c.active.content(), "subagent findings")
 }
 
 // TestViewer_HeaderIsPlatformAware pins the location segment: the platform name

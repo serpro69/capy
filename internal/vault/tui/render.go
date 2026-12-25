@@ -35,6 +35,12 @@ import (
 // navigation scrolls the focused marker off-screen. Body rows uphold this because
 // wrapBody/renderDiffBody split per-line; marker rows must be flattened with
 // singleLine (labels can carry newlines). Any new rows producer must do the same.
+//
+// INVARIANT — a row of user or assistant prose leaves its first proseGutter
+// cells blank. The normal view paints role cues and the left border of a
+// prompt there (paintRow), over the row's first cell. Rendered Markdown has
+// the gutter as its margin and plain rows as padding (wrapProse): any new
+// producer of prose rows must leave it too.
 type renderedTranscript struct {
 	messages    []vault.TranscriptMessage // complete canonical scope, including hidden messages
 	platform    vault.Platform            // decides the element order
@@ -139,6 +145,7 @@ type elementRows struct {
 // cancelled layout returns the context's error and no usable rows.
 func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility, draft bool) (renderedTranscript, error) {
 	out := newTranscriptLayout(p, messages, shown)
+	out.arrange()
 	out.width = width
 	plain := shown.prefs.plainText
 	var laid map[elementKey]elementRows
@@ -165,7 +172,7 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 		}
 		i := element.message
 		m := messages[i]
-		first := out.begin(ei)
+		out.begin(ei)
 		// A group header shares the ]/[ + enter cycle too: enter opens or
 		// closes its group in place (viewer.toggleGroup).
 		if element.header {
@@ -184,6 +191,9 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 				out.focusedRows = append(out.focusedRows, st.markerRow(m, true))
 			}
 			out.rows = append(out.rows, st.markerRow(m, false))
+			if element.closes {
+				out.rows = append(out.rows, "")
+			}
 			continue
 		}
 		// A collapsed tool_result (A1) renders as an openable marker, sharing the
@@ -194,11 +204,19 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 			label := toolMarkerLabel(m) // count the body once for both styles
 			out.rows = append(out.rows, st.MarkerOpenable.Render("▸ "+label))
 			out.focusedRows = append(out.focusedRows, st.MarkerFocused.Render("▶ "+label))
+			if element.closes {
+				out.rows = append(out.rows, "")
+			}
 			continue
 		}
-		// A message is headed by its first shown element and closed by its
-		// last one, whichever of its elements the filter leaves.
-		if first {
+		// A prompt starts with its top border, and a tool result or a system
+		// message with its heading. An assistant message has neither: a cue
+		// is painted beside its prose (arrange).
+		switch {
+		case !element.headed:
+		case element.cue == cuePrompt:
+			out.rows = append(out.rows, st.promptTop(m, !shown.prefs.hideTimes, width))
+		default:
 			out.rows = append(out.rows, st.transcriptMessageHeader(m, p, shown.prefs, width))
 		}
 		body, ok := laid[element.key()]
@@ -218,7 +236,9 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 			body = bodyRows(ctx, m.Role, m.Body, st, width, draft || plain)
 		}
 		for _, w := range body.wide {
-			out.wide = append(out.wide, w.from(len(out.rows)))
+			w = w.from(len(out.rows))
+			w.framed = element.cue == cuePrompt
+			out.wide = append(out.wide, w)
 		}
 		out.rows = append(out.rows, body.rows...)
 		out.elements[ei].form, out.elements[ei].wide = body.form, body.wide
@@ -228,8 +248,11 @@ func layoutTranscript(ctx context.Context, prev *renderedTranscript, p vault.Pla
 		case body.form == formFailed:
 			out.failures++
 		}
+		if element.cue == cuePrompt {
+			out.rows = append(out.rows, st.promptBottom(width))
+		}
 		if element.closes {
-			out.rows = append(out.rows, "") // blank separator between messages
+			out.rows = append(out.rows, "") // blank separator between blocks
 		}
 	}
 	// The last element may have been cut short like any other.
@@ -251,17 +274,19 @@ func (r *renderedTranscript) keep(i int, laid map[elementKey]elementRows) {
 	e.kept, e.form, e.wide = body.rows, body.form, body.wide
 }
 
-// bodyRows lays out text of a role the build may render as Markdown. With
-// source set it takes the escaped source wherever the rendered mode would
-// render it: the plain mode's rows, and a draft's stand-in. Otherwise the
-// text is rendered, and a renderer failure is reported with rows that are the
-// escaped source too.
+// bodyRows lays out the text of a whole message, or of prose the build may
+// render as Markdown. System text is dimmed. With source set, prose takes its
+// escaped source wherever the rendered mode would render it: the plain mode's
+// rows, and a draft's stand-in. Otherwise it is rendered, and a renderer
+// failure is reported with rows that are the escaped source too.
 func bodyRows(ctx context.Context, role, text string, st Styles, width int, source bool) elementRows {
 	switch {
+	case role == vault.RoleSystem:
+		return elementRows{rows: wrapBody(text, st.System, width)}
 	case !rendersMarkdown(role, width):
-		return elementRows{rows: wrapBody(text, st.Body, width)}
+		return elementRows{rows: plainRows(role, text, st, width)}
 	case source:
-		return elementRows{rows: wrapBody(text, st.Body, width), form: formSource}
+		return elementRows{rows: wrapProse(text, st.Body, width), form: formSource}
 	}
 	rows, wide, failed := renderMarkdownBody(ctx, role, text, st, width)
 	if failed {
@@ -408,7 +433,9 @@ func (r renderedTranscript) markerFromViewport(yOffset, delta int) int {
 // messageHeader renders a role label line, e.g. "▌ You" / "▌ Claude" / "▌ Codex".
 // A queued user message (A2) is annotated "▌ You · queued"; the role (and thus
 // its style) is unchanged — it is a normal user turn that happened to arrive
-// mid-assistant-turn. p names the assistant (see roleLabel).
+// mid-assistant-turn. p names the assistant (see roleLabel). The normal view
+// shows these labels for tool results and system messages only: a prompt has
+// its border (promptTop) and an assistant message its cue (arrange).
 func (s Styles) messageHeader(role string, queued bool, p vault.Platform) string {
 	label := roleLabel(role, p)
 	if queued {
@@ -417,7 +444,8 @@ func (s Styles) messageHeader(role string, queued bool, p vault.Platform) string
 	return s.roleStyle(role).Render("▌ " + label)
 }
 
-// transcriptMessageHeader is shared by normal and find projections. Flatten
+// transcriptMessageHeader is the heading of every message in a plain find
+// view, and of a tool result or a system message in the normal view. Flatten
 // overrides so a header always occupies exactly one viewport row. The time its
 // entry recorded follows the label as local HH:MM, unless the reader hid the
 // times, the entry has none or a positive width cannot hold it.
@@ -429,7 +457,7 @@ func (s Styles) transcriptMessageHeader(m vault.TranscriptMessage, p vault.Platf
 	if prefs.hideTimes || m.Time.IsZero() {
 		return header
 	}
-	timed := header + s.Time.Render(" · "+m.Time.Local().Format("15:04"))
+	timed := header + s.Time.Render(" · "+clock(m))
 	if width > 0 && lipgloss.Width(timed) > width {
 		return header
 	}

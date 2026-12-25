@@ -42,7 +42,7 @@ func TestRenderBody_GlamourStylesMarkdown(t *testing.T) {
 	for _, role := range []string{vault.RoleUser, vault.RoleAssistant} {
 		t.Run(role, func(t *testing.T) {
 			got := renderBody(role, sampleMarkdown, st, 80)
-			raw := wrapBody(sampleMarkdown, st.Body, 80)
+			raw := wrapProse(sampleMarkdown, st.Body, 80)
 
 			assert.NotEqual(t, strings.Join(raw, "\n"), strings.Join(got, "\n"),
 				"glamour output should differ from the plain lipgloss wrap")
@@ -69,12 +69,12 @@ func TestRenderBody_GlamourFallsBackForNonMarkdownRoles(t *testing.T) {
 }
 
 // A zero/negative width (the unwrapped contract, exercised before the first
-// WindowSizeMsg) falls back to wrapBody rather than driving glamour with an
-// invalid wrap width.
+// WindowSizeMsg) falls back to the escaped source, after its gutter, rather
+// than driving glamour with an invalid wrap width.
 func TestRenderBody_GlamourFallsBackOnZeroWidth(t *testing.T) {
 	st := DefaultStyles()
 	got := renderBody(vault.RoleAssistant, sampleMarkdown, st, 0)
-	want := wrapBody(sampleMarkdown, st.Body, 0)
+	want := wrapProse(sampleMarkdown, st.Body, 0)
 	assert.Equal(t, want, got)
 }
 
@@ -100,16 +100,16 @@ func TestRenderBody_GlamourHonorsWidth(t *testing.T) {
 func TestGlamourRender_CachesByWidth(t *testing.T) {
 	resetGlamourCache()
 
-	_, err := glamourRender(t.Context(), "hello", 80)
+	_, err := glamourRender(t.Context(), "hello", 80, markdownLook{})
 	require.NoError(t, err)
 	first := currentGlamourRenderer()
 	require.NotNil(t, first)
 
-	_, err = glamourRender(t.Context(), "world", 80)
+	_, err = glamourRender(t.Context(), "world", 80, markdownLook{})
 	require.NoError(t, err)
 	assert.Same(t, first, currentGlamourRenderer(), "same width should reuse the cached renderer")
 
-	_, err = glamourRender(t.Context(), "again", 40)
+	_, err = glamourRender(t.Context(), "again", 40, markdownLook{})
 	require.NoError(t, err)
 	assert.NotSame(t, first, currentGlamourRenderer(), "a new width should rebuild the renderer")
 }
@@ -128,7 +128,7 @@ func TestGlamourEncodedControlsStayInert(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for _, role := range []string{vault.RoleUser, vault.RoleAssistant} {
 				got := renderBody(role, body, st, 80)
-				if strings.Join(got, "\n") != strings.Join(wrapBody(body, st.Body, 80), "\n") {
+				if strings.Join(got, "\n") != strings.Join(wrapProse(body, st.Body, 80), "\n") {
 					t.Errorf("%s: expected escaped source fallback", role)
 				}
 			}
