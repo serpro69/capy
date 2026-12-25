@@ -320,12 +320,12 @@ func TestViewerEditsKeepFocusAndPlace(t *testing.T) {
 	assert.Equal(t, viewerTargetMain, same.target.kind)
 	assert.Equal(t, 8, edit.active.markers[edit.focusMarker(1).focusedMarker], "navigation starts again from the viewport")
 
-	// On the marker: the separator that closes the answer before it.
+	// On the marker: the blank row that now follows the answer before it.
 	v.vp.SetYOffset(rowNamed(t, v.active, "▸ Edit /p/a.go"))
 	hidden := v.setPrefs(hiddenEdits)
 	assert.Equal(t, rowNamed(t, hidden.active, "Fixing it.")+1, hidden.vp.YOffset)
 	assert.Empty(t, top(hidden))
-	assert.Equal(t, "▌ Claude"+fixtureClock, ansi.Strip(hidden.active.rows[hidden.vp.YOffset+1]), "the next answer follows it directly")
+	assert.Equal(t, "Asking for a review.", stripRows(hidden.active.rows)[hidden.vp.YOffset+1], "the next answer follows it directly")
 
 	// Below it: the same row of the same text.
 	v.vp.SetYOffset(rowNamed(t, v.active, "Asking for a review."))
@@ -363,8 +363,8 @@ func TestViewerHiddenEditBetweenGroups(t *testing.T) {
 	assert.Equal(t, []int{groupMarker(0), groupMarker(1)}, v.active.markers)
 	assert.Zero(t, rowsNamed(v.active, "file changed"))
 	first := v.active.rowForMarker(0)
-	assert.Equal(t, []string{"Working.", headers[0], headers[1], "", "▌ Codex" + fixtureClock}, stripRows(v.active.rows[first-1:first+4]),
-		"nothing is painted between the two headers, and the second closes their entry")
+	assert.Equal(t, []string{"Working.", headers[0], headers[1], "", "Done."}, stripRows(v.active.rows[first-1:first+4]),
+		"nothing is painted between the two headers, and a blank row ends the activity")
 
 	// Each group opens on its own members, and its header keeps its row. A
 	// result repeats the summary of its call, so the calls are told apart by
@@ -405,20 +405,21 @@ func TestViewerHiddenEditBetweenGroups(t *testing.T) {
 	assert.NotContains(t, full, "file changed")
 	prose := v.setPrefs(hiddenEdits)
 	assert.Empty(t, prose.active.markers)
-	assert.Equal(t, []string{"▌ You" + fixtureClock, "go", "", "▌ Codex" + fixtureClock, "Working.", "", "▌ Codex" + fixtureClock, "Done.", ""}, stripRows(prose.active.rows))
+	assert.Equal(t, []string{promptTopRow("You"+fixtureClock, 79), "go", promptBottomRow(79), "", "Working.", "", "Done.", ""}, stripRows(prose.active.rows))
 
-	// Claude records the edit as the result of a call. The header of that
-	// call's group closes its entry in either state, so no row but the marker
-	// changes around a hidden edit.
+	// Claude records the edit as the result of a call. Its marker follows the
+	// header of that call's group, and the blank row that ends the activity
+	// follows whichever of the two is last, so no row but the marker changes
+	// around a hidden edit.
 	claude, _ := toolsSession(t)
 	c := groupedViewer(80, 40).loadSession(claude, nil)
 	at := rowNamed(t, c.active, "Fixing it.")
-	assert.Equal(t, []string{"Fixing it.", "▸ 1 tool call · 1 other" + expandHint, "", "▸ Edit /p/a.go (+1 −1)" + expandHint, "▌ Claude" + fixtureClock},
+	assert.Equal(t, []string{"Fixing it.", "▸ 1 tool call · 1 other" + expandHint, "▸ Edit /p/a.go (+1 −1)" + expandHint, "", "Asking for a review."},
 		stripRows(c.active.rows[at:at+5]))
 	c = c.setPrefs(grouped)
-	assert.Equal(t, []string{"Fixing it.", "▸ 1 tool call · 1 other" + expandHint, "", "▌ Claude" + fixtureClock}, stripRows(c.active.rows[at:at+4]))
+	assert.Equal(t, []string{"Fixing it.", "▸ 1 tool call · 1 other" + expandHint, "", "Asking for a review."}, stripRows(c.active.rows[at:at+4]))
 	open := findKey(t, focusGroup(t, c, 1), "enter")
-	assert.Equal(t, []string{"Fixing it.", "▾ 1 tool call · 1 other" + collapseHint, "→ Edit /p/a.go", "", "▌ Claude" + fixtureClock}, stripRows(open.active.rows[at:at+5]))
+	assert.Equal(t, []string{"Fixing it.", "▾ 1 tool call · 1 other" + collapseHint, "→ Edit /p/a.go", "", "Asking for a review."}, stripRows(open.active.rows[at:at+5]))
 }
 
 // stripRows returns display rows without styling or the padding a renderer

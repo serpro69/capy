@@ -397,10 +397,10 @@ func TestViewerToolGroupBoundaries(t *testing.T) {
 	}
 	require.Equal(t, want, groupHeaders(v.active))
 	first, second := v.active.rowForMarker(0), v.active.rowForMarker(1)
-	assert.Equal(t, first+2, second, "the hidden note paints nothing between the two headers")
-	assert.Empty(t, v.active.rows[first+1], "the separator that closes the first group's entry")
+	assert.Equal(t, first+1, second, "the hidden note paints nothing between the two headers")
+	assert.Equal(t, []string{want[1], "▸ subagent: review", want[2], ""}, stripRows(v.active.rows[second:second+4]), "one blank row ends the activity, before the next prompt")
 	screen := ansi.Strip(v.active.content())
-	requireInOrder(t, screen, "▌ You", want[0], want[1], "subagent: review", want[2], "▌ You", "next", want[3], "Done.")
+	requireInOrder(t, screen, "╭─ You", want[0], want[1], "subagent: review", want[2], "╭─ You", "next", want[3], "Done.")
 	assert.NotContains(t, screen, "away note")
 	assert.NotContains(t, screen, "▌ Tool")
 
@@ -457,8 +457,9 @@ func TestViewerToolGroupBoundaries(t *testing.T) {
 	requireInOrder(t, ansi.Strip(results.active.content()), "▾ 2 tool results"+collapseHint, "▸ Read /p/a.go  ⋯ 1 line(s)", "▸ Read /p/b.go  ⋯ 1 line(s)", "Done.")
 }
 
-// A group whose first call heads an entry stands above that entry's header,
-// which still heads the first text the entry shows.
+// A group whose first call leads an entry stands above the first text the
+// entry shows: a blank row apart while it is closed, and directly above its
+// call once it is open. An assistant entry has no heading in either state.
 func TestViewerToolGroupBeforeProse(t *testing.T) {
 	sess := vault.Session{RawJSONL: jsonlLines(t,
 		userLine("go"),
@@ -468,11 +469,12 @@ func TestViewerToolGroupBeforeProse(t *testing.T) {
 	command := "▸ 1 tool call · 1 command" + expandHint
 	require.Equal(t, []string{command, command}, groupHeaders(v.active))
 	first := v.active.rowForMarker(0)
-	assert.Equal(t, []string{"▌ Claude" + fixtureClock, "Prepared."}, []string{ansi.Strip(v.active.rows[first+1]), strings.TrimSpace(ansi.Strip(v.active.rows[first+2]))})
-	assert.Equal(t, first+1, v.active.msgRowStart[1], "the entry starts on its own header")
-	assert.Equal(t, 2, strings.Count(ansi.Strip(v.active.content()), "▌ Claude"), "one header an entry")
+	assert.Equal(t, []string{"", "Prepared."}, stripRows(v.active.rows[first+1:first+3]))
+	assert.Equal(t, first+2, v.active.msgRowStart[1], "the entry starts on its first text")
+	assert.NotContains(t, ansi.Strip(v.active.content()), "▌ Claude", "an assistant entry has no heading")
+	assert.Equal(t, 2, strings.Count(ansi.Strip(v.View()), glyphAnswer), "one cue an entry")
 	assert.Equal(t, first+3, v.active.rowForMarker(1), "the second header follows the text of its entry")
-	assert.Empty(t, v.active.rows[first+4], "and closes it")
+	assert.Empty(t, v.active.rows[first+4], "and a blank row ends its activity")
 
 	// Both groups start in the same entry. A width change with the second
 	// header on top returns to that header, not to the first.
@@ -487,9 +489,8 @@ func TestViewerToolGroupBeforeProse(t *testing.T) {
 
 	open := findKey(t, findKey(t, v, "]"), "enter")
 	assert.Equal(t, first, open.active.rowForMarker(0))
-	assert.Equal(t, []string{"▌ Claude" + fixtureClock, "→ Bash prepare", "Prepared."}, []string{ansi.Strip(open.active.rows[first+1]),
-		strings.TrimSpace(ansi.Strip(open.active.rows[first+2])), strings.TrimSpace(ansi.Strip(open.active.rows[first+3]))})
-	assert.Equal(t, 2, strings.Count(ansi.Strip(open.active.content()), "▌ Claude"))
+	assert.Equal(t, []string{"→ Bash prepare", "Prepared.", command}, stripRows(open.active.rows[first+1:first+4]), "the call stands directly under its header")
+	assert.Equal(t, 2, strings.Count(ansi.Strip(open.View()), glyphAnswer), "the text keeps the cue of its entry below the call")
 }
 
 // A call without a summary has no row in any mode. It is no member of a
@@ -977,15 +978,14 @@ func TestViewerToolGroupKeepsReadingPlace(t *testing.T) {
 	noted := closed.setPrefs(readerPrefs{system: true, tools: toolsGrouped})
 	assert.Equal(t, header+1, noted.vp.YOffset)
 
-	// Leaving grouped mode: the first member stands for the header, from the
-	// row that heads its entry when it heads one.
+	// Leaving grouped mode: the first member stands for the header.
 	for name, from := range map[string]viewerModel{"closed": v, "open": open} {
 		full := from.setPrefs(fullTools)
 		assert.Contains(t, top(full), "→ Bash run c3", name)
 		assert.Equal(t, rowNamed(t, full.active, "→ Bash run c3"), full.vp.YOffset, name)
 		hidden := from.setPrefs(readerPrefs{})
-		assert.Empty(t, top(hidden), "%s: the separator that closes the answer before it", name)
-		assert.Equal(t, rowNamed(t, hidden.active, "answer 4")-2, hidden.vp.YOffset, name)
+		assert.Empty(t, top(hidden), "%s: the blank row that follows the answer before it", name)
+		assert.Equal(t, rowNamed(t, hidden.active, "answer 4")-1, hidden.vp.YOffset, name)
 	}
 	led := groupedViewer(80, 8).loadSession(vault.Session{RawJSONL: jsonlLines(t,
 		userLine("go\n\n"+strings.Repeat("context\n\n", 8)+"end"),
@@ -995,8 +995,7 @@ func TestViewerToolGroupKeepsReadingPlace(t *testing.T) {
 	led.vp.SetYOffset(led.active.rowForMarker(0))
 	require.Contains(t, top(led), "▸ 1 tool call · 1 command")
 	full := led.setPrefs(fullTools)
-	assert.Contains(t, top(full), "▌ Claude", "the header of the entry its first call heads")
-	assert.Contains(t, ansi.Strip(full.active.rows[full.vp.YOffset+1]), "→ Bash first")
+	assert.Contains(t, top(full), "→ Bash first", "its first call, which leads its entry")
 
 	// A member that closes under the reader gives its place to its header.
 	inside := open

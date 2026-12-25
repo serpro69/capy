@@ -106,7 +106,7 @@ func TestPanRowReachesEveryCell(t *testing.T) {
 			seen := make([]bool, width)
 			shown := map[rune]bool{}
 			for offset := 0; offset <= last; offset++ {
-				painted := st.panRow(row, offset, window, true)
+				painted := st.panRow(row, 0, offset, window, true)
 				plain := ansi.Strip(painted)
 				require.Equal(t, window, ansi.StringWidth(plain), "window %d offset %d: %q", window, offset, plain)
 				body, cells := plain, window
@@ -148,23 +148,23 @@ func TestPanRowReachesEveryCell(t *testing.T) {
 		last := maxPan(ansi.StringWidth(row), window)
 		require.Equal(t, ansi.StringWidth(row)-window, last)
 		for offset := 0; offset <= last; offset++ {
-			painted := st.panRow(row, offset, window, false)
+			painted := st.panRow(row, 0, offset, window, false)
 			assert.Equal(t, cutCells(row, offset, window, false).text, painted, "window %d offset %d", window, offset)
 			assert.Equal(t, window, ansi.StringWidth(painted), "window %d offset %d: %q", window, offset, painted)
 		}
-		assert.True(t, strings.HasSuffix(st.panRow(row, last, window, false), "f"))
+		assert.True(t, strings.HasSuffix(st.panRow(row, 0, last, window, false), "f"))
 	}
-	assert.Empty(t, st.panRow("abc", 1, 0, false), "no window shows nothing")
+	assert.Empty(t, st.panRow("abc", 0, 1, 0, false), "no window shows nothing")
 
 	const window = 12
 	// A row that ends left of the window says so, a row whose margin alone
 	// is hidden does too, and a blank one says nothing.
-	assert.Equal(t, cueLeft, ansi.Strip(st.panRow("    short", 12, window, false)))
-	assert.Equal(t, cueLeft+"   short", ansi.Strip(st.panRow("    short", 1, window, false)))
-	assert.Equal(t, cueLeft+"    "+cueRight, ansi.Strip(st.panRow("          text further right", 1, 6, false)), "also where its text is still out of the window")
-	assert.Equal(t, " ", ansi.Strip(st.panRow("    ", 6, window, false)))
-	assert.Equal(t, " ", ansi.Strip(st.panRow("", 6, window, true)), "the row between two cells of a table")
-	assert.Equal(t, cueLeft+"f", ansi.Strip(st.panRow("abcdef", 5, window, false)))
+	assert.Equal(t, cueLeft, ansi.Strip(st.panRow("    short", 0, 12, window, false)))
+	assert.Equal(t, cueLeft+"   short", ansi.Strip(st.panRow("    short", 0, 1, window, false)))
+	assert.Equal(t, cueLeft+"    "+cueRight, ansi.Strip(st.panRow("          text further right", 0, 1, 6, false)), "also where its text is still out of the window")
+	assert.Equal(t, " ", ansi.Strip(st.panRow("    ", 0, 6, window, false)))
+	assert.Equal(t, " ", ansi.Strip(st.panRow("", 0, 6, window, true)), "the row between two cells of a table")
+	assert.Equal(t, cueLeft+"f", ansi.Strip(st.panRow("abcdef", 0, 5, window, false)))
 	// A row is read up to the window's right edge, however long it is, and
 	// what lies before the window is not copied: not its text to see whether
 	// it is blank, and not the styles that ended there.
@@ -182,7 +182,7 @@ func TestPanRowReachesEveryCell(t *testing.T) {
 	} {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		painted := st.panRow(tc.row, tc.offset, window, true)
+		painted := st.panRow(tc.row, 0, tc.offset, window, true)
 		runtime.ReadMemStats(&after)
 		assert.Equal(t, tc.want, ansi.Strip(painted))
 		assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20), "painting a slice at %d does not copy the row", tc.offset)

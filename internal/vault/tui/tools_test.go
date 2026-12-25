@@ -106,17 +106,17 @@ func TestAppToolsPreference(t *testing.T) {
 		sess     vault.Session
 		always   []string // in source order
 		full     []string // tool activity, shown only in full mode
-		headers  [2]int   // assistant headers while hidden and in full mode
+		cues     int      // assistant entries with prose, in either mode
 		toolRows bool     // full mode heads an inline result
 	}{
 		{"Claude", claude,
 			[]string{"check the build", "I will look.", "Fixing it.", "Edit /p/a.go (+1 −1)", "Asking for a review.", "subagent: review the fix", "All done."},
 			[]string{"→ Bash go build ./...", "build ok", "→ Read /p/a.go", "Read /p/a.go  ⋯ 1 line(s)", "→ Edit /p/a.go"},
-			[2]int{4, 5}, true},
+			4, true},
 		{"Codex", codexToolsSession(t),
 			[]string{"check the build", "I will look.", "Fixing it.", "1 file changed (+1 −0)", "Asking for a review.", "subagent ", "All done."},
 			[]string{"make build", "build ok", "→ apply_patch", "apply_patch · output", "→ exec · input", "exec · input  ⋯ 26 line(s)", "script ok"},
-			[2]int{4, 5}, true},
+			4, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := visibilityApp(t, tc.sess, 100, 60)
@@ -132,7 +132,8 @@ func TestAppToolsPreference(t *testing.T) {
 			}
 			assert.NotContains(t, hidden, "→", "no call summary or placeholder")
 			assert.NotContains(t, hidden, "▌ Tool", "no result or input header")
-			assert.Equal(t, tc.headers[0], strings.Count(hidden, "▌ "+tc.sess.Platform.OrClaude().DisplayName()), "an entry of calls alone leaves no header")
+			assert.NotContains(t, hidden, "▌ "+tc.sess.Platform.OrClaude().DisplayName(), "an assistant entry has no heading")
+			assert.Equal(t, tc.cues, strings.Count(hidden, glyphAnswer), "a cue for each entry that shows prose, and nothing of an entry of calls alone")
 			assert.Contains(t, hidden, "t tools off")
 			assert.Equal(t, renderTranscript(tc.sess.Platform.OrClaude(), m.viewer.active.messages, m.styles, m.viewer.contentWidth(), visibility{}), m.viewer.active)
 
@@ -142,7 +143,8 @@ func TestAppToolsPreference(t *testing.T) {
 			for _, text := range append(slices.Clone(tc.always), tc.full...) {
 				assert.Contains(t, full, text)
 			}
-			assert.Equal(t, tc.headers[1], strings.Count(full, "▌ "+tc.sess.Platform.OrClaude().DisplayName()))
+			assert.NotContains(t, full, "▌ "+tc.sess.Platform.OrClaude().DisplayName())
+			assert.Equal(t, tc.cues, strings.Count(full, glyphAnswer), "a call is no prose: an entry of calls alone has no cue")
 			assert.Equal(t, tc.toolRows, strings.Contains(full, "▌ Tool result"))
 			assert.Equal(t, renderTranscript(tc.sess.Platform.OrClaude(), m.viewer.active.messages, m.styles, m.viewer.contentWidth(), visibility{prefs: fullTools}), m.viewer.active)
 			require.Equal(t, len(m.viewer.active.messages), len(m.viewer.active.msgRowStart), "the canonical scope stays complete")
@@ -284,9 +286,8 @@ func TestReaderJoinedProse(t *testing.T) {
 	v := reflowed(t, newViewerModel(DefaultStyles(), 80, 30).loadSession(sess, nil))
 	msg := v.active.messages[0]
 	require.Len(t, msg.Parts, 5)
-	header := v.styles.transcriptMessageHeader(msg, vault.PlatformClaudeCode, v.prefs, v.contentWidth())
-	whole := append(append([]string{header}, renderBody(vault.RoleAssistant, joined, v.styles, v.contentWidth())...), "")
-	assert.Equal(t, whole, v.active.rows, "one header, the complete prose and one separator")
+	whole := append(renderBody(vault.RoleAssistant, joined, v.styles, v.contentWidth()), "")
+	assert.Equal(t, whole, v.active.rows, "the complete prose and one separator")
 	text, ok := v.copyText()
 	require.True(t, ok)
 	assert.Equal(t, joined, text)
@@ -294,17 +295,21 @@ func TestReaderJoinedProse(t *testing.T) {
 	// first (TestCodexEntriesPutProseFirst), so it decodes no split prose. Its
 	// display order runs through the same layout.
 	codex := renderTranscript(vault.PlatformCodex, v.active.messages, v.styles, v.contentWidth(), visibility{})
-	assert.Equal(t, whole[1:], codex.rows[1:])
-	assert.Contains(t, ansi.Strip(codex.rows[0]), "▌ Codex")
+	assert.Equal(t, whole, codex.rows)
 
 	// Shown calls interrupt it: every fragment is literal and in its place.
+	// Prose leaves the gutter and a call starts in the first cell.
 	full := v.setPrefs(fullTools)
 	var split []string
 	for i, part := range msg.Parts {
-		split = append(split, wrapBody(msg.Body[part.Start:part.End], full.styles.Body, full.contentWidth())...)
+		wrap := wrapProse
+		if part.Call {
+			wrap = wrapBody
+		}
+		split = append(split, wrap(msg.Body[part.Start:part.End], full.styles.Body, full.contentWidth())...)
 		assert.Equal(t, i%2 == 1, part.Call)
 	}
-	assert.Equal(t, append(append([]string{header}, split...), ""), full.active.rows)
+	assert.Equal(t, append(split, ""), full.active.rows)
 	content := ansi.Strip(full.active.content())
 	assert.Contains(t, content, "→ Bash echo **raw**", "a call never passes through Markdown")
 	assert.Contains(t, content, "```go")
@@ -316,7 +321,7 @@ func TestReaderJoinedProse(t *testing.T) {
 	assert.Contains(t, content, "→ Bash ls")
 	assert.NotContains(t, content, "echo **raw**")
 	head := assistantProse(msg.Body, msg.Parts[:3])
-	want := append([]string{header}, wrapBody(head, v.styles.Body, v.contentWidth())...)
+	want := wrapProse(head, v.styles.Body, v.contentWidth())
 	assert.Equal(t, want, revealed.rows[:len(want)], "the parts before it stay one run")
 
 	// A change of mode keeps the reader inside the run they were reading,
@@ -359,7 +364,7 @@ func TestReaderJoinedProse(t *testing.T) {
 		at += 1 + next
 	}
 	assert.NotContains(t, content, "hidden-call")
-	assert.Equal(t, 1, strings.Count(content, "▌ Claude"))
+	assert.Equal(t, 1, strings.Count(ansi.Strip(launch.View()), glyphAnswer), "the text after the launch continues its message without a cue")
 }
 
 // findToolsSession puts one searchable word in each kind of hidden place.
@@ -436,7 +441,7 @@ func TestViewerFindHiddenTools(t *testing.T) {
 		assert.Zero(t, rowsNamed(v.active, "needle-call"))
 		assert.Equal(t, 1, rowsNamed(v.active, "Found it."))
 		rendered := renderBody(vault.RoleAssistant, "Looking now.\n\nFound it.", v.styles, v.contentWidth())
-		assert.Equal(t, rendered, v.active.rows[v.active.msgRowStart[1]+1:v.active.msgRowStart[1]+1+len(rendered)], "the prose is one run again")
+		assert.Equal(t, rendered, v.active.rows[v.active.msgRowStart[1]:v.active.msgRowStart[1]+len(rendered)], "the prose is one run again")
 	})
 
 	t.Run("a short result", func(t *testing.T) {
@@ -765,13 +770,14 @@ func TestViewerToolsKeepReadingPlace(t *testing.T) {
 	}
 
 	// Inside prose: the same row of the same answer, although the call that
-	// headed the message is gone and the answer now does.
+	// led the message is gone and the answer now does, after a blank row.
 	v.vp.SetYOffset(row(v, "answer 3") + 4)
 	want := top(v)
 	hidden := v.setPrefs(readerPrefs{})
 	assert.Equal(t, row(hidden, "answer 3")+4, hidden.vp.YOffset)
 	assert.Equal(t, want, top(hidden))
-	assert.Contains(t, ansi.Strip(hidden.active.rows[row(hidden, "answer 3")-1]), "▌ Claude")
+	assert.Equal(t, hidden.active.msgRowStart[9], row(hidden, "answer 3"))
+	assert.Empty(t, stripRows(hidden.active.rows)[row(hidden, "answer 3")-1])
 	shown := hidden.setPrefs(fullTools)
 	assert.Equal(t, v.vp.YOffset, shown.vp.YOffset)
 	assert.Equal(t, v.active.rows, shown.active.rows)
@@ -779,17 +785,17 @@ func TestViewerToolsKeepReadingPlace(t *testing.T) {
 	// On a row that disappears: the end of the text before it.
 	v.vp.SetYOffset(row(v, "output of c2"))
 	hidden = v.setPrefs(readerPrefs{})
-	assert.Equal(t, row(hidden, "answer 3")-2, hidden.vp.YOffset, "the separator that closes answer 2")
+	assert.Equal(t, row(hidden, "answer 3")-1, hidden.vp.YOffset, "the blank row that follows answer 2")
 	assert.Empty(t, top(hidden))
 	v.vp.SetYOffset(row(v, "→ Bash prepare c0"))
 	assert.Zero(t, v.setPrefs(readerPrefs{}).vp.YOffset, "nothing precedes the first call")
 
-	// On a header that moves from a call to the answer.
-	v.vp.SetYOffset(row(v, "→ Bash prepare c4") - 1)
-	require.Contains(t, top(v), "▌ Claude")
+	// On the call that leads an entry, which the answer then does.
+	v.vp.SetYOffset(row(v, "→ Bash prepare c4"))
+	require.Equal(t, v.active.msgRowStart[12], v.vp.YOffset)
 	hidden = v.setPrefs(readerPrefs{})
 	assert.Equal(t, row(hidden, "answer 4")-1, hidden.vp.YOffset)
-	assert.Contains(t, top(hidden), "▌ Claude")
+	assert.Empty(t, top(hidden))
 
 	// Codex shows its calls on their own lines, around the edits recorded
 	// between them. The same rules hold in that order.
@@ -816,10 +822,11 @@ func TestViewerToolsKeepReadingPlace(t *testing.T) {
 	assert.Equal(t, codex.vp.YOffset, shown.vp.YOffset)
 	assert.Equal(t, codex.active, shown.active)
 	// The second call disappears below the edit it follows: the reader stays
-	// on that edit.
+	// at the end of that edit, on the blank row after its marker.
 	codex.vp.SetYOffset(row(codex, "→ exec after c2"))
 	hidden = codex.setPrefs(readerPrefs{})
-	assert.Contains(t, top(hidden), "1 file changed")
+	assert.Empty(t, top(hidden))
+	assert.Contains(t, ansi.Strip(hidden.active.rows[hidden.vp.YOffset-1]), "1 file changed")
 	assert.Greater(t, hidden.vp.YOffset, row(hidden, "answer 2"))
 	assert.Less(t, hidden.vp.YOffset, row(hidden, "answer 3"))
 }
@@ -850,7 +857,7 @@ func TestViewerJumpRevealsToolGroup(t *testing.T) {
 	assert.Equal(t, entry.wanted(), entry.active.shown)
 	assert.Equal(t, entry.active.msgRowStart[1], entry.vp.YOffset)
 	screen := ansi.Strip(entry.View())
-	for _, text := range []string{"▌ Claude", "Building.", "→ Bash make first", "→ Bash make second", "subagent: review"} {
+	for _, text := range []string{glyphAnswer + " Building.", "→ Bash make first", "→ Bash make second", "subagent: review"} {
 		assert.Contains(t, screen, text)
 	}
 	assert.Zero(t, rowsNamed(entry.active, "short output"), "another line stays hidden")

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/serpro69/capy/internal/vault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,26 +85,27 @@ func TestRenderTranscript_QueuedUserHeaderAnnotated(t *testing.T) {
 	assert.Contains(t, queuedHdr, "queued", "the queued turn header is annotated")
 }
 
-// TestRenderTranscript_AssistantHeaderIsPlatformAware pins that the platform
-// reaches the assistant header and nothing else: the same messages render the
-// same rows under both platforms except for that one label.
-func TestRenderTranscript_AssistantHeaderIsPlatformAware(t *testing.T) {
+// TestRenderTranscript_AssistantLabelIsPlatformAware pins where the platform
+// names the assistant. The normal view gives an assistant message no heading,
+// so the same messages have the same rows under both platforms: the viewer's
+// header names the platform there. A plain find view heads every message, and
+// the assistant's heading carries the platform's name.
+func TestRenderTranscript_AssistantLabelIsPlatformAware(t *testing.T) {
+	st := DefaultStyles()
 	msgs := []vault.TranscriptMessage{
 		{Role: vault.RoleUser, Body: "hi"},
 		{Role: vault.RoleAssistant, Body: "hello"},
 		{Role: vault.RoleTool, Body: "out", ToolSummary: "exec_command ls"},
 	}
-	claude := renderTranscript(vault.PlatformClaudeCode, msgs, DefaultStyles(), 0, visibility{})
-	codex := renderTranscript(vault.PlatformCodex, msgs, DefaultStyles(), 0, visibility{})
-	require.Equal(t, len(claude.rows), len(codex.rows))
+	claude := renderTranscript(vault.PlatformClaudeCode, msgs, st, 0, visibility{prefs: fullTools})
+	codex := renderTranscript(vault.PlatformCodex, msgs, st, 0, visibility{prefs: fullTools})
+	assert.Equal(t, claude.rows, codex.rows, "no row of the normal view depends on the platform")
+	assert.Contains(t, ansi.Strip(claude.rows[claude.msgRowStart[1]]), "hello", "the message starts on its text")
 
-	assert.Contains(t, claude.rows[claude.msgRowStart[1]], "Claude")
-	assert.Contains(t, codex.rows[codex.msgRowStart[1]], "Codex")
-	for i := range claude.rows {
-		if i == claude.msgRowStart[1] {
-			continue
-		}
-		assert.Equal(t, claude.rows[i], codex.rows[i], "row %d must not depend on the platform", i)
+	assert.Equal(t, "▌ Claude", ansi.Strip(st.transcriptMessageHeader(msgs[1], vault.PlatformClaudeCode, readerPrefs{}, 0)))
+	assert.Equal(t, "▌ Codex", ansi.Strip(st.transcriptMessageHeader(msgs[1], vault.PlatformCodex, readerPrefs{}, 0)))
+	for _, m := range []vault.TranscriptMessage{msgs[0], msgs[2]} {
+		assert.Equal(t, st.transcriptMessageHeader(m, vault.PlatformClaudeCode, readerPrefs{}, 0), st.transcriptMessageHeader(m, vault.PlatformCodex, readerPrefs{}, 0))
 	}
 }
 

@@ -58,22 +58,28 @@ func progressViewer(t *testing.T, prefs readerPrefs, width, height int) viewerMo
 }
 
 // withoutProgress removes from the rows of a layout that shows commentary what
-// p removes in a tool mode: the commentary alone where a call keeps its entry
-// on screen, its heading too where a group header stands for the entry, and
-// the whole entry where nothing else of it is shown.
+// p removes in a tool mode. Where a call keeps its entry on screen, that is the
+// note alone. Where nothing else of the entry is shown, the blank row that
+// separated it from the next message goes with it. Where a group header stands
+// below the note, the blank row between that note and a header above it goes:
+// the two headers then follow one another.
 func withoutProgress(t *testing.T, rows []string, mode toolMode) []string {
 	t.Helper()
-	span := map[toolMode][2]int{toolsHidden: {1, 1}, toolsGrouped: {1, 0}, toolsFull: {0, 0}}[mode]
-	before, after := span[0], span[1]
 	var out []string
 	removed := 0
 	for i := 0; i < len(rows); i++ {
-		if i+before < len(rows) && slices.Contains(progressCommentary, rows[i+before]) {
-			i += before + after
-			removed++
+		if !slices.Contains(progressCommentary, rows[i]) {
+			out = append(out, rows[i])
 			continue
 		}
-		out = append(out, rows[i])
+		removed++
+		switch last := len(out) - 1; {
+		case mode == toolsHidden:
+			require.Empty(t, rows[i+1])
+			i++
+		case mode == toolsGrouped && last > 0 && out[last] == "" && strings.HasPrefix(out[last-1], "▸"):
+			out = out[:last]
+		}
 	}
 	require.Equal(t, len(progressCommentary), removed)
 	return out
@@ -146,12 +152,12 @@ func TestAppProgressAndTimesFollowReader(t *testing.T) {
 	m = appFindKey(t, appFindResize(t, m, 100, 40), "enter")
 	require.Equal(t, codexParentID, m.viewer.sess.UUID)
 	screen := ansi.Strip(m.View())
-	requireInOrder(t, screen, "▌ Codex"+fixtureClock, "Spawning a reviewer.")
+	requireInOrder(t, screen, glyphProgress+" Spawning a reviewer.", fixtureTime)
 	assert.Contains(t, screen, "p progress on · ")
 
 	m = appFindKey(t, appFindKey(t, m, "]"), "enter")
 	require.Equal(t, codexChildID, m.viewer.sess.UUID)
-	requireInOrder(t, ansi.Strip(m.View()), "▌ Codex"+fixtureClock, "Reading the commit.", "▌ Codex"+fixtureClock, "child findings")
+	requireInOrder(t, ansi.Strip(m.View()), glyphProgress+" Reading the commit.", fixtureTime, glyphAnswer+" child findings", fixtureTime)
 	m = appFindKey(t, appFindKey(t, m, "p"), "T")
 	want := readerPrefs{hideProgress: true, hideTimes: true}
 	require.Equal(t, want, m.prefs)
@@ -159,7 +165,7 @@ func TestAppProgressAndTimesFollowReader(t *testing.T) {
 		t.Helper()
 		screen := ansi.Strip(m.View())
 		assert.NotContains(t, screen, commentary)
-		assert.NotContains(t, screen, fixtureClock)
+		assert.NotContains(t, screen, fixtureTime)
 		assert.Contains(t, screen, answer)
 		assert.Contains(t, screen, "p progress off · ")
 		assert.Equal(t, want, m.viewer.active.shown.prefs)
@@ -177,7 +183,7 @@ func TestAppProgressAndTimesFollowReader(t *testing.T) {
 	hidden(m, "Spawning a reviewer.", "Reviewed.")
 	m = appFindKey(t, appFindKey(t, m, "T"), "p")
 	assert.Equal(t, readerPrefs{}, m.prefs)
-	requireInOrder(t, ansi.Strip(m.View()), "▌ Codex"+fixtureClock, "Spawning a reviewer.")
+	requireInOrder(t, ansi.Strip(m.View()), glyphProgress+" Spawning a reviewer.", fixtureTime)
 }
 
 // The hint and the empty state name p only where it changes the rows.
@@ -212,7 +218,7 @@ func TestViewerProgressHintNeedsCommentary(t *testing.T) {
 	screen = ansi.Strip(v.View())
 	assert.NotContains(t, screen, "no visible messages")
 	assert.NotContains(t, screen, "Checking.")
-	assert.Contains(t, screen, "▌ Codex"+fixtureClock+"\n→ exec ls", "the call heads its entry in place of the hidden prose")
+	assert.Equal(t, []string{"→ exec ls", "", "▌ Tool result" + fixtureClock}, stripRows(v.active.rows[:3]), "the call leads its entry in place of the hidden prose")
 }
 
 // No decoder gives one transcript both commentary and system messages: Codex
@@ -235,8 +241,8 @@ func TestViewerProgressHintOrder(t *testing.T) {
 }
 
 // Hidden commentary still ends a run of tool activity. In grouped mode the
-// headers of two runs then follow one another, each closing its own entry,
-// and each opens on its own members.
+// headers of two runs then follow one another, and each opens on its own
+// members.
 func TestViewerHiddenProgressBetweenGroups(t *testing.T) {
 	v := progressViewer(t, groupedTools, 80, 30)
 	header := "▸ 1 tool call · 1 command" + expandHint
@@ -246,8 +252,8 @@ func TestViewerHiddenProgressBetweenGroups(t *testing.T) {
 	hidden := v.setPrefs(readerPrefs{tools: toolsGrouped, hideProgress: true})
 	assert.Equal(t, []string{header, header}, groupHeaders(hidden.active), "the hidden commentary still ends the first run")
 	first := hidden.active.rowForMarker(0)
-	assert.Equal(t, []string{"", header, "", header, "", "▌ Codex" + fixtureClock, progressAnswers[0]}, stripRows(hidden.active.rows[first-1:first+6]),
-		"nothing of the commentary is painted, and each header closes its own entry")
+	assert.Equal(t, []string{"", header, header, "", progressAnswers[0]}, stripRows(hidden.active.rows[first-1:first+4]),
+		"nothing of the commentary is painted between the two headers, and a blank row ends the activity")
 
 	for group, call := range progressCalls {
 		open := findKey(t, focusGroup(t, hidden, group), "enter")
@@ -332,7 +338,7 @@ func TestViewerFindHiddenProgress(t *testing.T) {
 			assert.Equal(t, 1, rowsNamed(jumped.active, progressCommentary[0]))
 			assert.Equal(t, 1, rowsNamed(jumped.active, progressCalls[0]))
 			assert.Zero(t, rowsNamed(jumped.active, progressCommentary[1]))
-			assert.Contains(t, ansi.Strip(jumped.active.rows[jumped.vp.YOffset+1]), progressCommentary[0])
+			assert.Contains(t, ansi.Strip(jumped.active.rows[jumped.vp.YOffset]), progressCommentary[0], "the note leads the window")
 			assert.Equal(t, hidden.active.rows, progressViewer(t, hiding, 80, 6).active.rows, "an ordinary opening reveals nothing")
 		})
 	}
@@ -452,7 +458,7 @@ func TestViewerFindProgressPreference(t *testing.T) {
 }
 
 // c never copies prose the reader hid: on a call of a commentary entry it
-// copies the call, and the heading above it belongs to that call.
+// copies the call.
 func TestViewerCopySkipsHiddenProgress(t *testing.T) {
 	// A window of one row, so that every row can be the top one.
 	v := progressViewer(t, readerPrefs{tools: toolsFull, hideProgress: true}, 80, 3)
@@ -466,7 +472,7 @@ func TestViewerCopySkipsHiddenProgress(t *testing.T) {
 		}
 		copied[text] = true
 	}
-	assert.True(t, copied["exec grep -r validate"], "the call under the heading of its entry")
+	assert.True(t, copied["exec grep -r validate"], "the call that leads its entry")
 	assert.True(t, copied[progressAnswers[1]])
 
 	// A message whose prose a shown call splits: the run a search revealed is
@@ -478,8 +484,8 @@ func TestViewerCopySkipsHiddenProgress(t *testing.T) {
 	split := newViewerModel(DefaultStyles(), 80, 3)
 	split.prefs, split.ready = shown.prefs, true
 	split = split.setActive(renderTranscript(vault.PlatformClaudeCode, messages, split.styles, 79, shown), 0)
-	require.Equal(t, []string{"▌ Claude", "→ Bash ls", "after", ""}, stripRows(split.active.rows))
-	split.vp.SetYOffset(2)
+	require.Equal(t, []string{"→ Bash ls", "after", ""}, stripRows(split.active.rows))
+	split.vp.SetYOffset(1)
 	text, ok := split.copyText()
 	require.True(t, ok)
 	assert.Equal(t, "after", text)
@@ -504,9 +510,9 @@ func TestProgressRevealNamesOnePart(t *testing.T) {
 		shown := visibility{prefs: hiddenProgress, reveal: reveal{message: 0, part: part, active: true}}
 		return stripRows(renderTranscript(vault.PlatformClaudeCode, messages, DefaultStyles(), 79, shown).rows)
 	}
-	assert.Equal(t, []string{"▌ Claude", "→ Bash ls", ""}, rows(2), "a revealed call brings no prose with it, before or after")
+	assert.Equal(t, []string{"→ Bash ls", ""}, rows(2), "a revealed call brings no prose with it, before or after")
 	for _, part := range []int{1, 3} {
-		assert.Equal(t, []string{"▌ Claude", "before", "", "after", ""}, rows(part), "the hidden call joins the prose into one run: part %d", part)
+		assert.Equal(t, []string{"before", "", "after", ""}, rows(part), "the hidden call joins the prose into one run: part %d", part)
 	}
 	assert.Empty(t, renderTranscript(vault.PlatformClaudeCode, messages, DefaultStyles(), 79, visibility{prefs: hiddenProgress}).rows)
 }
@@ -540,8 +546,10 @@ func localClock(t *testing.T, ts string) string {
 	return " · " + at.Local().Format("15:04")
 }
 
-// A header shows the time its entry recorded, once, as local HH:MM. A record
-// without a time shows none. T hides the times and changes no other row.
+// The time an entry recorded is shown once, as local HH:MM: in the border of a
+// prompt, in the heading of a tool result or a system message, and at the end
+// of the row an assistant message starts on. A record without a time shows
+// none. T hides the times and changes no other row.
 func TestViewerHeaderTimes(t *testing.T) {
 	stamped := func(line map[string]any, ts string) map[string]any {
 		line["timestamp"] = ts
@@ -568,43 +576,62 @@ func TestViewerHeaderTimes(t *testing.T) {
 	v = v.loadSession(sess, nil)
 	v.find.ctx = t.Context()
 	clock := func(minute string) string { return localClock(t, "2026-05-01T10:"+minute+":00Z") }
+	// A prompt's label stands in its top border, before the rule that fills it.
+	isHeader := func(row string) bool { return strings.HasPrefix(row, "▌") || strings.HasPrefix(row, "╭") }
 	headers := func(rt renderedTranscript) []string {
 		var out []string
 		for _, row := range stripRows(rt.rows) {
-			if strings.HasPrefix(row, "▌") {
-				out = append(out, row)
+			if isHeader(row) {
+				out = append(out, strings.TrimRight(row, " ─╮"))
 			}
 		}
 		return out
 	}
 	timed := []string{
-		"▌ You" + clock("01"),
-		"▌ Claude" + clock("02"), // a merged snapshot keeps its first line's time
+		"╭─ You" + clock("01"),
 		"▌ Tool result" + clock("04"),
-		"▌ You · queued" + clock("05"),
-		"▌ You · queued",
-		"▌ Claude",
+		"╭─ You · queued" + clock("05"),
+		"╭─ You · queued",
 		"▌ System" + clock("06"),
 	}
 	require.Equal(t, timed, headers(v.active))
+	// An assistant message has no heading. Its time ends the row of its cue,
+	// in the last cells of the content width, and is no part of any row.
+	painted := func(v viewerModel, text string) string {
+		t.Helper()
+		for _, row := range strings.Split(ansi.Strip(v.View()), "\n") {
+			if strings.Contains(row, text) {
+				return strings.TrimRight(row, " ")
+			}
+		}
+		t.Fatalf("no row %q on screen", text)
+		return ""
+	}
+	bare := strings.TrimPrefix(clock("02"), " · ") // a merged snapshot keeps its first line's time
+	looking := glyphAnswer + " Looking."
+	assert.Equal(t, looking+strings.Repeat(" ", v.contentWidth()-lipgloss.Width(looking+bare))+bare, painted(v, "Looking."))
+	assert.Equal(t, "Found it.", strings.TrimSpace(painted(v, "Found it.")), "a later run of the same message has neither cue nor time")
+	assert.Equal(t, glyphAnswer+" No time was recorded.", painted(v, "No time was recorded."))
+	assert.NotContains(t, ansi.Strip(v.active.content()), bare)
 	assert.NotContains(t, ansi.Strip(v.View()), "T times", "the help line stays as compact as the design shows it")
 
-	bare := []string{"▌ You", "▌ Claude", "▌ Tool result", "▌ You · queued", "▌ You · queued", "▌ Claude", "▌ System"}
+	untimedHeaders := []string{"╭─ You", "▌ Tool result", "╭─ You · queued", "╭─ You · queued", "▌ System"}
 	hidden := v.setPrefs(readerPrefs{system: true, tools: toolsFull, hideTimes: true})
-	assert.Equal(t, bare, headers(hidden.active))
-	isHeader := func(row string) bool { return strings.HasPrefix(row, "▌") }
+	assert.Equal(t, untimedHeaders, headers(hidden.active))
 	assert.Equal(t, slices.DeleteFunc(stripRows(v.active.rows), isHeader), slices.DeleteFunc(stripRows(hidden.active.rows), isHeader), "no other row changes")
 	assert.Len(t, hidden.active.rows, len(v.active.rows))
+	assert.Equal(t, looking, painted(hidden, "Looking."))
 	assert.Equal(t, v.active, hidden.setPrefs(prefs).active)
 
 	// A time is dropped where the width cannot hold it, and never clipped.
 	// Rows that are not wrapped have room for it.
 	assert.Equal(t, timed, headers(renderTranscript(vault.PlatformClaudeCode, v.active.messages, v.styles, 0, visibility{prefs: prefs})))
-	narrow := reflowed(t, v.setSize(lipgloss.Width("▌ You · 10:01")+1, 40))
+	narrow := reflowed(t, v.setSize(lipgloss.Width("╭─ You · 10:01 ╮")+1, 40))
 	got := headers(narrow.active)
-	assert.Equal(t, "▌ You"+clock("01"), got[0], "it fits exactly")
-	assert.Equal(t, "▌ Claude", got[1])
-	assert.Equal(t, "▌ You · queued", got[3])
+	assert.Equal(t, "╭─ You"+clock("01"), got[0], "it fits exactly")
+	assert.Equal(t, "▌ Tool result", got[1])
+	assert.Equal(t, "╭─ You · queued", got[2])
+	assert.Equal(t, looking, painted(narrow, "Looking."), "fewer than two cells would separate the text from its time")
 
 	// A time is chrome: the plain find view shows it and no search matches it.
 	found := searchViewer(t, v, "Found it")

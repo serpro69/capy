@@ -20,8 +20,8 @@ func rendersMarkdown(string, int) bool { return false }
 // renderMarkdownBody turns a message body into viewport display rows for a
 // viewport of the given content width (width <= 0 disables wrapping), and
 // reports a renderer failure. This build has no renderer to fail or to cancel,
-// and uses neither the context nor the role. Every row is wrapped, so none is
-// wider than the width and there is nothing to pan.
-func renderMarkdownBody(_ context.Context, _ string, body string, st Styles, width int) ([]string, []wideSpan, bool) {
-	return wrapBody(body, st.Body, width), nil, false
+// and does not use the context. Every row is wrapped, so none is wider than
+// the width and there is nothing to pan.
+func renderMarkdownBody(_ context.Context, role string, body string, st Styles, width int) ([]string, []wideSpan, bool) {
+	return plainRows(role, body, st, width), nil, false
 }

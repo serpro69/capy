@@ -175,9 +175,8 @@ func (m viewerModel) withLayout(rt renderedTranscript, width, yOffset int) viewe
 }
 
 // normalViewport paints the current window without modifying the prepared
-// rows shared with suspended frames. Rows wrapped to an earlier width are
-// clipped to the window until their reflow applies. A wide region shows the
-// slice the reader panned to (paintWide).
+// rows shared with suspended frames. The focused marker is painted in its
+// focused form, and every other row with what stands beside it (paintRow).
 func (m viewerModel) normalViewport() string {
 	focus := m.active.rowForMarker(m.focusedMarker)
 	rows := make([]string, m.vp.Height)
@@ -185,19 +184,11 @@ func (m viewerModel) normalViewport() string {
 		rows[0] = m.emptyState()
 	}
 	for i, row := range m.windowRows() {
-		line := m.active.rows[row]
-		if heading, ok := m.timelessHeading(row); ok {
-			line = heading
-		}
 		if row == focus {
-			line = m.active.focusedRows[m.focusedMarker]
-		}
-		if painted, ok := m.paintWide(row, line); ok {
-			rows[i] = painted
+			rows[i] = fitRow(m.active.focusedRows[m.focusedMarker], m.width)
 			continue
 		}
-		// Preserve the viewport's tab expansion before clipping rich text.
-		rows[i] = fitRow(line, m.width)
+		rows[i] = m.paintRow(row)
 	}
 	return strings.Join(rows, "\n")
 }

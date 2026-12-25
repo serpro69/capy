@@ -21,9 +21,9 @@ func countRenders(t *testing.T) *[]string {
 	renderer := renderMarkdown
 	t.Cleanup(func() { renderMarkdown = renderer })
 	var bodies []string
-	renderMarkdown = func(ctx context.Context, body string, width int) (string, error) {
+	renderMarkdown = func(ctx context.Context, body string, width int, look markdownLook) (string, error) {
 		bodies = append(bodies, body)
-		return renderer(ctx, body, width)
+		return renderer(ctx, body, width, look)
 	}
 	return &bodies
 }
@@ -252,7 +252,7 @@ func TestAppRenderingModeDuringFind(t *testing.T) {
 	require.False(t, m.viewer.find.view.plain)
 	assert.Empty(t, *renders)
 	assert.Equal(t, plainMode, m.viewer.active.shown.prefs)
-	assert.Contains(t, ansi.Strip(m.viewer.active.content()), "The `handler` now")
+	assert.Contains(t, ansi.Strip(m.viewer.active.content()), "- first")
 	assert.False(t, m.viewer.layoutStale())
 
 	m = search(m, "Summary")
@@ -369,7 +369,7 @@ func TestViewerRenderingModeStaleWork(t *testing.T) {
 	v = settleViewerFind(t, v, second)
 	assert.Equal(t, 59, v.wrapWidth)
 	assert.Equal(t, plainMode, v.active.shown.prefs)
-	assert.Contains(t, ansi.Strip(v.active.content()), "The `handler` now")
+	assert.Contains(t, ansi.Strip(v.active.content()), "- first")
 	assert.Empty(t, *renders)
 
 	// A filter chosen while the rendered rows are prepared applies on its key
@@ -379,7 +379,7 @@ func TestViewerRenderingModeStaleWork(t *testing.T) {
 	v = v.setPrefs(fullTools)
 	assert.Equal(t, readerPrefs{tools: toolsFull, plainText: true}, v.active.shown.prefs, "in the mode the rows have")
 	assert.Contains(t, ansi.Strip(v.active.content()), "→ Bash go test ./...")
-	assert.Contains(t, ansi.Strip(v.active.content()), "The `handler` now")
+	assert.Contains(t, ansi.Strip(v.active.content()), "- first")
 	assert.Empty(t, *renders, "nothing is rendered on Update")
 	v, second, _ = v.Update(findResult(t, first))
 	require.NotNil(t, second)
@@ -387,7 +387,8 @@ func TestViewerRenderingModeStaleWork(t *testing.T) {
 	v = settleViewerFind(t, v, second)
 	assert.Equal(t, fullTools, v.active.shown.prefs)
 	assert.Contains(t, ansi.Strip(v.active.content()), "→ Bash go test ./...")
-	assert.NotContains(t, ansi.Strip(v.active.content()), "The `handler` now")
+	assert.NotContains(t, ansi.Strip(v.active.content()), "- first")
+	assert.Contains(t, ansi.Strip(v.active.content()), "• first")
 	assert.False(t, v.layoutStale())
 }
 
@@ -470,7 +471,9 @@ func darkRenderer(t *testing.T) func(width int) *glamour.TermRenderer {
 	}
 	renderer := renderMarkdown
 	t.Cleanup(func() { renderMarkdown = renderer })
-	renderMarkdown = func(_ context.Context, body string, width int) (string, error) { return at(width).Render(body) }
+	renderMarkdown = func(_ context.Context, body string, width int, _ markdownLook) (string, error) {
+		return at(width).Render(body)
+	}
 	return at
 }
 

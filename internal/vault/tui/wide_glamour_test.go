@@ -39,9 +39,9 @@ func watchRenders(t *testing.T) *[]renderCall {
 	renderer := renderMarkdown
 	t.Cleanup(func() { renderMarkdown = renderer })
 	calls := []renderCall{}
-	renderMarkdown = func(ctx context.Context, body string, width int) (string, error) {
+	renderMarkdown = func(ctx context.Context, body string, width int, look markdownLook) (string, error) {
 		calls = append(calls, renderCall{body, width})
-		return renderer(ctx, body, width)
+		return renderer(ctx, body, width, look)
 	}
 	return &calls
 }
@@ -190,42 +190,42 @@ func TestMarkdownBlocksAreKeptApart(t *testing.T) {
 		{
 			name:    "a fence inside a list",
 			body:    "1. Run this:\n\n   ```sh\n   " + wideCodeSpaced + "\n   ```\n\n2. Then read a sentence of prose that wraps at the width.",
-			holds:   []string{"1. Run this:", "   ```sh", "   " + wideCodeSpaced, "2. Then read a sentence of prose that"},
+			holds:   []string{"  1. Run this:", "     ```sh", "     " + wideCodeSpaced, "  2. Then read a sentence of prose"},
 			literal: true,
-			wide:    []wideSpan{{first: 3, limit: 4, width: 3 + len(wideCodeSpaced)}},
+			wide:    []wideSpan{{first: 3, limit: 4, width: 5 + len(wideCodeSpaced)}},
 		},
 		{
 			name:    "a table inside a quote",
 			body:    "> " + strings.ReplaceAll(wideTable, "\n", "\n> ") + "\n\nAfter the quote.",
-			holds:   []string{"> | alpha | reader | lays rows out | viewer | first-row-END |", "After the quote."},
+			holds:   []string{"  > | alpha | reader | lays rows out | viewer | first-row-END |", "  After the quote."},
 			literal: true,
-			wide:    []wideSpan{{first: 0, limit: 4, width: 61}},
+			wide:    []wideSpan{{first: 0, limit: 4, width: 63}},
 		},
 		{
 			name:    "a small table inside a list",
 			body:    "- item\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
-			rows:    []string{"- item", "", "  | a | b |", "  |---|---|", "  | 1 | 2 |"},
+			rows:    []string{"  - item", "", "    | a | b |", "    |---|---|", "    | 1 | 2 |"},
 			literal: true,
-			wide:    []wideSpan{{first: 2, limit: 5, width: 11}},
+			wide:    []wideSpan{{first: 2, limit: 5, width: 13}},
 		},
 		{
 			name:    "a table keeps its lines in a document shown as source",
 			body:    "|          a          |          b          |\n|---|---|\n| 1 | 2 |\n\n- item\n\n  ```\n  code\n  ```",
-			rows:    []string{"|          a          |          b          |", "|---|---|", "| 1 | 2 |", "", "- item", "", "  ```", "  code", "  ```"},
+			rows:    []string{"  |          a          |          b          |", "  |---|---|", "  | 1 | 2 |", "", "  - item", "", "    ```", "    code", "    ```"},
 			literal: true,
-			wide:    []wideSpan{{first: 0, limit: 3, width: 45}, {first: 7, limit: 8, width: 6}},
+			wide:    []wideSpan{{first: 0, limit: 3, width: 47}, {first: 7, limit: 8, width: 8}},
 		},
 		{
 			name:    "a blank line between two tables shown as source",
 			body:    "| a |\n|---|\n| 1 |\n\n| b |\n|---|\n| 2 |\n\n- x\n\n  ```\n  code\n  ```",
-			rows:    []string{"| a |", "|---|", "| 1 |", "", "| b |", "|---|", "| 2 |", "", "- x", "", "  ```", "  code", "  ```"},
+			rows:    []string{"  | a |", "  |---|", "  | 1 |", "", "  | b |", "  |---|", "  | 2 |", "", "  - x", "", "    ```", "    code", "    ```"},
 			literal: true,
-			wide:    []wideSpan{{first: 0, limit: 3, width: 5}, {first: 4, limit: 7, width: 5}, {first: 11, limit: 12, width: 6}},
+			wide:    []wideSpan{{first: 0, limit: 3, width: 7}, {first: 4, limit: 7, width: 7}, {first: 11, limit: 12, width: 8}},
 		},
 		{
 			name:    "an empty fence records no line",
 			body:    "Before.\n\n```\n```\n\nAfter.",
-			holds:   []string{"Before.", "```", "After."},
+			holds:   []string{"  Before.", "  ```", "  After."},
 			literal: true,
 		},
 	} {
@@ -282,7 +282,7 @@ func styledReader(t *testing.T) Styles {
 	st := DefaultStyles()
 	st.Progress = testFaint(t, true)
 	forced := lipgloss.NewRenderer(io.Discard)
-	st.Body = forced.NewStyle().Foreground(colWhite)
+	st.Body = forced.NewStyle().Foreground(lipgloss.Color("7"))
 	st.StatusBar = forced.NewStyle().Foreground(colGray)
 	st.Help = forced.NewStyle().Foreground(colGray).Faint(true)
 	st.CodeComment = forced.NewStyle().Foreground(colGray)
@@ -600,7 +600,7 @@ func TestTablesKeepEveryCell(t *testing.T) {
 	rows, wide, failed = renderMarkdownBody(t.Context(), vault.RoleAssistant, encoded, st, width)
 	assert.False(t, failed)
 	assert.Empty(t, wide)
-	assert.Equal(t, wrapBody(encoded, st.Body, width), rows)
+	assert.Equal(t, wrapProse(encoded, st.Body, width), rows)
 }
 
 // The rows the reader makes for code and tables pass the check that the
@@ -621,7 +621,7 @@ func TestBlockRowsAreCheckedLikeRendererOutput(t *testing.T) {
 		rows, wide, failed = renderMarkdownBody(t.Context(), vault.RoleAssistant, body, st, 40)
 		assert.True(t, failed, name)
 		assert.Empty(t, wide, name)
-		assert.Equal(t, wrapBody(body, st.Body, 40), rows, name)
+		assert.Equal(t, wrapProse(body, st.Body, 40), rows, name)
 	}
 }
 
@@ -647,7 +647,7 @@ func TestCodeRowsEscapeControlSequences(t *testing.T) {
 	}{
 		{"highlighted", "```go\n" + hostile + "\n```", "    ", 0, 1},
 		{"above the limits", "```go\n" + large + hostile + "\n```", "    ", maxHighlightLines, 0},
-		{"shown as source", "1. item\n\n   ```go\n   " + hostile + "\n   ```", "   ", 3, 0},
+		{"shown as source", "1. item\n\n   ```go\n   " + hostile + "\n   ```", "     ", 3, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls, lexed := watchRenders(t), watchLexer(t)
@@ -669,12 +669,12 @@ func TestCodeRowsEscapeControlSequences(t *testing.T) {
 			last := maxPan(wide[region].width, width)
 			require.Positive(t, last)
 			for offset := 0; offset <= last; offset++ {
-				painted := st.panRow(row, offset, width, false)
+				painted := st.panRow(row, 0, offset, width, false)
 				require.True(t, safeMarkdownOutput(painted), "offset %d: %q", offset, painted)
 				require.False(t, endsStyledRow(painted), "offset %d: %q", offset, painted)
 				require.LessOrEqual(t, displayWidth(painted), width, "offset %d", offset)
 			}
-			assert.True(t, strings.HasSuffix(ansi.Strip(st.panRow(row, last, width, false)), "window END"))
+			assert.True(t, strings.HasSuffix(ansi.Strip(st.panRow(row, 0, last, width, false)), "window END"))
 		})
 	}
 
@@ -690,7 +690,7 @@ func TestCodeRowsEscapeControlSequences(t *testing.T) {
 			rows, wide, failed := renderMarkdownBody(t.Context(), vault.RoleAssistant, body, st, width)
 			assert.False(t, failed)
 			assert.Empty(t, wide)
-			assert.Equal(t, wrapBody(body, st.Body, width), rows)
+			assert.Equal(t, wrapProse(body, st.Body, width), rows)
 			assert.Empty(t, *calls)
 			assert.Empty(t, *lexed)
 		})
@@ -730,9 +730,9 @@ func TestTableRowsHoldNoPadding(t *testing.T) {
 	// The far end of every row is one step away.
 	st := DefaultStyles()
 	last := maxPan(wide[0].width, 40)
-	assert.Equal(t, cueLeft+strings.Repeat(" ", 31)+"END-2000", ansi.Strip(st.panRow(rows[2002], last, 40, true)))
-	assert.Equal(t, cueLeft+strings.Repeat("w", 29)+"     END-0", ansi.Strip(st.panRow(rows[2], last, 40, true)))
-	assert.Equal(t, "  short"+strings.Repeat(" ", 32)+cueRight, ansi.Strip(st.panRow(rows[2002], 0, 40, true)))
+	assert.Equal(t, cueLeft+strings.Repeat(" ", 31)+"END-2000", ansi.Strip(st.panRow(rows[2002], 0, last, 40, true)))
+	assert.Equal(t, cueLeft+strings.Repeat("w", 29)+"     END-0", ansi.Strip(st.panRow(rows[2], 0, last, 40, true)))
+	assert.Equal(t, "  short"+strings.Repeat(" ", 32)+cueRight, ansi.Strip(st.panRow(rows[2002], 0, 0, 40, true)))
 }
 
 // A change of style inside a grapheme does not part it. The Go lexer reads a
@@ -751,7 +751,7 @@ func TestPannedCodeKeepsGraphemesWhole(t *testing.T) {
 	plain := "    " + line
 	require.Equal(t, plain, ansi.Strip(rows[0]))
 	for offset := 0; offset <= maxPan(wide[0].width, width); offset++ {
-		painted := st.panRow(rows[0], offset, width, false)
+		painted := st.panRow(rows[0], 0, offset, width, false)
 		require.False(t, endsStyledRow(painted), "offset %d", offset)
 		text := strings.TrimSuffix(ansi.Strip(painted), cueRight)
 		cells := width
@@ -1307,11 +1307,11 @@ func TestMarkdownPiecesStopWhenCancelled(t *testing.T) {
 	for during := 1; during <= 3; during++ {
 		ctx, cancel := context.WithCancel(t.Context())
 		calls := 0
-		renderMarkdown = func(_ context.Context, body string, width int) (string, error) {
+		renderMarkdown = func(_ context.Context, body string, width int, look markdownLook) (string, error) {
 			if calls++; calls == during {
 				cancel()
 			}
-			return renderer(t.Context(), body, width)
+			return renderer(t.Context(), body, width, look)
 		}
 		rows, wide, failed := renderMarkdownBody(ctx, vault.RoleAssistant, body, DefaultStyles(), 40)
 		assert.Nil(t, rows, "cancelled during piece %d", during)
@@ -1370,7 +1370,9 @@ func TestMarkdownPiecesAreOneBlankRowApart(t *testing.T) {
 		styled, err := glamour.NewTermRenderer(glamour.WithStandardStyle(style), glamour.WithWordWrap(width))
 		require.NoError(t, err)
 		renderer := renderMarkdown
-		renderMarkdown = func(_ context.Context, body string, _ int) (string, error) { return styled.Render(body) }
+		renderMarkdown = func(_ context.Context, body string, _ int, _ markdownLook) (string, error) {
+			return styled.Render(body)
+		}
 		rows, _, failed := renderMarkdownBody(t.Context(), vault.RoleAssistant, body, DefaultStyles(), width)
 		renderMarkdown = renderer
 		require.False(t, failed)
@@ -1381,7 +1383,7 @@ func TestMarkdownPiecesAreOneBlankRowApart(t *testing.T) {
 	// nothing.
 	renderer := renderMarkdown
 	t.Cleanup(func() { renderMarkdown = renderer })
-	renderMarkdown = func(context.Context, string, int) (string, error) {
+	renderMarkdown = func(context.Context, string, int, markdownLook) (string, error) {
 		return "\n   \n\n  Prose.   \n      \n  \n\n", nil
 	}
 	rows, _, failed := renderMarkdownBody(t.Context(), vault.RoleAssistant, "Prose.\n\n```\ncode\n```\n\nProse.", DefaultStyles(), width)
@@ -1391,17 +1393,17 @@ func TestMarkdownPiecesAreOneBlankRowApart(t *testing.T) {
 	// A renderer that fails on one run fails the message, which is shown as
 	// escaped source like any other.
 	failing := 0
-	renderMarkdown = func(ctx context.Context, body string, width int) (string, error) {
+	renderMarkdown = func(ctx context.Context, body string, width int, look markdownLook) (string, error) {
 		if failing++; failing == 2 {
 			return "", errors.New("renderer failed")
 		}
-		return renderer(ctx, body, width)
+		return renderer(ctx, body, width, look)
 	}
 	source := "Prose.\n\n```\ncode\n```\n\nMore prose."
 	rows, wide, failed := renderMarkdownBody(t.Context(), vault.RoleAssistant, source, DefaultStyles(), width)
 	assert.True(t, failed)
 	assert.Nil(t, wide)
-	assert.Equal(t, wrapBody(source, DefaultStyles().Body, width), rows)
+	assert.Equal(t, wrapProse(source, DefaultStyles().Body, width), rows)
 }
 
 // A document is read for its blocks only when it can hold one. The cheap

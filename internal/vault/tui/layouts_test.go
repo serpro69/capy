@@ -228,7 +228,9 @@ func TestLayoutPlainMode(t *testing.T) {
 // alone: the search state does not hold on to the layout before them.
 func TestViewerFilterReleasesReplacedRows(t *testing.T) {
 	sess, files := toolsSession(t)
-	v := reflowed(t, newViewerModel(DefaultStyles(), 80, 12).loadSession(sess, files))
+	// A window short enough for the end of the transcript to lie below a
+	// result near its start.
+	v := reflowed(t, newViewerModel(DefaultStyles(), 80, 6).loadSession(sess, files))
 	v = findKey(t, searchViewer(t, v, "All done"), "esc")
 	require.False(t, v.find.view.plain)
 	require.Same(t, &v.active.rows[0], &v.find.view.normal.rows[0], "a cleared search returns to the rows it kept")

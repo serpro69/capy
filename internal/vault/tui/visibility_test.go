@@ -120,7 +120,7 @@ func TestViewerVisibilityAnchor(t *testing.T) {
 	require.Contains(t, top(lead), "leading note")
 	lead = lead.setPrefs(readerPrefs{})
 	assert.Zero(t, lead.vp.YOffset)
-	assert.Contains(t, ansi.Strip(lead.View()), "▌ You")
+	assert.Contains(t, ansi.Strip(lead.View()), "╭─ You")
 
 	// A transcript without system messages reads the same either way.
 	plain := loadedViewer(t)
@@ -368,7 +368,7 @@ func TestViewerFindHiddenSystemClear(t *testing.T) {
 			assert.Zero(t, rowsNamed(v.active, "system needle"))
 			assert.Equal(t, reveal{}, v.reveal)
 			assert.Equal(t, v.active.msgRowStart[2], v.vp.YOffset, "the reader stays on the row they scrolled to")
-			assert.Contains(t, ansi.Strip(v.active.rows[v.vp.YOffset]), "▌ Claude")
+			assert.Contains(t, ansi.Strip(v.active.rows[v.vp.YOffset]), "middle", "the first row of the answer that follows")
 		})
 	}
 	t.Run("jumping away", func(t *testing.T) {
