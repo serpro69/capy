@@ -483,6 +483,12 @@ func (m viewerModel) applyFindResult(result findResultMsg, apply bool) viewerMod
 	}
 	// A reflow lands where the reader is now, on the rows it replaces.
 	reading := m.landing()
+	if result.view.plain {
+		// A search takes the reader to its own occurrences. The target of an
+		// earlier jump is given up before the frame behind a detail is saved
+		// with it.
+		m.goal = jumpTarget{}
+	}
 	m = m.showFindTarget(result.target)
 	if result.view.fuzzy {
 		m = m.clearFindOwner()
@@ -496,7 +502,9 @@ func (m viewerModel) applyFindResult(result findResultMsg, apply bool) viewerMod
 		// The window may have changed height since the request was queued.
 		m.vp.SetYOffset(place.row(m.find.view, m.vp.Height))
 	}
-	if result.follow {
+	// The target of a jump decides where normal rows land (withLayout): the
+	// last page may have kept the window away from it.
+	if result.follow && !m.goal.set() {
 		m = m.land(reading)
 	}
 	// The applied rows decide the frame's reveal, a detail having none.
@@ -559,6 +567,7 @@ func (m viewerModel) cancelFind() viewerModel {
 		place = &saved
 	}
 	m.vp.resize(m.viewportHeight())
+	m = m.landOnGoal()
 	// The draft took every key, so no preference changed during it. The
 	// snapshot itself can still predate one: its re-preparation was pending
 	// when the draft began and the draft superseded it. Normal rows are back
@@ -644,6 +653,27 @@ func (m viewerModel) clearFindTo(anchor findPosition, seen bool) viewerModel {
 	m.find.view.plain = false
 	m.find.applied = m.find.id()
 	return m.showFindView(m.find.view.normal.rowForAnchor(anchor))
+}
+
+// leaveFind ends a search, and search work still being prepared, without
+// waiting for anything: the frame's normal rows are on screen again on the
+// same key, as they are. Rows of another width are clipped to the window and
+// rows of another filter are laid out under the current one by the caller
+// (refilter), on Update, until the reflow the scheduler queues replaces them
+// where the reader then is (ensureLayout). A prompt or edit jump leaves a
+// search this way, so that its target, and not an anchor a worker holds,
+// decides where the reader is.
+func (m viewerModel) leaveFind() viewerModel {
+	m = m.invalidateFind()
+	m.find.editing, m.find.snapshot, m.find.err = false, nil, ""
+	m.find.view.query, m.find.view.hits, m.find.view.selected = "", nil, -1
+	m.find.view.fuzzy = false
+	m.find.applied = m.find.id()
+	if !m.find.view.plain {
+		return m
+	}
+	m.find.view.plain = false
+	return m.withLayout(m.find.view.normal, m.find.view.normalWidth, m.vp.YOffset)
 }
 
 func (m viewerModel) clearFind() viewerModel {

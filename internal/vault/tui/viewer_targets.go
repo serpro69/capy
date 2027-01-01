@@ -57,7 +57,16 @@ type viewerTargetFrame struct {
 	// rows on screen, by its position in active.wide. Nil until the reader
 	// pans, and again once other rows are installed (withLayout). It is
 	// replaced on every change, never written in place.
-	pan       []int
+	pan []int
+	// targets are the prompts and edits of the transcript the frame was opened
+	// on (navigation.go). A tool detail uses none, whatever it holds: a detail
+	// that a search opened shares the frame of its owner.
+	targets *navIndex
+	// goal is the target of the reader's last prompt or edit jump, which the
+	// window shows as near its first row as the last page allows. It stands
+	// until the reader scrolls or moves the focus, and every normal layout the
+	// frame installs lands on it again (landOnGoal).
+	goal      jumpTarget
 	find      findController
 	wrapWidth int
 	anchor    findPosition // captured when suspended; vp owns the live offset
@@ -152,8 +161,10 @@ func (m viewerModel) restoreTarget(saved viewerTargetFrame) viewerModel {
 		live.restored = true
 		place = &live
 	}
+	// A window of another height starts on the frame's jump target if it now
+	// can (landOnGoal), as a layout the frame installs does.
 	m.vp.resize(m.viewportHeight())
-	m = m.retireShownReveal()
+	m = m.landOnGoal().retireShownReveal()
 	if !m.find.view.plain {
 		m = m.refilter()
 	}

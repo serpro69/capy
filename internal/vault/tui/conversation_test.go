@@ -151,11 +151,14 @@ func TestConversationMockup(t *testing.T) {
 	_, answered := clockAt(14, 35)
 	frames := []struct {
 		width, height int
-		rows          []string
+		// The header: the title, what the width leaves of the session's
+		// location, and the reader's place at the right edge.
+		header string
+		rows   []string
 		// The rows of the prompt's text, the note, the edit and the answer.
 		text, note, edit, answer int
 	}{
-		{100, 30, []string{
+		{100, 30, headerRow("Authentication middleware  019dc606-f55 · Codex · "+displayPath("/home/u/codexproj"), "Turn 1/1 · 100%", 100), []string{
 			promptTopRow("You · "+asked, 99),
 			framedRow(mockupPrompt, 99),
 			promptBottomRow(99),
@@ -165,8 +168,9 @@ func TestConversationMockup(t *testing.T) {
 			"",
 			timedRow(glyphAnswer+" "+mockupAnswer, answered, 99),
 		}, 1, 4, 5, 7},
-		// The answer lies below this window.
-		{40, 9, []string{
+		// The answer lies below this window. The header gives up the project
+		// and the session ID, and only then cuts the title.
+		{40, 9, headerRow("Authentication m…  Codex", "Turn 1/1 · 0%", 40), []string{
 			promptTopRow("You · "+asked, 39),
 			framedRow("Can we simplify the authentication", 39),
 			framedRow("middleware?", 39),
@@ -186,7 +190,7 @@ func TestConversationMockup(t *testing.T) {
 					assert.LessOrEqual(t, lipgloss.Width(row), frame.width, "row %d fits the window", i)
 				}
 				rows := viewRows(v)
-				assert.Contains(t, rows[0], "Codex", "the header names the platform, which no row of the conversation does")
+				assert.Equal(t, frame.header, rows[0], "the header names the platform, which no row of the conversation does")
 				assert.True(t, strings.HasPrefix(rows[len(rows)-1], "t tools off · d edits on · p progress on"), "the toggles lead the help line: %q", rows[len(rows)-1])
 				body := rows[1 : len(rows)-1]
 				assert.Equal(t, frame.rows, body[:len(frame.rows)])

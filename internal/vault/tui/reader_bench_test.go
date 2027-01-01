@@ -829,6 +829,216 @@ func TestReaderProgressLatency(t *testing.T) {
 	})
 }
 
+// Prompt and edit jumps on the reference workload: every sample goes through
+// root Update and View and is checked for its target, the window, the focus
+// and the turn the header names. A jump to an edit the reader hid lays the
+// transcript out again with its reveal, and one from a committed search waits
+// for the normal rows the worker prepares with it.
+func TestReaderTurnLatency(t *testing.T) {
+	readerLatency(t, func(t *testing.T, m Model) {
+		prompts, edits := m.viewer.targets.prompts, m.viewer.targets.edits
+		if len(prompts) < 100 || len(edits) < 100 {
+			t.Fatalf("prompts = %d, edits = %d, want at least 100 each", len(prompts), len(edits))
+		}
+		shown := len(m.viewer.active.rows)
+		// turnOf is the turn a target lies in, counted over the canonical
+		// messages: both fixtures record their prompts and edits in order.
+		turnOf := func(message int) int {
+			turn := 0
+			for _, p := range prompts {
+				if p <= message {
+					turn++
+				}
+			}
+			return turn
+		}
+		// reached says what is wrong with the frame after a jump, or nothing:
+		// the state, the header and the row the window paints for the target,
+		// which the last page can hold below its first row.
+		reached := func(kind jumpKind, want int) string {
+			v, screen := m.viewer, strings.Split(ansi.Strip(m.View()), "\n")
+			header, painted := screen[0], ""
+			if at := 1 + v.active.msgRowStart[want] - v.vp.YOffset; at >= 1 && at < len(screen)-1 {
+				painted = screen[at]
+			}
+			switch {
+			case v.goal != (jumpTarget{kind: kind, message: want}):
+				return fmt.Sprintf("goal %+v, want message %d", v.goal, want)
+			case v.vp.YOffset != min(v.active.msgRowStart[want], v.vp.maxOffset()):
+				return fmt.Sprintf("window at row %d, target on row %d", v.vp.YOffset, v.active.msgRowStart[want])
+			case kind == jumpEdit && (v.focusedMarker < 0 || v.active.markers[v.focusedMarker] != want):
+				return "the edit's marker has no focus"
+			case !strings.Contains(header, fmt.Sprintf("Turn %d/%d · ", turnOf(want), len(prompts))):
+				return fmt.Sprintf("header %q, want turn %d", header, turnOf(want))
+			case kind == jumpPrompt && !strings.HasPrefix(painted, "╭─ You") && !strings.HasPrefix(painted, "╭▶ You"):
+				return fmt.Sprintf("the target's row shows %q, want the top border of a prompt", painted)
+			case kind == jumpEdit && !strings.HasPrefix(painted, "▶ "+singleLine(v.active.messages[want].ToolSummary)):
+				return fmt.Sprintf("the target's row shows %q, want the focused marker of %q", painted, v.active.messages[want].ToolSummary)
+			}
+			return ""
+		}
+		// step presses a key and returns the target the cycle reaches from the
+		// one the frame has.
+		step := func(key string, kind jumpKind, delta int) int {
+			t.Helper()
+			targets := m.viewer.targets.of(kind)
+			at := slices.Index(targets, m.viewer.goal.message)
+			if m.viewer.goal.kind != kind || at < 0 {
+				t.Fatalf("%s: the frame's target %+v is none of its kind", key, m.viewer.goal)
+			}
+			want := targets[(at+delta+len(targets))%len(targets)]
+			next, cmd := m.Update(keyMsg(key))
+			if cmd != nil {
+				t.Fatalf("%s scheduled unexpected work", key)
+			}
+			m = next.(Model)
+			if reason := reached(kind, want); reason != "" {
+				t.Fatalf("%s: %s", key, reason)
+			}
+			return want
+		}
+		// first times one jump through root Update and View and checks where
+		// it went before the clock stops. The target is worked out before the
+		// key, from the rows and the canonical order, not by the code that
+		// resolves the jump.
+		first := func(name, key string, kind jumpKind, want int) {
+			t.Helper()
+			start := time.Now()
+			next, cmd := m.Update(keyMsg(key))
+			m = next.(Model)
+			reason := reached(kind, want)
+			took := time.Since(start)
+			t.Logf("%-22s n=1   first=%8.3fms", name, float64(took)/float64(time.Millisecond))
+			switch {
+			case cmd != nil:
+				t.Fatalf("%s scheduled unexpected work", name)
+			case reason != "":
+				t.Fatalf("%s: %s", name, reason)
+			case took > 100*time.Millisecond:
+				t.Fatalf("%s took %v", name, took)
+			}
+		}
+		// below is the first target of a list that starts below a row, or the
+		// first of all: both fixtures paint their prompts and shown edits in
+		// canonical order.
+		below := func(targets []int, row int) int {
+			for _, target := range targets {
+				if m.viewer.active.msgRowStart[target] > row {
+					return target
+				}
+			}
+			return targets[0]
+		}
+		// after is the target that follows one in its list, around its end.
+		after := func(targets []int, target int) int {
+			at := slices.Index(targets, target)
+			if at < 0 {
+				t.Fatalf("message %d is no target of the list", target)
+			}
+			return targets[(at+1)%len(targets)]
+		}
+
+		// From the middle of the transcript, so that a cycle of a hundred
+		// passes the last page and wraps.
+		m.viewer.vp.SetYOffset(shown / 2)
+		first("jump/prompt first", "}", jumpPrompt, below(prompts, m.viewer.vp.YOffset))
+		measureFindLatency(t, "jump/prompt-next", func() time.Duration {
+			step("}", jumpPrompt, 1)
+			return 0
+		})
+		measureFindLatency(t, "jump/prompt-previous", func() time.Duration {
+			step("{", jumpPrompt, -1)
+			return 0
+		})
+		first("jump/edit first", ")", jumpEdit, below(edits, m.viewer.active.msgRowStart[m.viewer.goal.message]))
+		measureFindLatency(t, "jump/edit-next", func() time.Duration {
+			step(")", jumpEdit, 1)
+			return 0
+		})
+		measureFindLatency(t, "jump/edit-previous", func() time.Duration {
+			step("(", jumpEdit, -1)
+			return 0
+		})
+
+		// With the edits hidden every jump moves the frame's one reveal.
+		{
+			next, cmd := m.Update(keyMsg("d"))
+			if cmd != nil {
+				t.Fatal("d scheduled unexpected work")
+			}
+			m = next.(Model)
+		}
+		hidden := len(m.viewer.active.rows)
+		// A marker is one row, and a blank row goes with it where it stands
+		// between two blocks: the same for every edit of a fixture.
+		each := (shown - hidden) / len(edits)
+		if !m.prefs.hideEdits || each < 1 || each*len(edits) != shown-hidden || len(m.viewer.active.markers) != 0 {
+			t.Fatalf("edits hidden=%v: rows %d of %d, markers %d", m.prefs.hideEdits, hidden, shown, len(m.viewer.active.markers))
+		}
+		revealed := func(want int) {
+			t.Helper()
+			v := m.viewer
+			if v.reveal != (reveal{message: want, active: true}) || len(v.active.rows) != hidden+each || len(v.active.markers) != 1 {
+				t.Fatalf("reveal %+v with %d rows and %d markers, want message %d alone", v.reveal, len(v.active.rows), len(v.active.markers), want)
+			}
+		}
+		if m.viewer.goal.kind != jumpEdit {
+			t.Fatalf("the frame's target %+v is no edit", m.viewer.goal)
+		}
+		hiddenFirst := after(edits, m.viewer.goal.message)
+		first("jump/hidden-edit first", ")", jumpEdit, hiddenFirst)
+		revealed(hiddenFirst)
+		measureFindLatency(t, "jump/hidden-edit-next", func() time.Duration {
+			revealed(step(")", jumpEdit, 1))
+			return 0
+		})
+		measureFindLatency(t, "jump/hidden-edit-prev", func() time.Duration {
+			revealed(step("(", jumpEdit, -1))
+			return 0
+		})
+
+		// From a committed search of the prose. Committing it is no part of
+		// the time of a sample: the jump is timed until its normal rows are
+		// on screen.
+		from := func(key string, kind jumpKind) time.Duration {
+			t.Helper()
+			m = findLatencyQuery(t, m, "Done.")
+			if !m.viewer.find.view.plain || m.viewer.goal.set() {
+				t.Fatal("the search did not take the frame")
+			}
+			// The search view starts on an occurrence in an answer. The next
+			// target in canonical order is the next one on screen.
+			targets, top := m.viewer.targets.of(kind), m.viewer.active.anchorAt(m.viewer.vp.YOffset).message
+			want := targets[0]
+			if next := slices.IndexFunc(targets, func(target int) bool { return target > top }); next >= 0 {
+				want = targets[next]
+			}
+			// At the width of its rows a jump leaves a search on the key and
+			// needs no worker. The sample is one Update and one View. Its
+			// allocations include committing the search before it.
+			start := time.Now()
+			next, cmd := m.Update(keyMsg(key))
+			m = next.(Model)
+			reason := reached(kind, want)
+			took := time.Since(start)
+			switch {
+			case cmd != nil:
+				t.Fatalf("%s from a search scheduled unexpected work", key)
+			case reason != "":
+				t.Fatalf("%s from a search: %s", key, reason)
+			case m.viewer.find.view.plain || m.viewer.findShown() || m.viewer.find.view.query != "":
+				t.Fatalf("%s left the search standing", key)
+			}
+			if kind == jumpEdit {
+				revealed(want)
+			}
+			return took
+		}
+		measureFindLatency(t, "find/jump-prompt", func() time.Duration { return from("}", jumpPrompt) })
+		measureFindLatency(t, "find/jump-hidden-edit", func() time.Duration { return from(")", jumpEdit) })
+	})
+}
+
 // The frozen inputs decode no system message, and Codex has none to decode.
 // This companion adds one Claude away summary after each queued prompt, so the
 // s preference and a search step onto a hidden message have rows to change.

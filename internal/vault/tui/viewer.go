@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/serpro69/capy/internal/vault"
 )
 
@@ -68,11 +69,14 @@ func (v *readerViewport) resize(height int) {
 	v.SetYOffset(v.YOffset)
 }
 
-func (v readerViewport) ScrollPercent() float64 {
+// ScrollPercent is how far the window is through its rows, in whole percent
+// rounded down. It is 100 only on the last page, which is every page of rows
+// the window holds.
+func (v readerViewport) ScrollPercent() int {
 	if bottom := v.maxOffset(); bottom > 0 {
-		return float64(v.YOffset) / float64(bottom)
+		return v.YOffset * 100 / bottom
 	}
-	return 1
+	return 100
 }
 
 // viewerModel renders a session transcript and nested local detail frames. It owns no store handle: the app fetches the session +
@@ -147,13 +151,16 @@ func (m viewerModel) loadSession(sess vault.Session, files []vault.File) viewerM
 func (m viewerModel) platform() vault.Platform { return m.sess.Platform.OrClaude() }
 
 // setActive swaps the active transcript into the viewport at the given offset
-// and clears any marker focus, reveal and opened group. Value receiver
+// and clears any marker focus, reveal, opened group and jump target. Value receiver
 // returning the model (the bubbletea value-model convention) — every
 // viewerModel method passes/returns by value.
 func (m viewerModel) setActive(rt renderedTranscript, yOffset int) viewerModel {
 	m = m.resetFind()
 	m.focusedMarker = -1
 	m.reveal, m.opened = rt.shown.reveal, rt.shown.opened
+	// The scope's jump targets are derived here, once, and no jump has been
+	// made in it.
+	m.targets, m.goal = indexTargets(rt.messages), jumpTarget{}
 	return m.withLayout(rt, m.contentWidth(), yOffset)
 }
 
@@ -165,13 +172,15 @@ func (m viewerModel) setActive(rt renderedTranscript, yOffset int) viewerModel {
 // by group, so rt must lay out the scope of the rows it replaces: a caller
 // that changes the scope resets the focus first (setActive) or brings the
 // owner's rows along (showFindTarget). Wide regions start at their first cell
-// again: an offset belongs to the rows it was chosen on.
+// again: an offset belongs to the rows it was chosen on. Normal rows land on
+// the target of the reader's last jump while it stands (landOnGoal), whatever
+// offset the caller worked out from the window they replace.
 func (m viewerModel) withLayout(rt renderedTranscript, width, yOffset int) viewerModel {
 	m.focusedMarker = rt.markerLike(m.active, m.focusedMarker)
 	m.active, m.wrapWidth, m.pan = rt, width, nil
 	m.vp = readerViewport{Height: m.viewportHeight(), total: len(rt.rows)}
 	m.vp.SetYOffset(yOffset)
-	return m
+	return m.landOnGoal()
 }
 
 // normalViewport paints the current window without modifying the prepared
@@ -209,9 +218,10 @@ func (m viewerModel) setSize(width, height int) viewerModel {
 	// The normal view keeps its rows through a width change, clipped to the
 	// window, until the reflow the scheduler queues applies (ensureLayout).
 	// Keep the exact reading offset on height changes. A pending find resize
-	// has already captured its anchor from the previous window.
+	// has already captured its anchor from the previous window. A jump target
+	// the last page clamped is reached as soon as the window can start on it.
 	m.vp.resize(m.viewportHeight())
-	return m
+	return m.landOnGoal()
 }
 
 func (m viewerModel) Update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
@@ -274,8 +284,13 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 	case "k", "up":
 		m.vp.SetYOffset(m.vp.YOffset - 1)
 	case "g", "home":
+		// The reader names an end of the transcript as their place, also
+		// where the window is already there: the target of an earlier jump
+		// is given up, so rows that arrive later land on that end.
+		m.goal = jumpTarget{}
 		m.vp.SetYOffset(0)
 	case "G", "end":
+		m.goal = jumpTarget{}
 		m.vp.SetYOffset(m.vp.maxOffset())
 	case "ctrl+d", "pgdown", " ":
 		m.vp.SetYOffset(m.vp.YOffset + m.vp.Height/2)
@@ -303,12 +318,21 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 		m = m.focusMarker(1)
 	case "[", "shift+tab":
 		m = m.focusMarker(-1)
+	case "{":
+		return m.jump(jumpPrompt, -1), nil, viewerNone
+	case "}":
+		return m.jump(jumpPrompt, 1), nil, viewerNone
+	case "(":
+		return m.jump(jumpEdit, -1), nil, viewerNone
+	case ")":
+		return m.jump(jumpEdit, 1), nil, viewerNone
 	case "enter":
 		var action viewerAction
 		m, action = m.openFocusedMarker()
 		return m, nil, action
 	}
-	// Every case that reaches here scrolled this frame or left it in place.
+	// Every case that reaches here scrolled this frame, moved its focus or
+	// left it in place.
 	if m.vp.YOffset != offset {
 		m = m.scrolled(offset)
 	}
@@ -318,8 +342,10 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 // scrolled follows the reader's own scroll or marker jump from a row: it
 // steps over rows that are painted no longer (pastConcealed), rows still
 // being prepared will land where the reader now is, and a reveal they left is
-// retired.
+// retired. The target of an earlier prompt or edit jump is given up: the
+// reader's place is the top row again.
 func (m viewerModel) scrolled(from int) viewerModel {
+	m.goal = jumpTarget{}
 	m = m.pastConcealed(from)
 	if m.find.place != nil {
 		live := m.findPlace()
@@ -371,7 +397,9 @@ func (m viewerModel) focusMarker(delta int) viewerModel {
 	if !shown(next) {
 		return m
 	}
-	m.focusedMarker = next
+	// The reader chose another landmark than the target of their last prompt
+	// or edit jump, whether or not the window moves for it.
+	m.focusedMarker, m.goal = next, jumpTarget{}
 	if !m.focusedMarkerVisible() {
 		if row := m.active.rowForMarker(next); row >= 0 {
 			m.vp.SetYOffset(row)
@@ -408,6 +436,10 @@ func (m viewerModel) openFocusedMarker() (viewerModel, viewerAction) {
 	}
 	mi := m.active.markers[m.focusedMarker]
 	if g, ok := markerGroup(mi); ok {
+		// A group opens and closes in place, under its header. The target of
+		// an earlier jump is given up, or the rows the toggle lays out would
+		// land on it and could take the header out of the window.
+		m.goal = jumpTarget{}
 		return m.toggleGroup(m.active.groups[g].key), viewerNone
 	}
 	msg := m.active.messages[mi]
@@ -511,6 +543,22 @@ func (m viewerModel) setSessionMeta(sess vault.Session) viewerModel {
 	return m
 }
 
+// How many cells of the title the header keeps: headerTitleRoom before it
+// gives up optional metadata, and headerTitleFloor before it gives up the
+// platform and the reader's place.
+const (
+	headerTitleRoom  = 24
+	headerTitleFloor = 8
+)
+
+// header is the row above the transcript: the title, where the viewer is and,
+// at the right edge of the content width, the reader's place (position). A
+// row that cannot hold all of it shortens the title and drops optional
+// metadata first: the session ID, then the parent of a child session, then
+// the project, each while the title would have less than its room. The title
+// then shrinks to its floor before the platform goes, which no row of the
+// conversation names, and last the reader's place. A note on rows that are
+// being laid out again stays throughout (layoutNote).
 func (m viewerModel) header() string {
 	title := oneLine(m.sess.EffectiveTitle())
 	if title == "" {
@@ -525,20 +573,68 @@ func (m viewerModel) header() string {
 	// The location segment names the platform, and for a child session (a Codex
 	// sub-agent rollout with parent_uuid set) its parent — "Codex · child of
 	// 019dc606f552" (design § TUI) — so the user always knows which level of a
-	// parent → child chain the viewer is showing.
-	loc := fmt.Sprintf("%s · %s", shortID(m.sess.UUID), m.platform().DisplayName())
-	if m.sess.ParentUUID != "" {
-		loc += " · child of " + shortID(m.sess.ParentUUID)
+	// parent → child chain the viewer is showing. Each item is dropped at the
+	// level of narrowness its number says.
+	const (
+		dropID = iota + 1
+		dropParent
+		dropProject
+		dropPlatform
+		dropPosition
+	)
+	note := m.layoutNote()
+	location := func(level int) string {
+		var items []string
+		if note != "" {
+			items = append(items, note)
+		}
+		if level < dropID {
+			items = append(items, shortID(m.sess.UUID))
+		}
+		if level < dropPlatform {
+			items = append(items, m.platform().DisplayName())
+		}
+		if level < dropParent && m.sess.ParentUUID != "" {
+			items = append(items, "child of "+shortID(m.sess.ParentUUID))
+		}
+		if level < dropProject {
+			items = append(items, displaySessionProject(m.sess))
+		}
+		return strings.Join(items, " · ")
 	}
-	loc += " · " + displaySessionProject(m.sess)
-	if note := m.layoutNote(); note != "" {
-		loc = note + " · " + loc
+	// Widths are display cells (lipgloss.Width), not bytes: the separators and
+	// a title can be multibyte or wide.
+	width := m.contentWidth()
+	position := m.position()
+	room := func(level int) int {
+		left := width
+		if loc := location(level); loc != "" {
+			left -= lipgloss.Width(loc) + 2
+		}
+		if level < dropPosition {
+			left -= lipgloss.Width(position) + 2
+		}
+		return left
 	}
-	// The title budget is measured in display cells (lipgloss.Width), not bytes:
-	// loc carries several multibyte "·" separators, and a byte count would
-	// truncate the title more aggressively than the terminal requires.
-	return fitRow(m.styles.Title.Render(truncate(title, max(1, m.width-lipgloss.Width(loc)-3)))+
-		"  "+m.styles.StatusBar.Render(loc), m.width)
+	// needs is how many cells the title must keep for a level to serve.
+	needs := func(level int) int {
+		if level < dropProject {
+			return min(lipgloss.Width(title), headerTitleRoom)
+		}
+		return min(lipgloss.Width(title), headerTitleFloor)
+	}
+	level := 0
+	for level < dropPosition && room(level) < needs(level) {
+		level++
+	}
+	row := m.styles.Title.Render(ansi.Truncate(title, max(1, room(level)), "…"))
+	if loc := location(level); loc != "" {
+		row += "  " + m.styles.StatusBar.Render(loc)
+	}
+	if level < dropPosition {
+		row += strings.Repeat(" ", max(2, width-lipgloss.Width(row)-lipgloss.Width(position))) + m.styles.StatusBar.Render(position)
+	}
+	return fitRow(row, m.width)
 }
 
 func (m viewerModel) helpLine() string {

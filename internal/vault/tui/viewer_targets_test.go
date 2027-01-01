@@ -41,7 +41,7 @@ func TestViewerPreparedScrollBounds(t *testing.T) {
 		bottom := total - 7
 		v = findKey(t, v, "pgdown")
 		assert.Equal(t, 3, v.vp.YOffset)
-		assert.Equal(t, 3/float64(bottom), v.vp.ScrollPercent())
+		assert.Equal(t, 300/bottom, v.vp.ScrollPercent())
 		v = findKey(t, v, "pgup")
 		assert.Zero(t, v.vp.YOffset)
 		wheel := tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown}
@@ -53,7 +53,7 @@ func TestViewerPreparedScrollBounds(t *testing.T) {
 		v = findKey(t, v, "G")
 		v = findKey(t, v, "j")
 		assert.Equal(t, bottom, v.vp.YOffset)
-		assert.Equal(t, 1.0, v.vp.ScrollPercent())
+		assert.Equal(t, 100, v.vp.ScrollPercent())
 		assert.Contains(t, v.View(), "tail")
 		v = v.setSize(60, 12)
 		assert.Equal(t, bottom-3, v.vp.YOffset)
@@ -70,7 +70,7 @@ func TestViewerPreparedScrollBounds(t *testing.T) {
 	empty := findKey(t, fullFindViewer(t, nil, 60, 9), "G")
 	assert.Zero(t, empty.vp.TotalLineCount())
 	assert.Zero(t, empty.vp.YOffset)
-	assert.Equal(t, 1.0, empty.vp.ScrollPercent())
+	assert.Equal(t, 100, empty.vp.ScrollPercent())
 }
 
 func finalMarkerSession(t *testing.T) (vault.Session, []vault.File) {

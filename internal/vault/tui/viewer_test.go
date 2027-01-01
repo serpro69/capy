@@ -209,7 +209,9 @@ func TestViewer_HeaderIsPlatformAware(t *testing.T) {
 	assert.Contains(t, claude.header(), shortID("abcdef0123456789")+" · Claude · ")
 	assert.NotContains(t, claude.header(), "child of")
 
-	parent := loadedCodexParent(t, 24)
+	// The header shares its row with the reader's place, and while rows are
+	// laid out again with a note: the project has room once they are.
+	parent := reflowed(t, loadedCodexParent(t, 24))
 	assert.Contains(t, parent.header(), shortID(codexParentID)+" · Codex · ")
 	assert.NotContains(t, parent.header(), "child of")
 

@@ -227,13 +227,18 @@ func (m viewerModel) paintRow(row int) string {
 // else, and a row of an earlier width is clipped a cell before the right
 // border. A wide region pans between the two (regionWindow). The rows of the
 // top and the bottom border hold them at the width of their layout, and serve
-// while the window has it.
+// while the window has it. The top border of the prompt a jump went to is
+// marked where the last page keeps it off the window's first row (goalBelow).
 func (m viewerModel) paintPrompt(row int, line string, e displayElement, own, size int) string {
 	width := m.contentWidth()
 	switch {
 	case own < 0:
 		if width != m.active.width {
 			line = m.styles.promptTop(m.active.messages[e.message], m.timesShown(), width)
+		}
+		if m.goalBelow(e.message) {
+			// The mark takes the border's second cell, beside the corner.
+			line = m.styles.Prompt.Render("╭"+glyphTarget) + cutCells(fitRow(line, width), 2, width-2, false).text
 		}
 		return fitRow(line, m.width)
 	case own == size:
