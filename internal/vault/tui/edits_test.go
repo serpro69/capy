@@ -33,13 +33,13 @@ func TestAppEditsPreference(t *testing.T) {
 			for _, mode := range []toolMode{toolsHidden, toolsGrouped, toolsFull} {
 				require.Equal(t, readerPrefs{tools: mode}, m.prefs)
 				shown, layout := ansi.Strip(m.View()), m.viewer.active
-				assert.Contains(t, shown, "t tools "+mode.label()+" · d edits on · ")
+				assert.Contains(t, shown, "t tools "+mode.label()+"   d edits on")
 				assert.Equal(t, 1, strings.Count(shown, tc.marker))
 
 				m = appFindKey(t, m, "d")
 				require.Equal(t, readerPrefs{tools: mode, hideEdits: true}, m.prefs)
 				hidden := ansi.Strip(m.View())
-				assert.Contains(t, hidden, "t tools "+mode.label()+" · d edits off · ")
+				assert.Contains(t, hidden, "t tools "+mode.label()+"   d edits off")
 				assert.NotContains(t, hidden, tc.marker)
 				rows := slices.DeleteFunc(slices.Clone(layout.rows), func(row string) bool { return strings.Contains(ansi.Strip(row), tc.marker) })
 				require.Len(t, rows, len(layout.rows)-1, "a marker is one row and has no separator of its own")
@@ -114,12 +114,12 @@ func TestViewerEditsHintNeedsEdits(t *testing.T) {
 	// A transcript of one recorded change shows nothing once edits are hidden.
 	only := codexChangesViewer(t)
 	screen := ansi.Strip(only.View())
-	assert.Contains(t, screen, "d edits on · ")
+	assert.Contains(t, screen, "d edits on")
 	assert.NotContains(t, screen, "t tools", "an edit is no tool activity")
 	only = only.setPrefs(hiddenEdits)
 	screen = ansi.Strip(only.View())
 	assert.Contains(t, screen, "no visible messages · d shows edits")
-	assert.Contains(t, screen, "d edits off · ")
+	assert.Contains(t, screen, "d edits off")
 	assert.NotContains(t, screen, "files changed")
 	assert.Empty(t, only.active.rows)
 	assert.Empty(t, only.active.markers)
@@ -133,7 +133,7 @@ func TestViewerEditsHintNeedsEdits(t *testing.T) {
 			"input": map[string]any{"file_path": "/p/a.go", "old_string": "before", "new_string": "after"}}}),
 		editResult("e1", "/p/a.go"))}
 	both := newViewerModel(DefaultStyles(), 120, 20).loadSession(calls, nil)
-	assert.Contains(t, ansi.Strip(both.View()), "t tools off · d edits on · ")
+	assert.Contains(t, ansi.Strip(both.View()), "t tools off   d edits on")
 	assert.NotContains(t, ansi.Strip(both.View()), "no visible messages")
 	both = both.setPrefs(hiddenEdits)
 	assert.Contains(t, ansi.Strip(both.View()), "no visible messages · t shows tool calls · d shows edits")

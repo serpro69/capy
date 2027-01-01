@@ -439,9 +439,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.renaming {
 			return m.updateRename(msg)
 		}
-		// Local input owns every application shortcut, including Ctrl+G's
-		// root-level project editor. Existing metadata modals retain priority.
-		if m.mode == modeView && m.viewer.find.editing {
+		// Local input and an overlay own every application shortcut, including
+		// Ctrl+G's root-level project editor. Existing metadata modals retain priority.
+		if m.mode == modeView && m.viewer.takesKeys() {
 			var cmd tea.Cmd
 			m.viewer, cmd, _ = m.viewer.Update(msg)
 			return m, cmd

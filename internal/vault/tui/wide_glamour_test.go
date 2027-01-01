@@ -818,13 +818,6 @@ func wideSession(t *testing.T, before int) vault.Session {
 	return vault.Session{UUID: "3a4cd0e0-0000-0000-0000-00000000000d", Title: "Wide", RawJSONL: jsonlLines(t, lines...)}
 }
 
-// findKeyHeld sends a key and runs nothing it returns.
-func findKeyHeld(t *testing.T, v viewerModel, key string) viewerModel {
-	t.Helper()
-	v, _, _ = v.Update(keyMsg(key))
-	return v
-}
-
 // At 40 columns a code block and a table keep their lines and cells, and the
 // reader brings the rest into view with h and l: every region on screen
 // moves, each to its own end, and 0 puts them back, while the prose around

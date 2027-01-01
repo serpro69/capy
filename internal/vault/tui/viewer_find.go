@@ -174,17 +174,23 @@ func (m viewerModel) startFind() viewerModel {
 	m.find.anchor = anchor
 	m.find.editing = true
 	m.find.picking, m.find.picker = false, findPicker{}
-	m.find.input = textinput.New()
-	// The widget's Ctrl+V uses external clipboard utilities. Local search must
-	// stay in-process; terminal-delivered (bracketed) paste is still ordinary input.
-	m.find.input.KeyMap.Paste.SetEnabled(false)
-	m.find.input.Prompt = "/ "
-	m.find.input.CharLimit = 256
-	m.find.input.SetValue(m.find.view.query)
-	m.find.input.CursorEnd()
-	m.find.input.Focus()
+	m.find.input = newQueryInput("/ ", m.find.view.query)
 	m = m.sizeFindInput()
 	return m.queueFind(m.find.input.Value(), anchor, anchor, false, false)
+}
+
+// newQueryInput is the focused one-line editor of a query.
+func newQueryInput(prompt, value string) textinput.Model {
+	in := textinput.New()
+	// The widget's Ctrl+V uses external clipboard utilities. Local search must
+	// stay in-process; terminal-delivered (bracketed) paste is still ordinary input.
+	in.KeyMap.Paste.SetEnabled(false)
+	in.Prompt = prompt
+	in.CharLimit = 256
+	in.SetValue(value)
+	in.CursorEnd()
+	in.Focus()
+	return in
 }
 
 func (m viewerModel) sizeFindInput() viewerModel {
@@ -867,7 +873,13 @@ func (m viewerModel) findFooter() string {
 	if m.find.editing {
 		value = m.find.input.View()
 	}
-	width := max(1, m.width)
+	return inputRow(value, counter, m.width)
+}
+
+// inputRow is a query and its counter on one row. A row that cannot hold both
+// keeps the counter.
+func inputRow(value, counter string, width int) string {
+	width = max(1, width)
 	countWidth := ansi.StringWidth(counter)
 	if countWidth+4 >= width {
 		return ansi.Truncate(counter, width, "")
@@ -946,9 +958,9 @@ func (m viewerModel) findView() string {
 	if height == 1 {
 		return footer
 	}
-	label := "find · plain text · n/N next/previous · esc clear · q back"
+	label := "find · plain text · esc clear · ? help · n/N next/previous · q back"
 	if m.find.view.fuzzy {
-		label = "find · plain text · n/N markers · ctrl+f fuzzy · esc clear · q back"
+		label = "find · plain text · esc clear · ? help · n/N markers · ctrl+f fuzzy · q back"
 	}
 	if m.find.editing {
 		label = "find · plain text · enter commit · esc cancel"

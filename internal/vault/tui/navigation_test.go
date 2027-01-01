@@ -871,9 +871,13 @@ func TestViewerJumpStartsFromThePaintedRow(t *testing.T) {
 	back, _, _ := hidden.Update(keyMsg("{"))
 	onTarget(t, back, jumpPrompt, 0)
 
+	assert.Equal(t, 1, findKeyHeld(t, hidden, "o").outline.cursor, "the outline opens on the prompt the reader sees")
+	onTarget(t, findKeyHeld(t, findKeyHeld(t, hidden, "o"), "enter"), jumpPrompt, 3)
+
 	// With the marker painted it is the top row, and the prompt below it is next.
 	shown, _, _ := v.Update(keyMsg("}"))
 	onTarget(t, shown, jumpPrompt, 3)
+	assert.Equal(t, 0, findKeyHeld(t, v, "o").outline.cursor)
 }
 
 // Search work that is still being prepared over the normal rows ends with a

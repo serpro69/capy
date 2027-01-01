@@ -101,20 +101,14 @@ func (m viewerModel) jump(kind jumpKind, delta int) viewerModel {
 
 // jumpFrom returns the target a jump of a kind reaches, one step before or
 // after the place it starts from: the frame's last target, or else the first
-// row the window paints. That is not always the row at its offset: rows that
-// await the reader are painted without what they have just hidden
-// (windowRows). Places are compared in display order, which for a Codex call
+// row the window paints (topRow). Places are compared in display order, which for a Codex call
 // shown after an edit is not the canonical one. The step wraps. ok is false
 // when the scope has no target of the kind.
 func (m viewerModel) jumpFrom(kind jumpKind, delta int) (message int, ok bool) {
 	if len(m.targets.of(kind)) == 0 {
 		return 0, false
 	}
-	r := m.active
-	top := m.vp.YOffset
-	if rows := m.windowRows(); len(rows) > 0 {
-		top = rows[0]
-	}
+	r, top := m.active, m.topRow()
 	// from is the element the jump starts from. A target that is this element
 	// lies before the start only for a reader below its first row.
 	from, below := r.elementIndexAt(top), false
@@ -152,6 +146,16 @@ func (m viewerModel) jumpFrom(kind jumpKind, delta int) (message int, ok bool) {
 		return after, true
 	}
 	return first, true
+}
+
+// topRow is the first row the window paints. That is not always the row at its
+// offset: rows that await the reader are painted without what they have just
+// hidden (windowRows).
+func (m viewerModel) topRow() int {
+	if rows := m.windowRows(); len(rows) > 0 {
+		return rows[0]
+	}
+	return m.vp.YOffset
 }
 
 // goTo makes a target the frame's goal and shows it. A committed search, or
@@ -214,16 +218,18 @@ func (m viewerModel) goalBelow(message int) bool {
 // turn runs from a prompt to the next one, so the number is that of the last
 // prompt at or above the reader's place: the goal of their last jump while it
 // stands, also where the last page keeps an earlier turn on the first row,
-// and the top row otherwise. Zero is the preamble before the first prompt. A
+// and the first row the window paints otherwise. Zero is the preamble before the first prompt. A
 // tool detail has no turns.
 func (m viewerModel) turn() (at, of int) {
 	prompts := m.targets.of(jumpPrompt)
 	if m.target.kind == viewerTargetTool || len(prompts) == 0 {
 		return 0, 0
 	}
-	row := m.vp.YOffset
+	var row int
 	if m.goal.set() {
 		row = m.active.msgRowStart[m.goal.message]
+	} else {
+		row = m.topRow()
 	}
 	for _, p := range prompts {
 		if m.active.msgRowStart[p] <= row {

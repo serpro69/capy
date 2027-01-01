@@ -149,6 +149,10 @@ func requirePalette(t *testing.T, frame string) {
 func TestConversationMockup(t *testing.T) {
 	_, asked := clockAt(14, 32)
 	_, answered := clockAt(14, 35)
+	wideFooter := "t tools off   d edits on   p progress on   / find   o prompts   ]/[ marker · enter open   ? help"
+	if canRenderMarkdown {
+		wideFooter = "t tools off   d edits on   p progress on   m Markdown   / find   o prompts   ? help"
+	}
 	frames := []struct {
 		width, height int
 		// The header: the title, what the width leaves of the session's
@@ -157,6 +161,9 @@ func TestConversationMockup(t *testing.T) {
 		rows   []string
 		// The rows of the prompt's text, the note, the edit and the answer.
 		text, note, edit, answer int
+		// The footer: the toggles, what the width leaves of the actions, and
+		// the key of the help.
+		footer string
 	}{
 		{100, 30, headerRow("Authentication middleware  019dc606-f55 · Codex · "+displayPath("/home/u/codexproj"), "Turn 1/1 · 100%", 100), []string{
 			promptTopRow("You · "+asked, 99),
@@ -167,7 +174,7 @@ func TestConversationMockup(t *testing.T) {
 			mockupEdit,
 			"",
 			timedRow(glyphAnswer+" "+mockupAnswer, answered, 99),
-		}, 1, 4, 5, 7},
+		}, 1, 4, 5, 7, wideFooter},
 		// The answer lies below this window. The header gives up the project
 		// and the session ID, and only then cuts the title.
 		{40, 9, headerRow("Authentication m…  Codex", "Turn 1/1 · 0%", 40), []string{
@@ -178,7 +185,7 @@ func TestConversationMockup(t *testing.T) {
 			"",
 			timedRow(glyphProgress+" I'll check how the handlers", asked, 39),
 			"  validate tokens.",
-		}, 1, 5, -1, -1},
+		}, 1, 5, -1, -1, "t tools off   d edits on   ? help"},
 	}
 	for _, frame := range frames {
 		for _, styled := range []bool{false, true} {
@@ -191,7 +198,7 @@ func TestConversationMockup(t *testing.T) {
 				}
 				rows := viewRows(v)
 				assert.Equal(t, frame.header, rows[0], "the header names the platform, which no row of the conversation does")
-				assert.True(t, strings.HasPrefix(rows[len(rows)-1], "t tools off · d edits on · p progress on"), "the toggles lead the help line: %q", rows[len(rows)-1])
+				assert.Equal(t, frame.footer, rows[len(rows)-1], "the toggles lead the footer and the help key ends it")
 				body := rows[1 : len(rows)-1]
 				assert.Equal(t, frame.rows, body[:len(frame.rows)])
 				for _, row := range body[len(frame.rows):] {

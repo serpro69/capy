@@ -93,7 +93,7 @@ func TestAppProgressPreference(t *testing.T) {
 	for _, mode := range []toolMode{toolsHidden, toolsGrouped, toolsFull} {
 		require.Equal(t, readerPrefs{tools: mode}, m.prefs)
 		shown, layout := ansi.Strip(m.View()), m.viewer.active
-		assert.Contains(t, shown, "t tools "+mode.label()+" · p progress on · ")
+		assert.Contains(t, shown, "t tools "+mode.label()+"   p progress on")
 		for _, text := range slices.Concat(progressCommentary, progressAnswers) {
 			assert.Equal(t, 1, strings.Count(shown, text), "%q", text)
 		}
@@ -101,7 +101,7 @@ func TestAppProgressPreference(t *testing.T) {
 		m = appFindKey(t, m, "p")
 		require.Equal(t, readerPrefs{tools: mode, hideProgress: true}, m.prefs)
 		hidden := ansi.Strip(m.View())
-		assert.Contains(t, hidden, "t tools "+mode.label()+" · p progress off · ")
+		assert.Contains(t, hidden, "t tools "+mode.label()+"   p progress off")
 		for _, text := range progressCommentary {
 			assert.NotContains(t, hidden, text)
 		}
@@ -153,7 +153,7 @@ func TestAppProgressAndTimesFollowReader(t *testing.T) {
 	require.Equal(t, codexParentID, m.viewer.sess.UUID)
 	screen := ansi.Strip(m.View())
 	requireInOrder(t, screen, glyphProgress+" Spawning a reviewer.", fixtureTime)
-	assert.Contains(t, screen, "p progress on · ")
+	assert.Contains(t, screen, "p progress on")
 
 	m = appFindKey(t, appFindKey(t, m, "]"), "enter")
 	require.Equal(t, codexChildID, m.viewer.sess.UUID)
@@ -167,7 +167,7 @@ func TestAppProgressAndTimesFollowReader(t *testing.T) {
 		assert.NotContains(t, screen, commentary)
 		assert.NotContains(t, screen, fixtureTime)
 		assert.Contains(t, screen, answer)
-		assert.Contains(t, screen, "p progress off · ")
+		assert.Contains(t, screen, "p progress off")
 		assert.Equal(t, want, m.viewer.active.shown.prefs)
 	}
 	hidden(m, "Reading the commit.", "child findings")
@@ -205,12 +205,12 @@ func TestViewerProgressHintNeedsCommentary(t *testing.T) {
 	// hint.
 	only := codexSession(t, codexParentID, "", "", codexPhaseLine("Checking.", "commentary"), codexExec("a", "ls"), codexOutput("a", "listing"))
 	v := newViewerModel(DefaultStyles(), 120, 20).loadSession(only, nil)
-	assert.Contains(t, ansi.Strip(v.View()), "t tools off · p progress on · ")
+	assert.Contains(t, ansi.Strip(v.View()), "t tools off   p progress on")
 	assert.NotContains(t, ansi.Strip(v.View()), "no visible messages")
 	v = v.setPrefs(hiddenProgress)
 	screen = ansi.Strip(v.View())
 	assert.Contains(t, screen, "no visible messages · t shows tool calls · p shows progress")
-	assert.Contains(t, screen, "t tools off · p progress off · ")
+	assert.Contains(t, screen, "t tools off   p progress off")
 	assert.Empty(t, v.active.rows)
 	_, ok := v.copyText()
 	assert.False(t, ok, "an empty view has nothing to copy")
@@ -233,10 +233,10 @@ func TestViewerProgressHintOrder(t *testing.T) {
 	v := newViewerModel(DefaultStyles(), 160, 12)
 	v.ready = true
 	v = v.setActive(renderTranscript(vault.PlatformClaudeCode, messages, v.styles, 159, visibility{}), 0)
-	assert.Contains(t, ansi.Strip(v.View()), "t tools off · d edits on · p progress on · s system off · ")
+	assert.Contains(t, ansi.Strip(v.View()), "t tools off   d edits on   p progress on   s system off")
 	v = v.setPrefs(readerPrefs{hideEdits: true, hideProgress: true})
 	screen := ansi.Strip(v.View())
-	assert.Contains(t, screen, "t tools off · d edits off · p progress off · s system off · ")
+	assert.Contains(t, screen, "t tools off   d edits off   p progress off   s system off")
 	assert.Contains(t, screen, "no visible messages · t shows tool calls · d shows edits · p shows progress · s shows system messages")
 }
 

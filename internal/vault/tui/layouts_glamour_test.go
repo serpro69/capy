@@ -36,8 +36,8 @@ func countRenders(t *testing.T) *[]string {
 func TestAppRenderingMode(t *testing.T) {
 	m := visibilityApp(t, markdownSession(t), 80, 12)
 	require.Zero(t, m.viewer.active.drafts)
-	assert.Contains(t, ansi.Strip(m.View()), "t tools off · m Markdown · ")
-	assert.Contains(t, ansi.Strip(visibilityApp(t, systemSession(t, 1), 80, 12).View()), "s system off · m Markdown · ", "after the filters")
+	assert.Contains(t, ansi.Strip(m.View()), "t tools off   m Markdown")
+	assert.Contains(t, ansi.Strip(visibilityApp(t, systemSession(t, 1), 80, 12).View()), "s system off   m Markdown", "after the filters")
 	rendered := m.viewer.active
 	require.Contains(t, ansi.Strip(rendered.content()), "• first")
 	renders := countRenders(t)
@@ -51,7 +51,7 @@ func TestAppRenderingMode(t *testing.T) {
 	assert.Equal(t, rendered.rows, m.viewer.active.rows, "the rows stay until their replacement applies")
 	screen := ansi.Strip(m.View())
 	assert.Contains(t, screen, "laying out…")
-	assert.Contains(t, screen, "t tools off · m plain text · ", "the mode the reader asked for")
+	assert.Contains(t, screen, "t tools off   m plain text", "the mode the reader asked for")
 	assert.True(t, m.viewer.showsTranscript(), "rows of the other mode are still the reader's rows")
 	text, ok := m.viewer.copyText()
 	require.True(t, ok)
@@ -75,7 +75,7 @@ func TestAppRenderingMode(t *testing.T) {
 	assert.Equal(t, plain.msgRowStart[3]+3, m.viewer.vp.YOffset, "the same message and the row the reader moved to")
 	screen = ansi.Strip(m.View())
 	assert.NotContains(t, screen, "laying out…")
-	assert.Contains(t, screen, "m plain text · ")
+	assert.Contains(t, screen, "m plain text   ")
 	next, cmd = m.Update(keyMsg("j"))
 	m = next.(Model)
 	assert.Nil(t, cmd, "rows of the wanted mode need no work")
@@ -84,7 +84,7 @@ func TestAppRenderingMode(t *testing.T) {
 	assert.Equal(t, readerPrefs{}, m.prefs)
 	assert.Len(t, *renders, 3, "the prompt and both answers")
 	assert.Equal(t, rendered.rows, m.viewer.active.rows)
-	assert.Contains(t, ansi.Strip(m.View()), "m Markdown · ")
+	assert.Contains(t, ansi.Strip(m.View()), "m Markdown   ")
 
 	// A tool detail holds no prose: it shows no hint for the mode, and the
 	// mode still reaches the transcript behind it.

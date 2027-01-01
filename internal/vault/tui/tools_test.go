@@ -178,7 +178,7 @@ func TestViewerToolsHintNeedsTools(t *testing.T) {
 	assert.Equal(t, prose.active.rows, prose.setPrefs(fullTools).active.rows)
 
 	tools, _ := toolsSession(t)
-	assert.Contains(t, ansi.Strip(newViewerModel(DefaultStyles(), 120, 20).loadSession(tools, nil).View()), "t tools off · ")
+	assert.Contains(t, ansi.Strip(newViewerModel(DefaultStyles(), 120, 20).loadSession(tools, nil).View()), "t tools off")
 }
 
 // A byte of the canonical body belongs to one part. The newline between two

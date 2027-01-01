@@ -43,7 +43,7 @@ func TestAppRenderingModeNeedsRenderer(t *testing.T) {
 	assert.Equal(t, readerPrefs{}, m.viewer.prefs)
 	assert.True(t, sameRows(rows, m.viewer.active.rows))
 	screen := ansi.Strip(m.View())
-	assert.Contains(t, screen, "t tools off · d edits on · ctrl+f fuzzy")
+	assert.Contains(t, screen, "t tools off   d edits on   / find")
 	assert.NotContains(t, screen, "Markdown")
 	assert.NotContains(t, screen, "plain text")
 }

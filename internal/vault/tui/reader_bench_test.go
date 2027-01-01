@@ -1039,6 +1039,140 @@ func TestReaderTurnLatency(t *testing.T) {
 	})
 }
 
+// The prompt outline and the help on the reference workload: every sample goes
+// through root Update and View and is checked for what it paints. The outline
+// filters on the key, so none of these schedules work.
+func TestReaderOverlayLatency(t *testing.T) {
+	readerLatency(t, func(t *testing.T, m Model) {
+		prompts := m.viewer.targets.prompts
+		if len(prompts) < 100 {
+			t.Fatalf("prompts = %d, want at least 100", len(prompts))
+		}
+		m.viewer.vp.SetYOffset(len(m.viewer.active.rows) / 2)
+		turn, _ := m.viewer.turn()
+		// key presses one key on a frame, checks what it paints and returns
+		// the next frame.
+		key := func(m Model, name, want string) Model {
+			t.Helper()
+			next, cmd := m.Update(keyMsg(name))
+			if cmd != nil {
+				t.Fatalf("%s scheduled unexpected work", name)
+			}
+			out := next.(Model)
+			if screen := ansi.Strip(out.View()); !strings.Contains(screen, want) {
+				t.Fatalf("%s: %q is not on screen:\n%s", name, want, screen)
+			}
+			return out
+		}
+		opened := fmt.Sprintf("%d/%d", turn, len(prompts))
+		measureFindLatency(t, "outline/open", func() time.Duration {
+			if out := key(m, "o", opened); out.viewer.outline.matches[out.viewer.outline.cursor] != turn-1 {
+				t.Fatalf("the outline opened on row %d, want turn %d", out.viewer.outline.cursor, turn)
+			}
+			return 0
+		})
+		// highlighted is the painted row of a prompt under the highlight.
+		highlighted := func(turn int) string { return fmt.Sprintf("> %3d  ", turn) }
+		open, at := key(m, "o", opened), turn
+		measureFindLatency(t, "outline/move", func() time.Duration {
+			name := "down"
+			if at++; at > len(prompts) {
+				open, at = key(m, "o", opened), turn
+				name, at = "up", at-1
+			}
+			open = key(open, name, highlighted(at))
+			if open.viewer.outline.cursor != at-1 {
+				t.Fatalf("%s highlighted row %d, want turn %d", name, open.viewer.outline.cursor, at)
+			}
+			return 0
+		})
+		// The query is the number of one prompt and its characters are typed
+		// one by one. The matches are worked out here with a plain scan.
+		body := func(i int) string { return m.viewer.active.messages[prompts[i]].Body }
+		typed := strings.Join(strings.Fields(body(turn-1)), " ")
+		typed = typed[:min(len(typed), 20)]
+		matches := func(query string) (n int) {
+			for i := range prompts {
+				rest := []rune(strings.ToLower(query))
+				for _, r := range strings.ToLower(body(i)) {
+					if len(rest) > 0 && r == rest[0] {
+						rest = rest[1:]
+					}
+				}
+				if len(rest) == 0 {
+					n++
+				}
+			}
+			return n
+		}
+		wants := make([]int, len(typed)+1)
+		for i := range wants {
+			wants[i] = matches(typed[:i])
+		}
+		length, filtered := 0, key(m, "o", opened)
+		measureFindLatency(t, "outline/filter", func() time.Duration {
+			if length == len(typed) {
+				length, filtered = 0, key(m, "o", opened)
+			}
+			filtered = key(filtered, typed[length:length+1], highlighted(turn))
+			length++
+			if o := filtered.viewer.outline; o.input.Value() != typed[:length] || len(o.matches) != wants[length] {
+				t.Fatalf("%q lists %d prompts, want %d", o.input.Value(), len(o.matches), wants[length])
+			}
+			return 0
+		})
+		t.Logf("query %q lists %d of %d prompts", typed, wants[len(typed)], len(prompts))
+		measureFindLatency(t, "outline/accept", func() time.Duration {
+			out := key(key(m, "o", opened), "enter", fmt.Sprintf("Turn %d/%d", turn, len(prompts)))
+			if out.viewer.goal != (jumpTarget{kind: jumpPrompt, message: prompts[turn-1]}) {
+				t.Fatalf("enter reached %+v, want turn %d", out.viewer.goal, turn)
+			}
+			return 0
+		})
+		measureFindLatency(t, "help/open", func() time.Duration {
+			key(m, "?", "scroll one row")
+			return 0
+		})
+		help := key(m, "?", "scroll one row")
+		measureFindLatency(t, "help/scroll", func() time.Duration {
+			rows, top := help.viewer.helpRows(), help.viewer.helpTop
+			name, want := "j", top+1
+			if want > len(rows)-(help.viewer.height-helpChromeRows) {
+				name, want = "g", 0
+			}
+			help = key(help, name, strings.TrimSpace(ansi.Strip(rows[want])))
+			if help.viewer.helpTop != want {
+				t.Fatalf("%s reached row %d, want %d", name, help.viewer.helpTop, want)
+			}
+			return 0
+		})
+	})
+}
+
+// A session of pasted logs: the outline reads the whole of every prompt on
+// each key, and a query no prompt matches reads them to their ends. Text
+// outside ASCII takes the slower case folding (findFold).
+func BenchmarkOutlineFilter(b *testing.B) {
+	for name, line := range map[string]string{"ascii": "a line of a pasted log\n", "cyrillic": "строка вставленного журнала\n"} {
+		b.Run(name, func(b *testing.B) {
+			const size, count = 256 << 10, 16
+			messages, prompts := make([]vault.TranscriptMessage, count), make([]int, count)
+			for i := range messages {
+				messages[i] = prompt(strings.Repeat(line, size/len(line)))
+				prompts[i] = i
+			}
+			b.SetBytes(int64(len(messages[0].Body) * count))
+			b.ReportAllocs()
+			for b.Loop() {
+				matches, err := matchPrompts(b.Context(), messages, prompts, line[:4]+"#")
+				if err != nil || len(matches) != 0 {
+					b.Fatal(matches, err)
+				}
+			}
+		})
+	}
+}
+
 // The frozen inputs decode no system message, and Codex has none to decode.
 // This companion adds one Claude away summary after each queued prompt, so the
 // s preference and a search step onto a hidden message have rows to change.

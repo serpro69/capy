@@ -77,6 +77,13 @@ func findKey(t *testing.T, v viewerModel, key string) viewerModel {
 	return settleViewerFind(t, v, cmd)
 }
 
+// findKeyHeld sends a key and runs nothing it returns.
+func findKeyHeld(t *testing.T, v viewerModel, key string) viewerModel {
+	t.Helper()
+	v, _, _ = v.Update(keyMsg(key))
+	return v
+}
+
 func searchViewer(t *testing.T, v viewerModel, query string) viewerModel {
 	t.Helper()
 	v = findKey(t, v, "/")

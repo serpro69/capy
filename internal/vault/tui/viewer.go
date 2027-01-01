@@ -105,6 +105,12 @@ type viewerModel struct {
 	parents   []viewerTargetFrame
 	findEpoch uint64 // high-water mark across local frame switches
 	ready     bool
+
+	// overlay stands over the frame and takes every key (overlay.go). outline
+	// and helpTop are its state while it is open.
+	overlay overlayKind
+	outline promptOutline
+	helpTop int // first row of the help on screen
 }
 
 func newViewerModel(styles Styles, width, height int) viewerModel {
@@ -207,6 +213,7 @@ func (m viewerModel) setSize(width, height int) viewerModel {
 	measured := m.width <= 0 && width > 0
 	m.width = width
 	m.height = height
+	m = m.sizeOutline()
 	if m.searching() {
 		m = m.sizeFindInput()
 		if widthChanged {
@@ -233,6 +240,10 @@ func (m viewerModel) Update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 	if result, ok := msg.(findResultMsg); ok {
 		return m.applyFindResult(result, true), nil, viewerNone
+	}
+	if m.overlay != overlayNone {
+		m, cmd := m.updateOverlay(msg)
+		return m, cmd, viewerNone
 	}
 	if m.find.editing {
 		var cmd tea.Cmd
@@ -326,6 +337,10 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 		return m.jump(jumpEdit, -1), nil, viewerNone
 	case ")":
 		return m.jump(jumpEdit, 1), nil, viewerNone
+	case "o":
+		return m.openOutline(), nil, viewerNone
+	case "?":
+		return m.openHelp(), nil, viewerNone
 	case "enter":
 		var action viewerAction
 		m, action = m.openFocusedMarker()
@@ -465,6 +480,12 @@ func (m viewerModel) View() string {
 	if !m.ready {
 		return "no session loaded"
 	}
+	switch m.overlay {
+	case overlayOutline:
+		return m.outlineView()
+	case overlayHelp:
+		return m.helpView()
+	}
 	if m.findShown() {
 		return m.findView()
 	}
@@ -543,6 +564,21 @@ func (m viewerModel) setSessionMeta(sess vault.Session) viewerModel {
 	return m
 }
 
+// title names the transcript or the detail on screen.
+func (m viewerModel) title() string {
+	title := oneLine(m.sess.EffectiveTitle())
+	if title == "" {
+		title = "(untitled)"
+	}
+	if id := m.target.source.subagent; id != "" {
+		title = fmt.Sprintf("%s › subagent %s", title, shortID(id))
+	}
+	if m.target.kind == viewerTargetTool {
+		title = fmt.Sprintf("%s › %s", title, oneLine(m.target.label))
+	}
+	return title
+}
+
 // How many cells of the title the header keeps: headerTitleRoom before it
 // gives up optional metadata, and headerTitleFloor before it gives up the
 // platform and the reader's place.
@@ -560,16 +596,7 @@ const (
 // conversation names, and last the reader's place. A note on rows that are
 // being laid out again stays throughout (layoutNote).
 func (m viewerModel) header() string {
-	title := oneLine(m.sess.EffectiveTitle())
-	if title == "" {
-		title = "(untitled)"
-	}
-	if id := m.target.source.subagent; id != "" {
-		title = fmt.Sprintf("%s › subagent %s", title, shortID(id))
-	}
-	if m.target.kind == viewerTargetTool {
-		title = fmt.Sprintf("%s › %s", title, oneLine(m.target.label))
-	}
+	title := m.title()
 	// The location segment names the platform, and for a child session (a Codex
 	// sub-agent rollout with parent_uuid set) its parent — "Codex · child of
 	// 019dc606f552" (design § TUI) — so the user always knows which level of a
@@ -637,61 +664,94 @@ func (m viewerModel) header() string {
 	return fitRow(row, m.width)
 }
 
-func (m viewerModel) helpLine() string {
-	keys := "/ find · j/k scroll · g/G top/bottom · c copy · e rename · ctrl+g project · r/R restore/resume · q back"
-	if len(m.active.markers) > 0 {
-		keys = "/ find · j/k scroll · ]/[ marker · enter open · c copy · e rename · ctrl+g project · r/R restore/resume · q back"
-	}
-	if m.inDetail() {
-		// e still renames the owning session from a detail view (app.updateView
-		// handles it before delegating), so the help must keep advertising it.
-		back := "session"
-		if len(m.parents) > 0 && m.parents[len(m.parents)-1].target.kind == viewerTargetSidecar {
-			back = "subagent"
-		}
-		keys = "esc/q return to " + back + " · / find · e rename · ctrl+g project · j/k scroll · c copy"
-		if len(m.active.markers) > 0 {
-			keys = "esc/q return to " + back + " · / find · ]/[ marker · enter open · c copy"
-		}
-	}
-	// The toggles lead so that a narrow terminal keeps their state readable.
-	// Each shows only where it changes the rows: an opened tool detail shows
-	// its message under every preference.
-	filter := ""
-	if m.active.hasTools && m.target.kind != viewerTargetTool {
-		filter = "t tools " + m.prefs.tools.label() + " · "
-	}
-	if m.active.hasEdits && m.target.kind != viewerTargetTool {
-		filter += toggleHint("d", "edits", !m.prefs.hideEdits)
-	}
-	if m.active.hasProgress {
-		filter += toggleHint("p", "progress", !m.prefs.hideProgress)
-	}
-	if m.active.hasSystem {
-		filter += toggleHint("s", "system", m.prefs.system)
-	}
-	// The mode the reader asked for, also while its rows are being laid out.
-	// A tool detail holds no prose.
-	if canRenderMarkdown && m.target.kind != viewerTargetTool {
-		if m.prefs.plainText {
-			filter += "m plain text · "
-		} else {
-			filter += "m Markdown · "
-		}
-	}
-	// Only where the window shows a region it cannot hold.
-	if m.overflows() {
-		filter += "h/l pan · 0 reset · "
-	}
-	return fitRow(m.styles.Help.Render(filter+"ctrl+f fuzzy · v raw JSONL · "+keys), m.width)
+// footerHint is one hint of the footer. The hint with the highest rank is the
+// first to go where the row cannot hold them all.
+type footerHint struct {
+	text string
+	rank int
 }
 
-// toggleHint names a key and the state of what it shows or hides.
-func toggleHint(key, name string, on bool) string {
-	if on {
-		return key + " " + name + " on · "
+// helpLine is the footer of the normal view: the state of each toggle that
+// changes the rows on screen, a few actions and the key that lists the rest
+// (helpSections). A narrow row gives up the actions first, then the toggles
+// from the last to the first, and keeps the help key.
+func (m viewerModel) helpLine() string {
+	const (
+		rankHelp = iota
+		rankReturn
+		rankPan
+		rankToggle
+		rankAction = rankToggle + 10
+	)
+	var hints []footerHint
+	add := func(rank int, text string) { hints = append(hints, footerHint{text: text, rank: rank}) }
+	// The toggles come first, so each ranks by how many stand before it.
+	toggle := func(shown bool, text string) {
+		if shown {
+			add(rankToggle+len(hints), text)
+		}
 	}
-	return key + " " + name + " off · "
+	// An opened tool detail shows its message under every preference and holds
+	// no prose, so no toggle but the one of the times changes it.
+	tool := m.target.kind == viewerTargetTool
+	toggle(m.active.hasTools && !tool, "t tools "+m.prefs.tools.label())
+	toggle(m.active.hasEdits && !tool, "d edits "+onOff(!m.prefs.hideEdits))
+	toggle(m.active.hasProgress, "p progress "+onOff(!m.prefs.hideProgress))
+	toggle(m.active.hasSystem, "s system "+onOff(m.prefs.system))
+	// The mode the reader asked for, also while its rows are being laid out.
+	toggle(canRenderMarkdown && !tool, "m "+m.prefs.modeLabel())
+	// Only where the window shows a region it cannot hold.
+	if m.overflows() {
+		add(rankPan, "h/l pan · 0 reset")
+	}
+	if m.inDetail() {
+		add(rankReturn, "esc/q return to "+m.parentLabel())
+	}
+	add(rankAction, "/ find")
+	if !tool && len(m.targets.of(jumpPrompt)) > 0 {
+		add(rankAction+1, "o prompts")
+	}
+	if len(m.active.markers) > 0 {
+		add(rankAction+2, "]/[ marker · enter open")
+	}
+	if !m.inDetail() {
+		add(rankAction+3, "q back")
+	}
+	add(rankHelp, "? help")
+
+	join := func() string {
+		texts := make([]string, len(hints))
+		for i, h := range hints {
+			texts[i] = h.text
+		}
+		return strings.Join(texts, "   ")
+	}
+	for m.width > 0 && len(hints) > 1 && ansi.StringWidth(join()) > m.width {
+		last := 0
+		for i, h := range hints {
+			if h.rank > hints[last].rank {
+				last = i
+			}
+		}
+		hints = append(hints[:last], hints[last+1:]...)
+	}
+	return fitRow(m.styles.Help.Render(join()), m.width)
+}
+
+// parentLabel names what a detail returns to.
+func (m viewerModel) parentLabel() string {
+	if n := len(m.parents); n > 0 && m.parents[n-1].target.kind == viewerTargetSidecar {
+		return "subagent"
+	}
+	return "session"
+}
+
+// onOff names the state of a toggle.
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 // contentWidth is the wrap width for body text (a small right margin avoids the

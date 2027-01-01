@@ -50,6 +50,14 @@ func (p readerPrefs) filter() readerPrefs {
 	return p
 }
 
+// modeLabel names the rendering mode.
+func (p readerPrefs) modeLabel() string {
+	if p.plainText {
+		return "plain text"
+	}
+	return "Markdown"
+}
+
 // shows reports whether a message that is one display element is shown. A tool
 // result, an executable input or a patch output is tool activity. An edit is
 // classified by decoded evidence (TranscriptMessage.Edit), never by a name,
