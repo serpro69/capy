@@ -1629,7 +1629,7 @@ not verification of the live filesystem. Both produce unified-diff *text*
 (kept in package `vault`); `viewerToolMessage` (`transcript.go`) turns a `Diff` into
 the marker (a `Diff` wins over an empty body), and the `tui` package owns the *color*
 (`render.go` `renderDiffBody`: `+` green / `-` red / `@@` cyan), which bypasses the
-build-tagged `renderMarkdownBody`/glamour seam so a diff is never markdown-mangled. The marker
+`renderMarkdownBody`/glamour path so a diff is never markdown-mangled. The marker
 shows a `(+a −b)` stat instead of a line count. A diff tool whose result carries no
 diff falls back to the plain success body. To extend the diff-view to another tool
 (e.g. `MultiEdit`), add it to `diffResultTools`. The FTS exclusion is versioned
@@ -1713,14 +1713,16 @@ carriage return that ends a line, writes ESC as `\x1b`) and `EscapeField` for
 single-line metadata. Neither removes anything, so colour codes in tool output
 show as text. They are applied where text becomes output, not in the model:
 
-- TUI: `wrapBody` (every body and diff row, and before glamour), `singleLine`
+- TUI: `wrapBody` (every body and diff row), `renderMarkdownBody` (before
+  glamour), `singleLine`
   (marker labels and headings), `oneLine` (titles, snippets, status),
   `shortID`, `displayPath` and the project helpers. The parsed messages keep the
   archived text, which copy and find use; find and the raw view escape in their
   own renderers (`findGlyph`, `rawDisplayText`).
-- The optional Markdown renderer decodes character references after input
-  escaping. `renderBody` falls back to escaped source for control-producing
-  numeric references. `safeMarkdownOutput` checks the complete styled result
+- The Markdown renderer decodes character references after input
+  escaping. `renderMarkdownBody` falls back to escaped source for
+  control-producing numeric references, also one that the renderer would join
+  from pieces inside a strikethrough (`joinsControl`). `safeMarkdownOutput` checks the complete styled result
   before splitting it into rows. Only numeric SGR codes, tabs and line breaks
   may accompany printable text. Clipboard writes go through `requestCopy`,
   which checks stderr independently of stdout before sending OSC-52.
@@ -1951,7 +1953,7 @@ snippets from full-line matches and keeps the selected row reachable.
 
 `find_render.go` maps original bytes through grapheme-aware wrapping and escaped
 control text. Search bypasses glamour and labels the view “find · plain text” in
-both builds. Selected exact text has ASCII brackets on each affected row; a fuzzy
+both rendering modes. Selected exact text has ASCII brackets on each affected row; a fuzzy
 selection brackets its first-to-last matched span, and `>` marks the picker row.
 Corpus/projection caches are immutable and keyed by scope and width. Highlighting
 does not rewrap, and resize retains occurrence identity. Clearing returns to the
@@ -1979,13 +1981,17 @@ These paths use no store search, archive write, external process or persisted
 query history, and need no reindex. Existing global FTS and raw JSONL modes keep
 their separate contracts.
 
-The viewer's markdown rendering upgrades from plain word-wrap to styled
-[glamour](https://github.com/charmbracelet/glamour) output when built with the
-optional `glamour` build tag (`make build-glamour` / `-tags fts5,glamour`) — a
-`//go:build glamour` vs `!glamour` `renderMarkdownBody` seam (`render_glamour.go` /
-`render_default.go`), kept off the default build so it links no extra dependency. A
-CI linkage guard asserts the default binary excludes glamour symbols and the tagged
-binary includes them.
+The viewer renders user and assistant prose as Markdown through
+[glamour](https://github.com/charmbracelet/glamour) (`renderMarkdownBody` in
+`render_glamour.go`). `m` switches to the plain source. The standard build links the
+renderer, which adds about 10 MB and 9 ms of package initialization to every start,
+hooks included. `make build-glamour` is an alias of `make build`. A CI step asserts
+the linkage. Tables and code blocks never reach glamour: `markdown_blocks.go` draws
+them from the parsed document. Table cells show their inline markup in the reader's
+styles. A message with HTML outside code and tables is shown as its escaped source, since
+glamour drops the tags. A document whose tables could take more than 65,536 cells
+below their headers is not parsed and is shown as its escaped source (`maxTableCells`): the parser makes a cell for every
+declared column of every row, so a few kilobytes could otherwise take gigabytes.
 
 ## Configuration
 

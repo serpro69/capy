@@ -147,7 +147,7 @@ Both modes include full collapsed tool bodies, summaries, and reconstructed diff
 | `]` / `[` or Tab / Shift+Tab outside query editing | Move between markers, including while exact find is active. |
 | Resize or return from raw view | Preserve the selected search occurrence. |
 
-Find uses “find · plain text” presentation in both default and glamour builds. Selected text is bracketed; `>` marks the fuzzy selection. Printable action keys type into an active query; `ctrl+c` still quits. Search is in-memory, requires no reindex, and does not save queries or excerpts.
+Find uses “find · plain text” presentation whatever the rendering mode. Selected text is bracketed; `>` marks the fuzzy selection. Printable action keys type into an active query; `ctrl+c` still quits. Search is in-memory, requires no reindex, and does not save queries or excerpts.
 
 Press `v` in list/view mode to inspect archived raw JSONL, including unknown fields and malformed records with line diagnostics. In a child, sidecar, or tool detail, it opens the corresponding containing transcript. From global search, open a result first. Scroll with `j` / `k`, pan with `h` / `l`, use `0` for the left edge and `g` / `G` for top/bottom. Esc, `q`, or `v` returns with position preserved. Terminal controls are escaped; this view works after the original session file is gone.
 
@@ -167,7 +167,7 @@ Select a patch marker with `]` / `[` and press Enter for sorted per-file add/del
 
 A single file uses singular wording. Failed/declined/unconfirmed groups show diagnostics and known paths without presenting candidate hunks as completed edits. Failure does not prove that no partial edit occurred, and completion does not verify today's filesystem.
 
-Executable inputs over 20 lines or 2,000 bytes become `exec · input` markers with full `Tool input` details. Correlated outputs use `exec · output`; associated successful patch results use `apply_patch · output`. Code is displayed, never executed, and code/diff details bypass Markdown interpretation in both builds. Copy, find, and raw-view controls work there too.
+Executable inputs over 20 lines or 2,000 bytes become `exec · input` markers with full `Tool input` details. Correlated outputs use `exec · output`; associated successful patch results use `apply_patch · output`. Code is displayed, never executed, and code/diff details bypass Markdown interpretation. Copy, find, and raw-view controls work there too.
 
 These are display changes: reopening existing archives is enough. Raw bytes, plain/Markdown exports, and global search indexing do not change. See [display implementation](../architecture.md#tool-result-display-show-vs---tui) for event normalization and associations.
 

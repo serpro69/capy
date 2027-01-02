@@ -1,5 +1,3 @@
-//go:build glamour
-
 package tui
 
 import (
@@ -16,18 +14,15 @@ import (
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/serpro69/capy/internal/terminal"
-	"github.com/serpro69/capy/internal/vault"
+	"github.com/yuin/goldmark/ast"
+	east "github.com/yuin/goldmark/extension/ast"
 )
-
-// canRenderMarkdown says that this build has a Markdown renderer, so the
-// reader can switch between its output and plain text.
-const canRenderMarkdown = true
 
 // rendersMarkdown reports whether a role's text is rendered as Markdown at
 // this width. A layout made on Update gives such text a plain stand-in instead
 // (draftTranscript), and the plain mode shows it that way.
 func rendersMarkdown(role string, width int) bool {
-	return width > 0 && (role == vault.RoleUser || role == vault.RoleAssistant)
+	return width > 0 && isProse(role)
 }
 
 // renderMarkdown is the renderer behind renderMarkdownBody. Tests replace it
@@ -154,16 +149,12 @@ func (l markdownLook) config() ansi.StyleConfig {
 	}
 }
 
-// renderMarkdownBody turns a message body into viewport display rows for a
-// viewport of the given content width, and reports a renderer failure.
+// renderMarkdownBody turns prose into viewport display rows for a viewport of
+// the given content width, and reports a renderer failure. Its caller decides
+// what is prose and when it is rendered (bodyRows): tool output is frequently
+// code or logs that Markdown rendering would mangle.
 //
-// This is the -tags glamour path: user/assistant bodies (which are markdown)
-// are rendered through glamour for rich styling; every other role (tool
-// output, system text) is word-wrapped by lipgloss from its first cell,
-// because tool results are frequently code/log payloads that markdown rendering
-// would mangle. At a zero/negative width (the unwrapped contract, exercised
-// before the first WindowSizeMsg) prose is its escaped source after the
-// gutter (plainRows). A failure is a renderer error or output that is not safe
+// A failure is a renderer error or output that is not safe
 // to show: the rows are then the escaped source, so the viewer never loses
 // content to a styling failure. Text the renderer is never given is no
 // failure, and neither is a document that lays out no row, such as an empty
@@ -177,10 +168,7 @@ func (l markdownLook) config() ansi.StyleConfig {
 // them (planMarkdown). Their rows are not wrapped, and wide reports them as
 // the regions the reader pans. Rows the renderer wrapped lose the padding it
 // fills its width with (unpadded).
-func renderMarkdownBody(ctx context.Context, role string, body string, st Styles, width int) (rows []string, wide []wideSpan, failed bool) {
-	if !rendersMarkdown(role, width) {
-		return plainRows(role, body, st, width), nil, false
-	}
+func renderMarkdownBody(ctx context.Context, body string, st Styles, width int) (rows []string, wide []wideSpan, failed bool) {
 	// Glamour decodes character references after input escaping. Reject
 	// encoded controls even when they would look like legitimate SGR styles.
 	escaped := terminal.EscapeText(body)
@@ -190,8 +178,12 @@ func renderMarkdownBody(ctx context.Context, role string, body string, st Styles
 			return wrapProse(body, st.Body, width), nil, false
 		}
 	}
+	plan := planMarkdown(escaped)
+	if !plan.literal && joinsControl(escaped) {
+		return wrapProse(body, st.Body, width), nil, false
+	}
 	ok := true
-	switch plan := planMarkdown(escaped); {
+	switch {
 	case plan.literal:
 		rows, wide = plan.literalRows(ctx, st, width)
 	case plan.pieces != nil:
@@ -213,6 +205,35 @@ func renderMarkdownBody(ctx context.Context, role string, body string, st Styles
 		return wrapProse(body, st.Body, width), nil, false
 	}
 	return rows, wide, false
+}
+
+// joinsControl reports whether the renderer would decode a control character
+// from pieces of a reference that no check of the source sees whole. It reads
+// the text inside a strikethrough as one string without the markup in it, and
+// decodes that: "&#" before an emphasized "27;" becomes an escape, which could
+// then style text as the renderer does. The text is read here as the renderer
+// reads it (ansi.NewElement).
+func joinsControl(escaped string) bool {
+	for _, part := range []string{"~", "&", "#"} {
+		if !strings.Contains(escaped, part) {
+			return false
+		}
+	}
+	src := []byte(escaped)
+	root, _ := parseMarkdown(src)
+	found := false
+	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering || n.Kind() != east.KindStrikethrough {
+			return ast.WalkContinue, nil
+		}
+		text := html.UnescapeString(string(n.Text(src))) //nolint: staticcheck // as the renderer
+		if terminal.EscapeText(text) != text {
+			found = true
+			return ast.WalkStop, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return found
 }
 
 // markdownRows renders one document and returns its rows as the renderer made

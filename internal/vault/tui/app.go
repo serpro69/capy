@@ -936,10 +936,6 @@ func (m Model) updateView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.viewer = m.viewer.setPrefs(m.prefs)
 		return m, nil
 	case "m":
-		// A build without a Markdown renderer has one mode and no switch.
-		if !canRenderMarkdown {
-			return m, nil
-		}
 		m.prefs.plainText = !m.prefs.plainText
 		m.viewer = m.viewer.setPrefs(m.prefs)
 		return m, nil

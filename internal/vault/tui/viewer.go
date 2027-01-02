@@ -699,7 +699,7 @@ func (m viewerModel) helpLine() string {
 	toggle(m.active.hasProgress, "p progress "+onOff(!m.prefs.hideProgress))
 	toggle(m.active.hasSystem, "s system "+onOff(m.prefs.system))
 	// The mode the reader asked for, also while its rows are being laid out.
-	toggle(canRenderMarkdown && !tool, "m "+m.prefs.modeLabel())
+	toggle(!tool, "m "+m.prefs.modeLabel())
 	// Only where the window shows a region it cannot hold.
 	if m.overflows() {
 		add(rankPan, "h/l pan · 0 reset")

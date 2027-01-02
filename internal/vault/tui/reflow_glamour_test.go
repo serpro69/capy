@@ -1,5 +1,3 @@
-//go:build glamour
-
 package tui
 
 import (
@@ -293,7 +291,7 @@ func TestGlamourRenderStartsNoCallWhenCancelled(t *testing.T) {
 	assert.Empty(t, out)
 	assert.Nil(t, currentGlamourRenderer(), "no renderer was built for the cancelled width")
 
-	rows, _, failed := renderMarkdownBody(ctx, vault.RoleAssistant, "# heading", DefaultStyles(), 40)
+	rows, _, failed := renderMarkdownBody(ctx, "# heading", DefaultStyles(), 40)
 	assert.False(t, failed, "a call that was not made is no renderer failure")
 	assert.Nil(t, rows, "a cancelled layout is discarded whole and gets no rows")
 
@@ -308,7 +306,7 @@ func TestGlamourRenderStartsNoCallWhenCancelled(t *testing.T) {
 			cancel()
 			return output, nil
 		}
-		rows, _, failed = renderMarkdownBody(ctx, vault.RoleAssistant, "# heading", DefaultStyles(), 40)
+		rows, _, failed = renderMarkdownBody(ctx, "# heading", DefaultStyles(), 40)
 		assert.False(t, failed)
 		assert.Nil(t, rows)
 	}

@@ -45,7 +45,7 @@ const (
 )
 
 // isProse reports a role whose text is prose: laid out with the gutter, and
-// rendered as Markdown where the build and the reader's mode allow.
+// rendered as Markdown where the width and the reader's mode allow.
 func isProse(role string) bool {
 	return role == vault.RoleUser || role == vault.RoleAssistant
 }

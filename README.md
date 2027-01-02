@@ -223,7 +223,7 @@ Add `--tui` to `vault list`, `search`, or `show` for interactive browsing. Proje
 | `r` / `R` | Restore / resume a session. |
 | `esc` / `q` outside query editing | Esc clears active find before going back; `q` goes back immediately. |
 
-Viewer search includes collapsed tool content; it does not search unopened child sessions. For styled Markdown in user and assistant messages, build with `make build-glamour`. The [vault reference](docs/reference/vault.md) covers advanced filters, exports, navigation, and environment variables.
+Viewer search includes collapsed tool content; it does not search unopened child sessions. User and assistant messages are rendered as Markdown. `m` switches to their plain source. The [vault reference](docs/reference/vault.md) covers advanced filters, exports, navigation, and environment variables.
 
 #### Codex edits and executable inputs
 

@@ -66,11 +66,11 @@ type renderedTranscript struct {
 // draftTranscript lays a transcript out on Update: styled, wrapped display
 // rows for a viewport of the given content width. width <= 0 disables
 // wrapping. The platform selects the assistant label and the order of display
-// elements. Messages that shown hides get no rows. Text that the build
-// renders as Markdown gets its escaped source, so that no renderer runs
-// there. In the plain mode that is what the reader asked for. In the rendered
-// mode it is a stand-in, which a reflow replaces away from Update
-// (ensureLayout): only the worker makes a final layout (runFindRequest).
+// elements. Messages that shown hides get no rows. Text that is rendered as
+// Markdown gets its escaped source, so that no renderer runs there. In the
+// plain mode that is what the reader asked for. In the rendered mode it is a
+// stand-in, which a reflow replaces away from Update (ensureLayout): only the
+// worker makes a final layout (runFindRequest).
 func draftTranscript(p vault.Platform, messages []vault.TranscriptMessage, st Styles, width int, shown visibility) renderedTranscript {
 	// The only error of a layout is its context's, and this one never ends.
 	out, _ := layoutTranscript(context.Background(), nil, p, messages, st, width, shown, true)
@@ -276,8 +276,8 @@ func (r *renderedTranscript) keep(i int, laid map[elementKey]elementRows) {
 	e.kept, e.form, e.wide = body.rows, body.form, body.wide
 }
 
-// bodyRows lays out the text of a whole message, or of prose the build may
-// render as Markdown. System text is dimmed. With source set, prose takes its
+// bodyRows lays out the text of a whole message, or of prose that may be
+// rendered as Markdown. System text is dimmed. With source set, prose takes its
 // escaped source wherever the rendered mode would render it: the plain mode's
 // rows, and a draft's stand-in. Otherwise it is rendered, and a renderer
 // failure is reported with rows that are the escaped source too.
@@ -290,7 +290,7 @@ func bodyRows(ctx context.Context, role, text string, st Styles, width int, sour
 	case source:
 		return elementRows{rows: wrapProse(text, st.Body, width), form: formSource}
 	}
-	rows, wide, failed := renderMarkdownBody(ctx, role, text, st, width)
+	rows, wide, failed := renderMarkdownBody(ctx, text, st, width)
 	if failed {
 		return elementRows{rows: rows, form: formFailed}
 	}

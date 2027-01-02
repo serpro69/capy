@@ -128,7 +128,7 @@ func TestTranscriptHeadingOverride(t *testing.T) {
 			st := DefaultStyles()
 			rendered := renderTranscript(vault.PlatformCodex, messages, st, 80, visibility{prefs: fullTools})
 			assert.Equal(t, tc.want, ansi.Strip(rendered.rows[0]))
-			assert.Contains(t, ansi.Strip(rendered.content()), "**literal**", "tool bodies bypass Markdown in both builds")
+			assert.Contains(t, ansi.Strip(rendered.content()), "**literal**", "tool bodies bypass Markdown")
 			v := fullFindViewer(t, messages, 80, 24)
 			v = searchViewer(t, v, "literal")
 			assert.Equal(t, tc.want, ansi.Strip(v.active.rows[0]))

@@ -1,5 +1,3 @@
-//go:build glamour
-
 package tui
 
 import (

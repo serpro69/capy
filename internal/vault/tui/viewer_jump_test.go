@@ -244,7 +244,7 @@ func TestViewerJumpOpensSidecarResult(t *testing.T) {
 	side := findKey(t, hit, "q")
 	require.Equal(t, viewerTargetSidecar, side.target.kind)
 	assert.Equal(t, 0, side.focusedMarker)
-	// The tagged build folds the tail onto fewer rows than a window below the marker.
+	// Rendered Markdown folds the tail onto fewer rows than a window below the marker.
 	assert.Equal(t, min(side.active.rowForMarker(0), side.vp.maxOffset()), side.vp.YOffset)
 	assert.Contains(t, ansi.Strip(side.View()), "▶ Bash go test")
 	main := findKey(t, side, "q")

@@ -1,5 +1,3 @@
-//go:build glamour
-
 package tui
 
 import (
@@ -33,7 +31,7 @@ func resetGlamourCache() {
 	glamourWidth = 0
 }
 
-// In the glamour build, user/assistant markdown is rendered through glamour:
+// User/assistant markdown is rendered through glamour:
 // the result differs from the raw lipgloss wrap (proving glamour transformed
 // it) while the textual content survives.
 func TestRenderBody_GlamourStylesMarkdown(t *testing.T) {
@@ -55,8 +53,8 @@ func TestRenderBody_GlamourStylesMarkdown(t *testing.T) {
 	}
 }
 
-// Non-markdown roles (tool output, system text) are left raw-wrapped even in the
-// glamour build, so code/log payloads aren't mangled by markdown rendering.
+// Non-markdown roles (tool output, system text) are left raw-wrapped, so
+// code/log payloads aren't mangled by markdown rendering.
 func TestRenderBody_GlamourFallsBackForNonMarkdownRoles(t *testing.T) {
 	st := DefaultStyles()
 	for _, role := range []string{vault.RoleTool, vault.RoleSystem} {
@@ -133,6 +131,63 @@ func TestGlamourEncodedControlsStayInert(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The renderer drops HTML tags and comments with no trace, and a transcript
+// has them in ordinary text. Such a message is its escaped source, whose code
+// and table lines stay whole. Code, cells and autolinks hold no dropped tag.
+func TestHTMLIsNotDropped(t *testing.T) {
+	st := DefaultStyles()
+	for name, body := range map[string]string{
+		"a type parameter": "Use Vec<String> and **this**.",
+		"tags of a prompt": "<command-name>/model</command-name>\n<command-args>opus</command-args>",
+		"a comment":        "Before <!-- why --> after.",
+		"a block":          "<details>\nkept **text**\n</details>\n\nAfter.",
+		"in a list":        "- one <b>two</b>",
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, wrapProse(body, st.Body, 80), renderBody(vault.RoleUser, body, st, 80))
+		})
+	}
+	mixed := "A <T> and\n\n```go\n" + strings.Repeat("x", 90) + "\n```\n"
+	rows, wide, failed := renderMarkdownBody(t.Context(), mixed, st, 40)
+	require.False(t, failed)
+	assert.Contains(t, drawnRows(rows), "  "+strings.Repeat("x", 90))
+	assert.Len(t, wide, 1)
+	for _, body := range []string{"- a `Vec<String>`", "- a < b and <https://example.com/u>", "- x\n\n```\n<b>\n```", "- x\n\n| a |\n|---|\n| <b> |"} {
+		assert.Contains(t, strings.Join(renderBody(vault.RoleUser, body, st, 80), "\n"), "• ", "%q is rendered", body)
+	}
+}
+
+// The renderer reads the text inside a strikethrough as one string and then
+// decodes it, so markup between the pieces of a reference hides it from a
+// check of the source. None of these may style text as the renderer does, and
+// what is no such reference is rendered.
+func TestJoinedReferencesStayInert(t *testing.T) {
+	st := terminalStyles(t, true)
+	for name, body := range map[string]string{
+		"digits in emphasis":    "~~&#**27;**[8mhidden~~",
+		"reference in emphasis": "~~&**#27;**[8mhidden~~",
+		"behind a link":         "~~[&#](u)27;[8mhidden~~",
+		"leading zero":          "~~&#0**27;**[8mhidden~~",
+		"hexadecimal":           "~~&#x**1b;**[8mhidden~~",
+		"one tilde":             "~&#**27;**[8mhidden~",
+		"in a list":             "- ~~&#**27;**[8mhidden~~",
+		"beside a table":        "| a | b |\n|---|---|\n| c | d |\n\n~~&#**27;**[8mhidden~~",
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, wrapProse(body, st.Body, 80), renderBody(vault.RoleAssistant, body, st, 80), "its escaped source")
+		})
+	}
+	for body, want := range map[string]string{
+		"~~R&#**68;**~~ & #1":   "RD & #1",
+		"~~a & b~~ #2":          "a & b #2",
+		"~~&amp;**#27;**~~ [8m": "&#27; [8m",
+	} {
+		rows := renderBody(vault.RoleAssistant, body, st, 80)
+		assert.Equal(t, []string{want}, stripRows(rows))
+		assert.Contains(t, rows[0], "\x1b[9m", "%q is struck through", body)
 	}
 }
 

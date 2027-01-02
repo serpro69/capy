@@ -15,7 +15,7 @@ import (
 )
 
 // reflowMessages are two prompts with an answer each. An answer is one long
-// paragraph, so it has more rows at every narrower width, in both builds.
+// paragraph, so it has more rows at every narrower width, in both modes.
 func reflowMessages() []vault.TranscriptMessage {
 	return []vault.TranscriptMessage{
 		{Role: vault.RoleUser, Body: "first prompt"},

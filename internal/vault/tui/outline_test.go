@@ -456,7 +456,7 @@ func TestAppOverlaysOwnTheKeys(t *testing.T) {
 }
 
 // The help covers what is bound in the frame on screen, with the state of each
-// toggle, and names nothing the build or the frame does not have.
+// toggle, and names nothing the frame does not have.
 func TestHelpFollowsTheFrame(t *testing.T) {
 	v := messagesViewer(t, terminalStyles(t, false), readerPrefs{}, []vault.TranscriptMessage{
 		prompt("one"), {Role: vault.RoleAssistant, Body: "needle and needle"}, editMarker("Edit /p/a.go (+1 −1)"), prompt("two")}, 120, 20)
@@ -464,19 +464,15 @@ func TestHelpFollowsTheFrame(t *testing.T) {
 	key := func(key string) string {
 		return `(?m)^  ` + strings.NewReplacer("{", `\{`, "}", `\}`, "(", `\(`, ")", `\)`, "]", `\]`, "[", `\[`, "+", `\+`).Replace(key) + `  +\S`
 	}
-	always := []string{"j k ↓ ↑", "g G", "/", "ctrl+f", "t", "d", "p", "s", "T", "c", "v", "e", "ctrl+g", "r R", "ctrl+c"}
-	transcript := []string{"] [", "enter", "n N", "o", "{ }", "( )", "▸ ▶"}
+	always := []string{"j k ↓ ↑", "g G", "/", "ctrl+f", "t", "d", "p", "s", "T", "m", "c", "v", "e", "ctrl+g", "r R", "ctrl+c"}
+	transcript := []string{"] [", "enter", "n N", "o", "{ }", "( )", "▸ ▶", "h l", "0"}
 	conversation := []string{"Turn 7/24 · 32%", "╭─ You", "╭▶", "●", "·", "14:32"}
-	rendered := []string{"h l", "0"}
 
 	main := text(v)
 	for _, k := range append(append(append([]string{"esc q"}, always...), transcript...), conversation...) {
 		assert.Regexp(t, key(k), main)
 	}
-	for _, k := range rendered {
-		assert.Equal(t, canRenderMarkdown, strings.Contains(main, "\n  "+k+"  "), k)
-	}
-	assert.Equal(t, canRenderMarkdown, strings.Contains(main, "Markdown"))
+	assert.Contains(t, main, "its plain source (now Markdown)")
 	assert.Contains(t, main, "off, grouped or full (now off)")
 	assert.Contains(t, main, "recorded edits (now on)")
 	assert.Contains(t, main, "back to where you opened this transcript")
@@ -607,11 +603,7 @@ func TestFooterKeepsTheHelpKey(t *testing.T) {
 	}
 	v := messagesViewer(t, terminalStyles(t, false), readerPrefs{}, messages, 200, 12)
 	footer := func(v viewerModel, width int) string { return strings.TrimRight(v.setSize(width, 12).helpLine(), " ") }
-	mode := ""
-	if canRenderMarkdown {
-		mode = "   m Markdown"
-	}
-	toggles := "t tools off   d edits on   p progress on   s system off" + mode
+	toggles := "t tools off   d edits on   p progress on   s system off   m Markdown"
 	full := toggles + "   / find   o prompts   ]/[ marker · enter open   q back   ? help"
 	assert.Equal(t, full, footer(v, 200))
 	assert.Equal(t, full, footer(v, displayWidth(full)))

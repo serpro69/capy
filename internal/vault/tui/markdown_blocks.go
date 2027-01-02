@@ -1,10 +1,9 @@
-//go:build glamour
-
 package tui
 
 import (
 	"bytes"
 	"context"
+	"html"
 	"sort"
 	"strings"
 	"sync"
@@ -30,15 +29,16 @@ import (
 //   - A code block is one row for each of its lines. A bounded one is
 //     highlighted here, token by token. A larger one is shown as its escaped
 //     lines.
-//   - A table is drawn from the escaped source of its cells, aligned and not
-//     wrapped.
+//   - A table is drawn from its parsed cells, aligned and not wrapped.
 //
 // Neither reaches the renderer. The text between such blocks goes to it run by
 // run, with the reference definitions of the whole document before a run that
 // can refer to one. A document
 // with no such block is rendered whole. One whose blocks cannot be cut out of
 // it, such as a code block inside a list, is shown as its escaped source with
-// its code and table lines intact (literalRows).
+// its code and table lines intact (literalRows). So is one with HTML outside
+// code and tables: the renderer drops every tag and comment, and with them
+// text such as the type in Vec<String>.
 
 const (
 	// A code block above either limit is not highlighted: a lexer's work
@@ -53,9 +53,17 @@ const (
 	// tableGutter is how many cells separate two columns of a table.
 	tableGutter = 2
 
+	// maxTableCells bounds the cells the tables of one document can take below
+	// their headers, whose cells are no more than the source writes. The
+	// parser gives every row a cell for each column the table declares,
+	// written or not, so a few kilobytes of source could fill gigabytes. A
+	// document above the limit is not parsed.
+	maxTableCells = 1 << 16
+
 	// maxDefinitionCopies bounds the bytes of reference definitions that the
 	// runs of one document are given together. Every run that can refer to
-	// one gets all of them, so a document with many of both is not cut.
+	// one gets all of them, so a document with many of both is not cut. It
+	// also bounds what the references in its tables add to their cells.
 	maxDefinitionCopies = 1 << 20
 
 	// layoutCheckRows is how many rows of a block are laid out between two
@@ -111,7 +119,8 @@ type markdownPlan struct {
 	// of prose: a link can be defined after the table it precedes.
 	defs string
 	// literal marks a document that is shown as its escaped source, and
-	// intact the ranges of whole lines in it that are code or table rows.
+	// intact the ranges of whole lines in it that are code or table rows. One
+	// that was not parsed (maxTableCells) has none.
 	literal bool
 	intact  [][2]int
 }
@@ -123,11 +132,15 @@ func planMarkdown(escaped string) markdownPlan {
 	if !mayHoldBlocks(escaped) {
 		return plan
 	}
+	if tableCells(escaped) > maxTableCells {
+		plan.literal = true
+		return plan
+	}
 	plan.src = []byte(escaped)
 	root, pc := parseMarkdown(plan.src)
 	// apart are the code blocks and tables, in document order.
 	var apart []ast.Node
-	nested := false
+	nested, dropped := false, false
 	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -137,13 +150,15 @@ func planMarkdown(escaped string) markdownPlan {
 			apart = append(apart, n)
 			nested = nested || n.Parent() != root
 			return ast.WalkSkipChildren, nil
+		case ast.KindRawHTML, ast.KindHTMLBlock:
+			dropped = true
 		}
 		return ast.WalkContinue, nil
 	})
-	if len(apart) == 0 {
+	if len(apart) == 0 && !dropped {
 		return plan
 	}
-	if !nested && plan.partition(root, pc, apart) {
+	if !nested && !dropped && plan.partition(root, pc, apart) {
 		return plan
 	}
 	// The renderer cannot be given part of a list or a quote, and a block
@@ -157,13 +172,13 @@ func planMarkdown(escaped string) markdownPlan {
 	return plan
 }
 
-// mayHoldBlocks reports whether a document can hold a code block or a table
-// at all, so that the many that cannot are not parsed twice. A code block
+// mayHoldBlocks reports whether a document can hold a code block, a table or
+// HTML at all, so that the many that cannot are not parsed twice. A code block
 // needs a fence, or a line indented by four columns, which takes four spaces
 // or a tab. A table needs a delimiter row, which takes a pipe or a colon
 // beside a dash.
 func mayHoldBlocks(text string) bool {
-	if strings.ContainsAny(text, "|\t") {
+	if strings.ContainsAny(text, "|\t<") {
 		return true
 	}
 	for _, mark := range []string{"```", "~~~", "    ", ":-", "-:"} {
@@ -174,13 +189,50 @@ func mayHoldBlocks(text string) bool {
 	return false
 }
 
+// tableCells is at least how many cells the parser would make for the rows
+// under the headers of a document's tables, found without parsing it. It
+// stops counting above maxTableCells. A table lies inside a run of lines
+// without a blank one, and each line after its delimiter row is a row with a
+// cell for every declared column. So a line counts for the widest row above
+// it in its run that could be a delimiter row, whether the parser takes it
+// for one or not.
+func tableCells(text string) int {
+	cells, columns := 0, 0
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.Trim(line, " \t") == "" {
+			columns = 0
+			continue
+		}
+		if cells += columns; cells > maxTableCells {
+			break
+		}
+		columns = max(columns, declaredColumns(line))
+	}
+	return cells
+}
+
+// declaredColumns is how many columns a line declares if it is a delimiter
+// row, possibly after the markers of a quote or a list. It can be more, and
+// is zero for a line that cannot be one. Dashes alone under a line of text
+// make it a heading.
+func declaredColumns(line string) int {
+	const delimiters = "|-: \t"
+	row := line[len(strings.TrimRight(line, delimiters)):]
+	if !strings.Contains(row, "-") || !strings.ContainsAny(row, "|:") {
+		return 0
+	}
+	row = strings.Trim(row, " \t")
+	row = strings.TrimSuffix(strings.TrimPrefix(row, "|"), "|")
+	return strings.Count(row, "|") + 1
+}
+
 // partition cuts the document at its top-level code blocks and tables: each
 // of them is a piece, and so is every run of other blocks between two.
 // Top-level blocks read the same on their own as in their document, but for
 // the reference definitions, which each run is given again. It reports false
 // when it cannot vouch for the cut or afford it: a block whose lines it did
 // not find, a definition it cannot write out again, or more definitions than
-// its runs can each be given.
+// its runs can each be given or its cells can each show.
 func (p *markdownPlan) partition(root ast.Node, pc parser.Context, apart []ast.Node) bool {
 	defs, ok := referenceDefinitions(pc.References())
 	if !ok {
@@ -220,7 +272,32 @@ func (p *markdownPlan) partition(root ast.Node, pc parser.Context, apart []ast.N
 			copies += len(p.defs)
 		}
 	}
-	return copies <= maxDefinitionCopies
+	return copies <= maxDefinitionCopies && p.cellDestinations()-len(p.text) <= maxDefinitionCopies
+}
+
+// cellDestinations is how many bytes of link and image destinations the
+// document's tables show. Those written where they are shown are no more
+// than the document. A reference shows the destination of its definition
+// again.
+func (p markdownPlan) cellDestinations() int {
+	size := 0
+	for _, piece := range p.pieces {
+		if piece.kind != pieceTable {
+			continue
+		}
+		_ = ast.Walk(piece.node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+			if entering {
+				switch n := n.(type) {
+				case *ast.Link:
+					size += len(n.Destination)
+				case *ast.Image:
+					size += len(n.Destination)
+				}
+			}
+			return ast.WalkContinue, nil
+		})
+	}
+	return size
 }
 
 // refers reports whether a run of prose is given the document's reference
@@ -278,6 +355,10 @@ func referenceDefinitions(refs []parser.Reference) (string, bool) {
 	}
 	b.WriteByte('\n')
 	defs := b.String()
+	if tableCells(defs) > maxTableCells {
+		// The lines of titles stand without the blank ones between them now.
+		return "", false
+	}
 	_, pc := parseMarkdown([]byte(defs))
 	for _, ref := range refs {
 		got, ok := pc.Reference(util.ToLinkReference(ref.Label()))
@@ -415,22 +496,193 @@ func blockLines(n ast.Node, src []byte) (start, end int, ok bool) {
 	return lineStart(src, lines.At(0).Start), lines.At(lines.Len() - 1).Stop, true
 }
 
-// cellSource is the escaped source of a table cell, without the spaces
-// around it. An empty cell records no line.
+// cellMark is the markup a run of a table cell's text stands in. Marks nest:
+// a run can have several.
+type cellMark struct{ strong, emph, struck, code, link, image bool }
+
+// cellRun is text of a table cell that is written one way.
+type cellRun struct {
+	text string
+	mark cellMark
+}
+
+// cellReader collects the runs of one table cell from its parsed nodes. The
+// result reads as the renderer writes the same markup in prose: a link is its
+// text and its destination, and an image is named as one. It differs where
+// the renderer would lose or repeat text: inline HTML and a link to a place in
+// the same document are shown as written, a bare URL stands once, and code
+// keeps its character references.
+type cellReader struct {
+	src []byte
+	// styled is whether the terminal tells marks apart. Where it does not,
+	// emphasis and code are written with their Markdown marks.
+	styled bool
+	stop   int    // where the cell's recorded text ends
+	rest   string // text the record lacks (cellRuns)
+	runs   []cellRun
+	// last is the text of the run at the end of runs. A cell can hold a node
+	// for every few bytes, and joining them one by one would copy it again for
+	// each.
+	last strings.Builder
+}
+
+// cellBlanks keeps a cell on one row, and its text free of the tab that starts
+// a gap. A character reference can stand for either (&Tab;, &NewLine;).
+var cellBlanks = strings.NewReplacer("\t", tabCells, "\n", " ")
+
+func (c *cellReader) add(text string, mark cellMark) {
+	if text == "" {
+		return
+	}
+	if !c.styled {
+		mark = cellMark{} // every run is written alike, and measured as one text
+	}
+	if n := len(c.runs); n == 0 || c.runs[n-1].mark != mark {
+		c.end()
+		c.runs = append(c.runs, cellRun{mark: mark})
+	}
+	c.last.WriteString(cellBlanks.Replace(text))
+}
+
+// end completes the run at the end of runs.
+func (c *cellReader) end() {
+	if n := len(c.runs); n > 0 {
+		c.runs[n-1].text = c.last.String()
+		c.last.Reset()
+	}
+}
+
+// between adds what write adds, between two marks where the terminal shows no
+// style.
+func (c *cellReader) between(sign string, mark cellMark, write func()) {
+	if c.styled {
+		sign = ""
+	}
+	c.add(sign, mark)
+	write()
+	c.add(sign, mark)
+}
+
+func (c *cellReader) read(parent ast.Node, outer cellMark) {
+	for n := parent.FirstChild(); n != nil; n = n.NextSibling() {
+		mark := outer
+		switch n := n.(type) {
+		case *ast.Text:
+			text := string(n.Segment.Value(c.src))
+			if n.Segment.Stop == c.stop {
+				text, c.rest = text+c.rest, ""
+			}
+			c.add(inlineText(text), mark)
+		case *ast.CodeSpan:
+			mark.code = true
+			c.between("`", mark, func() {
+				for part := n.FirstChild(); part != nil; part = part.NextSibling() {
+					if code, ok := part.(*ast.Text); ok {
+						c.add(string(code.Segment.Value(c.src)), mark)
+					}
+				}
+			})
+		case *ast.Emphasis:
+			sign := "*"
+			if n.Level > 1 {
+				sign, mark.strong = "**", true
+			} else {
+				mark.emph = true
+			}
+			c.between(sign, mark, func() { c.read(n, mark) })
+		case *east.Strikethrough:
+			mark.struck = true
+			c.between("~~", mark, func() { c.read(n, mark) })
+		case *ast.Link:
+			mark.strong = true
+			c.read(n, mark)
+			c.destination(n.Destination, outer)
+		case *ast.Image:
+			mark.image = true
+			if n.HasChildren() {
+				c.add("Image: ", mark)
+				c.read(n, mark)
+				c.add(" →", mark)
+			}
+			c.destination(n.Destination, outer)
+		case *ast.AutoLink:
+			mark.link = true
+			c.add(string(n.Label(c.src)), mark)
+		case *ast.RawHTML:
+			for i := range n.Segments.Len() {
+				seg := n.Segments.At(i)
+				c.add(string(seg.Value(c.src)), mark)
+			}
+		default:
+			c.read(n, mark)
+		}
+	}
+}
+
+// destination adds where a link or an image leads, apart from any text before
+// it: two links without text are two destinations.
+func (c *cellReader) destination(dest []byte, mark cellMark) {
+	if len(c.runs) > 0 {
+		c.add(" ", mark)
+	}
+	mark.link = true
+	c.add(string(util.UnescapePunctuations(dest)), mark)
+}
+
+// inlineText is the text that Markdown source outside code stands for:
+// character references are decoded and escaped punctuation loses its
+// backslash, in the renderer's order. A reference to a control character
+// never gets here (renderMarkdownBody).
+func inlineText(source string) string {
+	if !strings.ContainsAny(source, `&\`) {
+		return source
+	}
+	return string(util.UnescapePunctuations([]byte(html.UnescapeString(source))))
+}
+
+// cellRuns reads the text of a table cell, without the spaces around it. An
+// empty cell records no line.
 //
 // The parser drops a pipe that ends a row before it looks whether the pipe is
 // escaped, so the last cell of a row written without a closing pipe is
 // recorded up to the backslash. No other cell ends in a backslash with a pipe
 // after it: inside a row such a pipe closes no cell.
-func cellSource(cell ast.Node, text string) string {
+func (p markdownPlan) cellRuns(cell ast.Node, styled bool) []cellRun {
 	if cell.Lines().Len() == 0 {
-		return ""
+		return nil
 	}
 	seg := cell.Lines().At(0)
-	if seg.Stop > seg.Start && text[seg.Stop-1] == '\\' && seg.Stop < len(text) && text[seg.Stop] == '|' {
-		seg.Stop++
+	c := cellReader{src: p.src, styled: styled, stop: seg.Stop}
+	if seg.Stop > seg.Start && p.text[seg.Stop-1] == '\\' && seg.Stop < len(p.text) && p.text[seg.Stop] == '|' {
+		c.rest = "|"
 	}
-	return text[seg.Start:seg.Stop]
+	c.read(cell, cellMark{})
+	c.add(c.rest, cellMark{}) // should the cell end in a node that is no text
+	c.end()
+	return c.runs
+}
+
+// cellInk is how a run of a cell is written, on top of the style of its row.
+func (s Styles) cellInk(row lipgloss.Style, mark cellMark) ink {
+	style := row
+	switch {
+	case mark.code:
+		style = s.InlineCode.Inherit(style)
+	case mark.link:
+		style = s.Link.Inherit(style)
+	case mark.image:
+		style = s.StatusBar.Inherit(style)
+	}
+	if mark.strong {
+		style = style.Bold(true)
+	}
+	if mark.emph {
+		style = style.Italic(true)
+	}
+	if mark.struck {
+		style = style.Strikethrough(true)
+	}
+	return inkOf(style)
 }
 
 // rows lays the pieces of a partitioned document out in order, with a blank
@@ -682,11 +934,11 @@ func (s Styles) codeInks() (inks [codeClasses]ink, distinct bool) {
 	return inks, distinct
 }
 
-// tableRows draws a table from the escaped source of its cells: a row for
-// the header, a rule and a row for each row after it, with the document's
-// margin. Columns are as wide as their widest cell and follow the alignment
-// the table declares. Nothing is wrapped and no cell is cut, an empty cell
-// keeps its place, and an escaped delimiter stays as it was written.
+// tableRows draws a table from its parsed cells (cellRuns): a row for the
+// header, a rule and a row for each row after it, with the document's margin.
+// Columns are as wide as their widest cell as it is drawn and follow the
+// alignment the table declares. Nothing is wrapped and no cell is cut, and an
+// empty cell keeps its place.
 //
 // The widths are measured once. A row holds its cells and, between them, how
 // many cells to leave blank (gap): the blanks are generated only where a
@@ -698,9 +950,14 @@ func (p markdownPlan) tableRows(ctx context.Context, n ast.Node, st Styles) ([]s
 	// read twice, for the widths and for the rows, and no copy of its cells
 	// is kept between the two: a sparse table has far more cells than text.
 	alignments := n.(*east.Table).Alignments
-	// drawn is a cell as it is drawn. A tab would read as the start of a gap.
-	drawn := func(cell ast.Node) string {
-		return strings.ReplaceAll(cellSource(cell, p.text), "\t", tabCells)
+	styled := st.markdownLook().styled
+	// The runs are measured one by one, as a window reads them (cutCells).
+	measure := func(runs []cellRun) int {
+		width := 0
+		for _, run := range runs {
+			width += ansi.StringWidth(run.text)
+		}
+		return width
 	}
 	widths := make([]int, len(alignments))
 	count := 0
@@ -710,7 +967,7 @@ func (p markdownPlan) tableRows(ctx context.Context, n ast.Node, st Styles) ([]s
 		}
 		col := 0
 		for cell := row.FirstChild(); cell != nil; cell, col = cell.NextSibling(), col+1 {
-			widths[col] = max(widths[col], ansi.StringWidth(drawn(cell)))
+			widths[col] = max(widths[col], measure(p.cellRuns(cell, styled)))
 		}
 	}
 	starts := make([]int, len(widths))
@@ -722,6 +979,7 @@ func (p markdownPlan) tableRows(ctx context.Context, n ast.Node, st Styles) ([]s
 	span := wideSpan{gaps: true}
 	rows := make([]string, 0, count+1)
 	header := st.Body.Bold(true)
+	inks := map[cellMark]ink{}
 	i := 0
 	for row := n.FirstChild(); row != nil; row, i = row.NextSibling(), i+1 {
 		if i%layoutCheckRows == 0 && ctx.Err() != nil {
@@ -730,15 +988,17 @@ func (p markdownPlan) tableRows(ctx context.Context, n ast.Node, st Styles) ([]s
 		style := st.Body
 		if i == 0 {
 			style = header
+		} else if i == 1 {
+			clear(inks) // those of the header
 		}
 		var b strings.Builder
 		at, col := 0, 0
 		for cell := row.FirstChild(); cell != nil; cell, col = cell.NextSibling(), col+1 {
-			text := drawn(cell)
-			if text == "" {
+			runs := p.cellRuns(cell, styled)
+			if len(runs) == 0 {
 				continue
 			}
-			width := ansi.StringWidth(text)
+			width := measure(runs)
 			start := starts[col]
 			switch alignments[col] {
 			case east.AlignRight:
@@ -747,7 +1007,16 @@ func (p markdownPlan) tableRows(ctx context.Context, n ast.Node, st Styles) ([]s
 				start += (widths[col] - width) / 2
 			}
 			b.WriteString(gap(start - at))
-			b.WriteString(style.Render(text))
+			for _, run := range runs {
+				k, ok := inks[run.mark]
+				if !ok {
+					k = st.cellInk(style, run.mark)
+					inks[run.mark] = k
+				}
+				b.WriteString(k.on)
+				b.WriteString(run.text)
+				b.WriteString(k.off)
+			}
 			at = start + width
 		}
 		rows = append(rows, b.String())

@@ -200,13 +200,8 @@ func TestLayoutPlainMode(t *testing.T) {
 		assert.False(t, sameRows(rendered.body(i), own), "element %d has the rows of its mode", i)
 		assert.False(t, sameRows(rendered.body(i), back), "and the rendered ones were not kept beside them")
 	}
-	if canRenderMarkdown {
-		assert.Equal(t, 5, prose, "the prompt and four answers")
-		assert.NotEqual(t, rendered.rows, plain.rows)
-	} else {
-		assert.Zero(t, prose, "this build has one mode")
-		assert.Equal(t, rendered.rows, plain.rows)
-	}
+	assert.Equal(t, 5, prose, "the prompt and four answers")
+	assert.NotEqual(t, rendered.rows, plain.rows)
 
 	// Rows a mode change cannot use are not kept for a hidden element either.
 	hiddenProse := visibility{prefs: readerPrefs{hideProgress: true}}
@@ -217,7 +212,7 @@ func TestLayoutPlainMode(t *testing.T) {
 	for i, e := range quiet.elements {
 		if e.hidden && notes[e.message].Progress && e.limit != 0 && !notes[e.message].Parts[e.first].Call {
 			require.NotNil(t, e.kept)
-			assert.Equal(t, canRenderMarkdown, quietPlain.elements[i].kept == nil, "element %d", i)
+			assert.Nil(t, quietPlain.elements[i].kept, "element %d", i)
 			hidden++
 		}
 	}

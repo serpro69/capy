@@ -22,8 +22,7 @@ help: ## Print this help message
 build: ## Build capy binary
 	CGO_ENABLED=1 go build $(BUILD_TAGS) $(LDFLAGS) -o capy ./cmd/capy/
 
-build-glamour: ## Build capy with opt-in glamour markdown rendering in the vault TUI
-	CGO_ENABLED=1 go build -tags "fts5,glamour" $(LDFLAGS) -o capy ./cmd/capy/
+build-glamour: build ## Same as build, which includes Markdown rendering (kept for compatibility)
 
 test: ## Run all tests
 	CGO_ENABLED=1 go test $(BUILD_TAGS) ./...

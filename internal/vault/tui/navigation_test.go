@@ -14,7 +14,7 @@ import (
 )
 
 // paragraphs is text of n short paragraphs, which has at least 2n-1 rows in
-// both builds and at every width a test uses.
+// both modes and at every width a test uses.
 func paragraphs(word string, n int) string {
 	parts := make([]string, n)
 	for i := range parts {

@@ -11,12 +11,9 @@ import "github.com/charmbracelet/lipgloss"
 // (DefaultStyles) and passed by value to the sub-models; lipgloss styles are
 // immutable value types, so sharing a Styles is safe and cheap.
 //
-// The default build is lipgloss-only — glamour (rich markdown / syntax
-// highlighting) is excluded to keep the binary lean (see docs/feat/wip/vault/design.md
-// §Dependencies). The opt-in `-tags glamour` build renders user/assistant
-// markdown through glamour (render_glamour.go), which takes its colors from
-// these styles too (markdownLook); they apply to role cues, prompt borders,
-// subagent markers, and panel chrome in both builds.
+// User and assistant prose is rendered as Markdown through glamour
+// (render_glamour.go), which takes its colors from these styles too
+// (markdownLook).
 //
 // No style sets a background or the color of ordinary text: the terminal's
 // own foreground is readable on its background, light or dark. Color never

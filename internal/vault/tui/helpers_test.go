@@ -89,8 +89,7 @@ func (r renderedTranscript) refiltered(st Styles, shown visibility) renderedTran
 
 // renderBody is the final rows of one message body.
 func renderBody(role string, body string, st Styles, width int) []string {
-	rows, _, _ := renderMarkdownBody(context.Background(), role, body, st, width)
-	return rows
+	return bodyRows(context.Background(), role, body, st, width, false).rows
 }
 
 // withoutKept is a layout without the rows its hidden elements keep for the

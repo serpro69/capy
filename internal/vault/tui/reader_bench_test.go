@@ -1577,11 +1577,8 @@ func TestReaderReflowLatency(t *testing.T) {
 // is held to the interaction limit and the completed layout is recorded
 // beside it, in each direction, as for an opening and a resize. While the
 // worker is held, scrolling stays within the limit and the result lands where
-// the reader has moved to. A build without a Markdown renderer has one mode.
+// the reader has moved to.
 func TestReaderModeLatency(t *testing.T) {
-	if !canRenderMarkdown {
-		t.Skip("this build has one rendering mode")
-	}
 	readerLatency(t, func(t *testing.T, m Model) {
 		m.viewer.vp.SetYOffset(len(m.viewer.active.rows) / 2)
 		// pending says what is wrong with the frame a mode key paints, or nothing.
@@ -1677,10 +1674,7 @@ func TestReaderModeLatency(t *testing.T) {
 func TestReaderRetainedHeap(t *testing.T) {
 	readerLatency(t, func(t *testing.T, m Model) {
 		opened := findRetainedHeap(m)
-		keys := []string{"t", "t", "t", "p", "p", "T", "T"}
-		if canRenderMarkdown {
-			keys = append(keys, "m", "m")
-		}
+		keys := []string{"t", "t", "t", "p", "p", "T", "T", "m", "m"}
 		round := func(n int) {
 			// A subtest retires every command before the heap is read.
 			t.Run(fmt.Sprintf("round %d", n), func(t *testing.T) {
@@ -1747,9 +1741,6 @@ func readerWideFixture(t *testing.T) []byte {
 // the end of a code block and the table after it, which have different
 // widths, with prose between them.
 func TestReaderPanLatency(t *testing.T) {
-	if !canRenderMarkdown {
-		t.Skip("this build wraps every row")
-	}
 	if os.Getenv("CAPY_FIND_BENCH") != "1" {
 		t.Skip("opt-in reference workload: CAPY_FIND_BENCH=1")
 	}

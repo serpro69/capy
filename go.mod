@@ -6,10 +6,10 @@ replace github.com/mattn/go-sqlite3 => github.com/jgiannuzzi/go-sqlite3 v1.14.35
 
 require (
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.0
-	github.com/alecthomas/chroma/v2 v2.14.0 // the lexers of glamour, used only with -tags glamour (markdown_blocks.go)
+	github.com/alecthomas/chroma/v2 v2.14.0 // the lexers glamour uses, imported directly in markdown_blocks.go
 	github.com/charmbracelet/bubbles v1.0.0
 	github.com/charmbracelet/bubbletea v1.3.10
-	github.com/charmbracelet/glamour v0.9.1 // used only with -tags glamour (render_glamour.go); kept here because go.mod is build-tag-agnostic
+	github.com/charmbracelet/glamour v0.9.1 // Markdown in the vault TUI (render_glamour.go)
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/charmbracelet/x/ansi v0.11.6
 	github.com/google/uuid v1.6.0
@@ -19,7 +19,7 @@ require (
 	github.com/pelletier/go-toml/v2 v2.2.4
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.11.1
-	github.com/yuin/goldmark v1.7.13 // the parser of glamour, used only with -tags glamour (markdown_blocks.go)
+	github.com/yuin/goldmark v1.7.13 // the parser glamour uses, imported directly in markdown_blocks.go
 	golang.org/x/net v0.55.0
 	golang.org/x/sync v0.21.0
 	golang.org/x/sys v0.45.0

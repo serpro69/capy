@@ -112,8 +112,8 @@ type helpSection struct {
 }
 
 // helpSections lists what the keys do in the frame on screen: a transcript, a
-// tool detail or a committed search of either. It names no key this build does
-// not bind and holds no text of the transcript.
+// tool detail or a committed search of either. It holds no text of the
+// transcript.
 func (m viewerModel) helpSections() []helpSection {
 	tool := m.target.kind == viewerTargetTool
 	// An accepted fuzzy line is a search too while its rows are prepared: esc
@@ -179,16 +179,16 @@ func (m viewerModel) helpSections() []helpSection {
 		{"p", "the prose of progress notes, not their tool calls (now " + onOff(!p.hideProgress) + ")"},
 		{"s", "system messages (now " + onOff(p.system) + ")"},
 		{"T", "recorded times (now " + onOff(!p.hideTimes) + ")"},
+		{"m", "prose as rendered Markdown or as its plain source (now " + p.modeLabel() + "). During a search it sets the mode for the return"},
 	}
-	show = append(show, when(canRenderMarkdown, helpEntry{"m", "prose as rendered Markdown or as its plain source (now " + p.modeLabel() + "). During a search it sets the mode for the return"})...)
 	show = append(show, when(tool, helpEntry{"", "Only T changes this detail. The others apply to the transcript you return to."})...)
 	section("Show and hide", show...)
 
-	if canRenderMarkdown && !tool {
+	if !tool {
 		section("Wide code and tables",
 			helpEntry{"h l", "move the code and tables on screen that the window cannot hold, one cell at a time and each to its own end"},
 			helpEntry{"0", "put them back"},
-			helpEntry{"", "‹ and › mark text beyond the window. A search and the plain mode wrap everything, so nothing moves there. A message with code or a table inside a list or a quote is shown as its source."},
+			helpEntry{"", "‹ and › mark text beyond the window. A search and the plain mode wrap everything, so nothing moves there. A message with code or a table inside a list or a quote, or with HTML tags outside code, is shown as its source."},
 		)
 	}
 

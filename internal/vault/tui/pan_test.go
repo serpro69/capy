@@ -210,9 +210,8 @@ func endsStyledRow(row string) bool {
 }
 
 // wideViewer is a viewer over three answers whose rows are replaced by hand:
-// prose, a region of 60 cells, prose, a region of 90 cells and prose. The
-// default build lays out no region of its own, and the pan keys act on what a
-// layout records, whichever build made it.
+// prose, a region of 60 cells, prose, a region of 90 cells and prose. The pan
+// keys act on what a layout records, whatever made it.
 func wideViewer(t *testing.T, width, height int) viewerModel {
 	t.Helper()
 	v := prefsFindViewer(t, readerPrefs{}, []vault.TranscriptMessage{{Role: vault.RoleAssistant, Body: "placeholder"}}, width, height)
@@ -304,15 +303,14 @@ func TestViewerPansVisibleRegions(t *testing.T) {
 }
 
 // A transcript with no region has nothing to pan: the keys change nothing and
-// the help line does not name them. The default build never lays one out.
+// the help line does not name them. The plain mode never lays one out.
 func TestViewerWithoutWideRowsDoesNotPan(t *testing.T) {
 	long := "x := " + strings.Repeat("value + ", 40) + "end"
 	v := findTestViewer(t, []vault.TranscriptMessage{{Role: vault.RoleUser, Body: long}}, 40, 12)
 	before := v.View()
-	if !canRenderMarkdown {
-		assistant := findTestViewer(t, []vault.TranscriptMessage{{Role: vault.RoleAssistant, Body: "```\n" + long + "\n```"}}, 40, 12)
-		assert.Empty(t, assistant.active.wide, "plain text is wrapped")
-	}
+	code := findTestViewer(t, []vault.TranscriptMessage{{Role: vault.RoleAssistant, Body: "```\n" + long + "\n```"}}, 40, 12)
+	require.Len(t, code.active.wide, 1)
+	assert.Empty(t, reflowed(t, code.setPrefs(readerPrefs{plainText: true})).active.wide, "plain text is wrapped")
 	assert.Empty(t, v.active.wide)
 	assert.NotContains(t, ansi.Strip(before), "h/l pan")
 	for _, key := range []string{"l", "l", "h", "0"} {

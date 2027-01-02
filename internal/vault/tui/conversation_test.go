@@ -149,10 +149,7 @@ func requirePalette(t *testing.T, frame string) {
 func TestConversationMockup(t *testing.T) {
 	_, asked := clockAt(14, 32)
 	_, answered := clockAt(14, 35)
-	wideFooter := "t tools off   d edits on   p progress on   / find   o prompts   ]/[ marker · enter open   ? help"
-	if canRenderMarkdown {
-		wideFooter = "t tools off   d edits on   p progress on   m Markdown   / find   o prompts   ? help"
-	}
+	wideFooter := "t tools off   d edits on   p progress on   m Markdown   / find   o prompts   ? help"
 	frames := []struct {
 		width, height int
 		// The header: the title, what the width leaves of the session's
