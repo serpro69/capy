@@ -193,7 +193,10 @@ func submitFindLatency(t *testing.T, cmd tea.Cmd, output chan<- findResultMsg) {
 
 func finishFindLatency(t *testing.T, m Model, output <-chan findResultMsg, submit func(tea.Cmd)) Model {
 	t.Helper()
-	deadline := time.NewTimer(10 * time.Second)
+	// This catches work that never ends. How long an interaction may take is
+	// measureFindLatency's to say: a layout of megabytes of prose takes
+	// seconds, and more on a busy host.
+	deadline := time.NewTimer(time.Minute)
 	defer deadline.Stop()
 	for m.viewer.find.running != (findWorkID{}) || m.viewer.find.pending != nil {
 		select {
@@ -204,7 +207,7 @@ func finishFindLatency(t *testing.T, m Model, output <-chan findResultMsg, submi
 		case <-t.Context().Done():
 			t.Fatal(t.Context().Err())
 		case <-deadline.C:
-			t.Fatal("search controller did not retire")
+			t.Fatal("the search or layout worker did not retire")
 		}
 	}
 	if m.viewer.find.err != "" {
@@ -233,7 +236,14 @@ func measureFindLatency(t *testing.T, name string, operation func() time.Duratio
 // applies no limit: measureFindLatency does that for an interaction.
 func observeLatency(t *testing.T, name string, operation func() time.Duration) time.Duration {
 	t.Helper()
-	timings := make([]time.Duration, 100)
+	slowest, _ := sampleLatency(t, name, 100, operation)
+	return slowest
+}
+
+// sampleLatency logs n samples and returns the slowest and the mean allocation.
+func sampleLatency(t *testing.T, name string, n int, operation func() time.Duration) (time.Duration, uint64) {
+	t.Helper()
+	timings := make([]time.Duration, n)
 	var allocated uint64
 	for i := range timings {
 		var before, after runtime.MemStats
@@ -248,10 +258,10 @@ func observeLatency(t *testing.T, name string, operation func() time.Duration) t
 		allocated += after.TotalAlloc - before.TotalAlloc
 	}
 	sort.Slice(timings, func(i, j int) bool { return timings[i] < timings[j] })
-	t.Logf("%-22s n=100 median=%8.3fms p95=%8.3fms max=%8.3fms bytes/op=%d", name,
-		float64(timings[49])/float64(time.Millisecond), float64(timings[94])/float64(time.Millisecond),
-		float64(timings[99])/float64(time.Millisecond), allocated/100)
-	return timings[99]
+	t.Logf("%-22s n=%d median=%8.3fms p95=%8.3fms max=%8.3fms bytes/op=%d", name, n,
+		float64(timings[(n+1)/2-1])/float64(time.Millisecond), float64(timings[(n*95+99)/100-1])/float64(time.Millisecond),
+		float64(timings[n-1])/float64(time.Millisecond), allocated/uint64(n))
+	return timings[n-1], allocated / uint64(n)
 }
 
 func TestFindLatency(t *testing.T) {

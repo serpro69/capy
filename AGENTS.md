@@ -32,7 +32,7 @@ internal/
   sqliteutil/       Shared SQLite open/recovery: canary query, corruption classification, backup
   store/            SQLite FTS5 knowledge base: schema, indexing, search, cleanup, encryption, migration
   vault/            Session vault: verbatim archival, FTS5 search (per-line + chunk), discovery, import, cross-machine merge; sole session store (ADR-027)
-  vault/tui/        Interactive TUI for vault browsing, search, and session viewing (bubbletea)
+  vault/tui/        Interactive TUI for vault browsing, search, and reading conversations (bubbletea; Markdown through glamour)
   version/          Build-time version injection via ldflags
 ```
 

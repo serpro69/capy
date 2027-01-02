@@ -1965,15 +1965,15 @@ Findings, with the parent's check. Each correction is held by a test.
 
 ## Task 18. Verify the keyboard reader
 
-- **Status:** pending
+- **Status:** done
 - **Depends on:** Task 17
 - **Size:** M
 - **Can run in parallel with:** —
 - **Docs:** [Verify the keyboard reader](implementation.md#18-verify-the-keyboard-reader)
 
-- [ ] 18.1 Run the keyboard classes and compare the release candidate to the retained baseline. Record interaction, first-frame, live resize, allocation, startup and suite results.
-- [ ] 18.2 Update build and keyboard documentation. Confirm the keyboard reader works with native selection and mouse capture off.
-- [ ] 18.3 If shipping the keyboard reader independently, follow [24.1–24.7](#task-24-final-verification) for the keyboard scope only. Review Tasks 1–17 while Task 18 is in progress and record the results here. Keep Task 24 pending and the feature in WIP until the mouse milestone is complete.
+- [x] 18.1 Run the keyboard classes and compare the release candidate to the retained baseline. Record interaction, first-frame, live resize, allocation, startup and suite results.
+- [x] 18.2 Update build and keyboard documentation. Confirm the keyboard reader works with native selection and mouse capture off.
+- [x] 18.3 (not triggered: no independent release was decided) If shipping the keyboard reader independently, follow [24.1–24.7](#task-24-final-verification) for the keyboard scope only. Review Tasks 1–17 while Task 18 is in progress and record the results here. Keep Task 24 pending and the feature in WIP until the mouse milestone is complete.
 
 ### Carried from earlier tasks
 
@@ -1990,6 +1990,98 @@ Findings, with the parent's check. Each correction is held by a test.
 - **From Task 15, 2027-01-01.** Document in `docs/reference/vault.md`: `{` and `}` go to the previous and the next prompt and `(` and `)` to the previous and the next recorded edit, each around the ends. A jump puts its target on the first row, or as near as the last page allows, and the next jump goes on from it until the reader scrolls or moves the marker focus. An edit jump focuses the edit's marker, so enter opens it, and shows an edit that `d` hid until the reader scrolls it away or presses `d`. A jump from a committed search clears the search. The keys do nothing in a tool detail, and where the transcript has no prompt or no edit. The header ends in the reader's place: `Turn 7/24 · 32%`, `Preamble` before the first prompt, and the progress alone for a transcript without prompts and for a tool detail. After a jump the counter names the target's turn, and `╭▶` marks a prompt the last page holds below the first row. A header that cannot hold everything cuts the title to 24 cells, then drops the session ID, then the parent of a child session, then the project, cuts the title to 8 cells, and then drops the platform and last the reader's place. `docs/architecture.md`: the per-scope target index (`navIndex`), the frame's `goal`, `landOnGoal` in `withLayout`, and `leaveFind`, which puts the normal rows back on the key of a jump without waiting for the worker. Record `TestReaderTurnLatency` with the keyboard classes: prompt and edit jumps in both directions, jumps that move a reveal, and jumps from a committed search. Measured in Task 15: a jump took 0.2 ms at the median and one that moves a hidden edit's reveal 1.4 to 3.0 ms, on the 10,000-line workload. Not seen on a screen: the header's right edge, the mark on a prompt's border and a clamped last page were checked through `View` only. Record those with the real-terminal checks.
 - **From Task 16, 2027-01-01.** Document in `docs/reference/vault.md`: `o` lists the prompts of the transcript with their turn numbers, starting on the reader's turn. Typing filters them by a fuzzy match of the whole prompt and keeps their order, enter jumps and ends a search, and esc leaves everything as it was. A tool detail has no outline. `?` opens the help, which lists the keys and signs of the frame on screen with the state of each toggle and scrolls with the reader's own keys. Esc or `?` closes it. The footer now holds the toggles, a few actions and `? help`. The keys it no longer names are in the help: `ctrl+f`, `v`, `e`, `ctrl+g`, `r`, `R`, `c`, `j`/`k` and `g`/`G`. Update any text there that quotes the earlier help line. `docs/architecture.md`: an overlay (`overlay.go`) stands over the frame, takes every key and changes nothing behind it, so closing it restores nothing. Record `TestReaderOverlayLatency` with the keyboard classes. Measured in Task 16: an outline key took 0.2 ms at the median, a help key 0.3 to 0.6 ms and accepting a prompt 0.5 to 0.7 ms. The filter runs on Update and reads about 300 MB of ASCII or 68 MB of Cyrillic prompt text a second (`BenchmarkOutlineFilter`). Not seen on a screen: both overlays were checked through `View` only, with 16 colors and with none. Record them with the real-terminal checks.
 - **From Task 17, 2027-01-02.** The notes above that speak of two builds, `canRenderMarkdown`, the build seam or a tagged build describe what was: every build renders Markdown and `make build-glamour` is an alias. Correct two of them when writing `docs/reference/vault.md`. From Task 13: a table cell shows its inline markup, not its source. A link is its text and destination, an image reads `Image: alt → destination`, and HTML in a cell stands as written. Without colors emphasis and code keep their marks. And messages shown as their source now include one with HTML tags or comments outside code and tables, one whose tables could take more than 65,536 cells below their headers, one whose references would add more than 1 MiB of destinations to its tables, and one that encodes a control character. `README.md`, `AGENTS.md`, `docs/architecture.md` and `vault.md` have only the statements Task 17 made false corrected. Startup is measured on Linux only: macOS, and the first run of the CI job `markdown`, are still to be recorded. Seen in tmux, not in a desktop terminal: the styled reader, panned tables and `NO_COLOR`.
+
+### Execution context
+
+2027-01-02 · Started at `0ca88e8994cdff8db9e4172e7703f091ef7ba1d0` with Tasks 1–17 complete and no staged, unstaged or untracked changes. No production Go code changed: this task adds measurements and documentation.
+
+**Scope.** The keyboard reader is not being shipped on its own here, so the feature-wide reviews of 18.3 were not run. They are due when the maintainer decides to release before the mouse milestone, and in [Task 24](#task-24-final-verification) otherwise.
+
+**Interactions, 2027-01-02.** Linux amd64, Intel i7-11800H, Go 1.27.5, CGO, GOMAXPROCS=2, 100×30, synthetic keys, `CAPY_FIND_BENCH=1`. The base is `301ff39` with the harness of `02d526f`. It can run 88 of the 182 classes: the search protocol and marker focus. Fixture digests are the pinned ones of [Task 1](#task-1-paint-marker-focus-on-visible-rows) and `9051d89a2814…` for the wide workload.
+
+| Attempt | Base | Candidate |
+| --- | --- | --- |
+| Round 1, slowest limited class | passed, 31.4 ms | passed, 52.8 ms (`fuzzy/edit0/1`) |
+| Round 2, slowest limited class | passed, 33.5 ms | **failed**, 264.5 ms (`open/first-frame`, Codex) |
+| Round 3, slowest limited class | — | passed, 67.7 ms (`fence/first-frame`, 10,000 lines) |
+
+Round 2 is a missed limit under load. Its other timings rose up to nine times in the same minutes, its allocations did not change, and a Kotlin build of another project started on the host within that round. The class took 24.2 to 36.2 ms at most in rounds 1 and 3.
+
+| Class, median ms by round | Base | Candidate |
+| --- | --- | --- |
+| Marker focus, Claude / Codex | 2.3, 2.4 / 2.3, 2.2 | 0.3, 0.2 / 0.2, 0.2 |
+| Find, first projection | 14.0, 13.6 | 11.6, 10.9 |
+| Find, selected match after a resize | 14.1, 13.7 | 11.2, 11.6 |
+| Find, next match | 0.3, 0.3 | 0.4, 0.3 |
+| Fuzzy picker, one letter | 29.0, 28.8 | 32.7, 38.0 (round 2 under load) |
+
+| Recorded without a limit, median ms, rounds 1 and 3 | Claude | Codex |
+| --- | --- | --- |
+| Opening, first frame (limited) | 21.0, 21.8 | 20.1, 21.2 |
+| Opening, completed layout | 108.7, 116.3 | 101.9, 107.2 |
+| Live resize, first frame (limited) | 0.4, 0.4 | 0.5, 0.4 |
+| Live resize, completed layout | 90.4, 98.5 | 83.8, 87.1 |
+| `m` to Markdown, completed layout | 89.9, 97.4 | 83.3, 90.0 |
+
+An interaction allocates more than at the base: a search step 1.6 MB against 0.5 MB, and a frame about 0.8 MB, for painting the styled rows. Retained heap after ten rounds of filters, modes and widths was below that of the opening (4.1 and 3.9 MB).
+
+**The cases that were still unmeasured** (`reader_large_bench_test.go`).
+
+| Case, 2027-01-02 | Median / slowest ms | Allocated |
+| --- | --- | --- |
+| Code block of 5,000 lines: first frame (limited) | 22.8 / 24.3 | 27.5 MB |
+| Code block of 10,000 lines: first frame (limited) | 45.6 / 50.0 | 54.0 MB |
+| Completed opening, 5,000 and 10,000 lines | 28.2 / 29.4 and 56.5 / 59.4 | 33.8 and 66.7 MB |
+| First frame of a resize from 100 to 80 columns, 10,000 lines (limited) | 0.4 / 1.5 | 1.1 MB |
+| Completed resize, 5,000 and 10,000 lines | 6.2 / 7.6 and 12.2 / 14.1 | 7.7 and 14.1 MB |
+| Pan, and leaving while the layout is pending, 10,000 lines (limited) | 0.4 / 1.2 and 0.2 / 0.4 | |
+| 4.2 MB session of prose in 400 answers: first frame | 195 / 204 | 232 MB |
+| The same: completed opening and completed resize | 1,950 / 1,963 and 1,590 / 1,600 | 1.39 and 1.13 GB |
+| The same: scroll while the layout is pending, and leaving (limited) | 0.4 / 1.5 and 0.2 / 0.6 | |
+
+Twice the code allocates 1.97 times as much for an opening and 1.83 times for a resize, so the quadratic cost of the renderer's own code blocks is gone: no code reaches it. The first and the last line of code, the end of a line by panning and the prose around the block were checked at both widths. Retained heap ended below that of the opening after ten rounds of two widths and two modes on the prose (18.0 MB opened), and after ten rounds of a child, a grandchild and a tool detail opened, resized and left (3.7 MB opened).
+
+The first frame of the 4.2 MB session is above 100 ms. The limit is set for the 10,000-line workload and the [protocol](implementation.md#interactive-checks) records an opening's first view apart from it. It is decoding and the plain layout on Update, and grows with the session.
+
+An attempt with the corrected tests at a host load near 70 failed twice: the first frame of 10,000 lines took 160 ms at most, and a prose layout passed the ten-second watchdog the harness then had. The table is the next attempt, on a quiet host.
+
+**Startup, sizes and the layout benchmark** are those of [Task 17](#task-17-ship-markdown-by-default): the production code is the same. The release binary has the same size, 39,558,144 bytes.
+
+**CI on 2027-01-02,** pull request #178 at `0ca88e8`. The job `markdown` passed on its first run, and so did the Linux execution proof. So did the macOS job, which had failed on the two commits before in `internal/execution` and `internal/runstore`, in another test each time. It builds the binary and runs no test of the reader. `check` runs the whole suite under the race detector and failed only on `TestMergedArtifactsAreIdempotent`, which fails on `master` too and is a [known baseline failure](review-resolution.md#verification-of-the-two-live-fixes).
+
+**Repository checks on 2027-01-02.** `go vet -tags fts5 ./...` and `git diff --check` were clean. `gofmt -l` lists only the literal in `visibility_test.go` that [Task 8](#task-8-expand-a-group) records.
+
+- **Full suite, FTS5.** The TUI package passed. Six tests of `./cmd/capy`, `./internal/runstore` and `./internal/server` failed in the run, which shared the host with race suites and another project's build. All six passed on their own afterwards, and the three packages passed whole under the race detector. This task changes no code they run. `TestMergedArtifactsAreIdempotent` and `TestCodexCanary` failed as at the base: generated settings that drifted, and a local Codex rollout of 2026-12-10 that ends in a torn line.
+- **Race detector.** Every package passed but the same two tests. The first run of `./internal/vault` timed out after twenty minutes inside the canary, which walks the maintainer's own rollouts. Its other 468 tests then passed in two shards. The TUI package passed in four shards, and its search and reader tests again after the review corrections.
+- **One unbroken passing run of the whole suite was not obtained.**
+
+**Quality benchmark.** No retrieval or context-reduction metric differs from the feature base (`qualstat`, `HEAD.json` of the base against the branch).
+
+**Release binary in tmux on 2027-01-02** (`tmux` 3.2a, 100×30 to 100×40 and 40×9), on synthetic Claude and Codex archives imported into a synthetic vault. Seen as documented: the opening without tools, `t` in three modes, `d`, `p`, `T`, `m`, a panned table, `(` to an edit that `d` hides with enter and back, the prompt list with a filter and a jump, the help, a hidden call and a hidden result found in place and hidden again after leaving, a collapsed result opened by a local and by a global search with its marker on return, the raw view, `NO_COLOR` without any color sequence, and copy refused with stderr redirected, which stayed empty. tmux reported no mouse mode in any of them, so native selection stays with the terminal.
+
+**Documentation.** `docs/reference/vault.md` has the new section “Read a conversation” and a corrected search section. `docs/architecture.md` has “Conversation reader”, and its older statements on row joining, headings, caches and new marker kinds were corrected. `README.md` names the main keys. `AGENTS.md` already described the build. This discharges the carried documentation notes of Tasks 5 to 17.
+
+**Review on 2027-01-02.** Code quality, isolated: one Claude role and one fresh Codex conversation through clink, on one frozen candidate (patch `44aa5d9d35af`). Claude authored the task, so Codex is independent of the author. Its provider is assumed from the shipped client name. PAL had no API provider, `agy` was not installed and `gemini` is retired. Codex returned its file reads. Reviewers ran nothing. Behavior and security reviews were skipped: no outcome, state, access or data flow of the product changed.
+
+| Reviewer | Verdict | Findings |
+| --- | --- | --- |
+| Claude role | COMMENT | twelve P3 |
+| Codex | REQUEST_CHANGES | five P2 and three P3 |
+
+Neither found a defect in the product. The parent confirmed the findings in source and corrected all of them.
+
+1. **The fence test had no limit on the first frame of a resize, did not look at the last line of code and checked the block at one width only** (Codex, P2). Corrected.
+2. **The prose rounds did not check the mode and width they reached** (both). Corrected for every step.
+3. **Leaving a pending layout was timed on a model whose layout an earlier sample had cancelled** (Codex, P2). Each sample now has its own opening, and the layout must report its cancellation.
+4. **The hang watchdog of ten seconds is close to a layout of megabytes** (Claude, P3). It failed under load during this task. It is a minute now, for every class. The 100 ms limits are unchanged.
+5. **Heap growth was compared with the second round, the renderer hook had no positive control, and the allocation ratio was loose** (Claude, P3). Corrected.
+6. **Statements that did not match the source:** exports as complete, a global result on a record the viewer omits, the two reference budgets, the cache keys, what ends a tool group, plain text that wraps code, and who applies the highlighting limits (both). Corrected.
+
+The corrections were checked directly against the source and by running the corrected tests. No review was repeated: each is what a reviewer asked for, in tests and documentation.
+
+**Not verified.** macOS, a desktop terminal and the maintainer's own sessions. Follow-up is under [Task 23](#task-23-verify-terminal-delivery-and-document-controls).
+
+**Completion, 2027-01-02.** 18.1 and 18.2 are done. The condition of 18.3 does not apply yet, see Scope. This is no release.
 
 ## Task 19. Route wheel events
 
@@ -2076,6 +2168,11 @@ Findings, with the parent's check. Each correction is held by a test.
 
 - [ ] 23.1 Record mouse and clipboard checks on both target platforms. Confirm no copy on stale release and no payload in redirected logs.
 - [ ] 23.2 Extend the keyboard documentation with mouse controls, automatic copy, Shift+drag limitations and `--no-mouse`. Check the effects of capture on lists, global search, raw views and dialogs.
+
+### Carried from earlier tasks
+
+- **From Task 18, 2027-01-02. Still to be seen for the keyboard reader.** Owner: whoever implements Task 23, with the maintainer for a desktop terminal. Everything so far was seen in tmux and through `View`. In a desktop terminal with a light and a dark theme, look at: the colors of prompts, dimmed notes, tables and highlighted code, the width of `●` where a terminal draws it in two cells, a panned highlighted block, the right edge of the header, the `▶` on a prompt's border after a clamped jump, the prompt list and the help. On macOS: the same, the timings of `CAPY_FIND_BENCH=1`, and the startup of version and generated hooks against a plain build ([protocol](implementation.md#startup-comparison)). CI runs no test of the reader on macOS. Verified by a dated note here for each.
+- **From Task 18, 2027-01-02. Documentation to change with the mouse.** `docs/reference/vault.md` says under “Copy” that the reader leaves the mouse to the terminal, and `docs/architecture.md` says under “Conversation reader” that mouse reporting is off. Owner: whoever implements Task 22 or 23. Verified by reading both against the default.
 
 ## Task 24. Final verification
 

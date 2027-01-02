@@ -60,7 +60,7 @@ remember_deletions = false
 
 That local delete records no pair. A later disk import or a merge from a live copy can restore the session. Changing the setting preserves existing records, and new incoming deletions are always honored. Deletions made before capy supported recording have no record to forward.
 
-### Mark and delete in the viewer
+### Mark and delete in the session list
 
 1. Open `capy vault list --tui`. To start with only archived child sessions, add `--children-only`. Set any project, platform, name or limit flags before launch. The local `f` finder narrows those rows further.
 2. Press `m` to toggle the highlighted row, `a` to mark every match across all pages, or `A` to clear all marks. Check the marked count in the list title. Paging preserves marks. Accepting a filter or refreshing the list drops marks that no longer match. Widening the list leaves those rows unmarked. Single-session actions still use the highlighted row.
@@ -125,9 +125,92 @@ The command exits 0 with a brief, including one that reports no indexed entries,
 
 On a cleanly closed vault, the read can leave an empty `vault.db-wal` and a 32 KiB `vault.db-shm` beside it. The database file itself is unchanged. The next ordinary vault command normally removes both when it closes the vault, unless another connection still has it open.
 
-## Viewer search and navigation
+## Read a conversation
 
-In the viewer, `c` requests a copy of the original message at the top of the viewport. The message can contain secrets. Capy sends the OSC-52 request only when stderr is a terminal. Redirecting stderr disables copy, even with interactive stdout. Terminal and multiplexer settings determine whether the clipboard changes.
+Open a transcript with `capy vault show <id> --tui`, with Enter in the session list, or from a search result. It opens on the conversation: prompts, answers, progress notes, edits and subagent launches. Tool calls, their results and system messages are hidden. Press `?` for the keys that work in the view on screen. The [README](../../README.md#browse-and-find) lists the most common ones.
+
+```text
+ Authentication middleware  3f8a1c2b-111 · Codex · /p/app       Turn 7/24 · 32%
+ ╭─ You · 14:32 ──────────────────────────────────────────────────────────────╮
+ │ Can we simplify the authentication middleware?                             │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+
+ · I'll check how the handlers validate tokens.                           14:32
+ ▸ 3 files changed (+42 −87)
+
+ ● The handlers now share one validation function.                        14:35
+
+ t tools off   d edits on   p progress on   m Markdown   / find   ? help
+```
+
+A prompt stands in a box. `●` starts an answer and `·` a dimmed progress note. Times are local. They end the first row of a message where the text leaves room, and a record without a time shows none. The reader uses your terminal's own 16 colors and sets no background. Without colors (`NO_COLOR`), borders, cues and Markdown marks carry the structure.
+
+The header shows the turn you are in and how far you are through the rows on screen. It reads `Preamble` before the first prompt, and the progress alone in a transcript without prompts.
+
+### Show and hide
+
+These settings last until you quit, across every session you open.
+
+| Key | At opening | What it changes |
+| --- | --- | --- |
+| `t` | off | Tool calls and results: off, grouped, full. |
+| `d` | on | Recorded edits. |
+| `p` | on | The prose of progress notes. Their tool calls follow `t`. |
+| `s` | off | System messages. In the session list, `s` switches between roots and all sessions. |
+| `T` | on | Recorded times. |
+| `m` | Markdown | User and assistant prose as rendered Markdown or as its plain source. Everything else is the same in both. |
+
+**Hiding is a reading aid. It does not keep text out of reach.** Hidden text stays in search, in an opened detail and in the raw view. These keys change no export. The text and Markdown exports leave out some tool output by rules of their own, so use the raw view or `--format json` for the complete record.
+
+- **Tool activity** is every call, its input and its result. `t` shows none of it, then one header for each run, then all of it.
+- **A group header** reads like `12 tool calls · 5 reads · 3 searches · 4 commands`. Calls are counted by tool name alone, so a `grep` run through a shell is a command. `Read` and `NotebookRead` are reads. `Grep`, `Glob`, `WebSearch` and `web_search` are searches. `Bash`, `exec`, `exec_command`, `shell` and `shell_command` are commands. Every other tool counts as other, including the call behind an edit. Enter on a header opens or closes the group in place, and the transcript remembers which groups you opened. A prompt, an answer, a progress note, a system message, an edit or a launch ends a group, even while it is hidden.
+- **An edit** is what the archive records as a change, whether it succeeded, failed or was declined. A tool's name never makes one. A Claude `Write` that creates a file is recorded without a diff, so it counts as tool activity and is hidden at opening.
+- **A progress note** is a Codex message recorded as commentary. Claude records no such distinction, so `p` changes nothing in a Claude session.
+- **An opened detail** always shows its contents. Only `T` changes it. The other keys apply to the transcript you return to.
+
+If everything is hidden, the reader says so and names the keys that bring something back.
+
+### Jump between prompts and edits
+
+| Key | Goes to |
+| --- | --- |
+| `o` | A list of the prompts, starting on your turn. Type to filter by their full text, Enter to jump, Esc to stay where you were. |
+| `{` / `}` | The previous or next prompt. |
+| `(` / `)` | The previous or next recorded edit, with its marker focused. Enter opens it. |
+| `]` / `[`, Tab / Shift+Tab | The next or previous marker that opens: an edit, a subagent, a long input or result, or a tool group. |
+
+Prompt and edit jumps go around the ends and clear a committed search. An edit that `d` hides is shown until you jump again, scroll it away or press `d`. Near the end of a transcript the last page can hold the target below its first row. The counter then names the target's turn, `╭▶` marks the prompt, and the next jump continues from it. A tool detail has no prompts or edits of its own: return to the transcript first.
+
+The list matches the letters of your query in order, anywhere in a prompt. A short query therefore matches many long prompts.
+
+### Code, tables and Markdown source
+
+In the rendered view a code block keeps one row for each line, and a table keeps every cell, at any width. Where the window cannot hold one, `‹` and `›` mark the text beyond it. `h` and `l` move all the blocks on screen by one cell, each to its own end, and `0` puts them back. Plain text and search results wrap instead, so nothing moves there. Mermaid diagrams stay as source. A code block above 1,024 lines or 64 KiB is not highlighted.
+
+A table cell shows its emphasis, code and links. A link reads as its text and destination.
+
+The reader shows a message as its plain source where rendering would lose or distort something:
+
+- code or a table inside a list or a quote
+- HTML tags or comments outside code and tables
+- tables that could take more than 65,536 cells below their headers
+- link references whose definitions or destinations would have to be repeated many times, about 1 MiB in all
+- an encoded control character
+- Markdown that lays out nothing, such as an empty code block
+
+### While the reader is laying out
+
+A transcript opens as plain text, already filtered, and is rendered a moment later. The header reads `laying out…` until then, and after a resize or `m`. Scrolling, filters, search and quitting work meanwhile, and the finished layout appears at the row you have reached. `Markdown failed · 2 as plain text` means that two messages could not be rendered and are shown as their source. `layout failed` means that the earlier rows stay on screen.
+
+Some unusual prose takes the renderer seconds or longer, for example one word of 32 KiB without a space. The transcript stays readable as plain text.
+
+### Copy
+
+`c` requests a copy of what the top row belongs to, as it was recorded: a prompt, the prose of an answer, a tool call, a result or an edit. Prose keeps its Markdown and leaves out tool calls. A group header has no text to copy. To copy part of a row, select it with your terminal. The reader leaves the mouse to it.
+
+The copied text can contain secrets. Capy sends the OSC-52 request only when stderr is a terminal. Redirecting stderr disables copy, even with interactive stdout. Terminal and multiplexer settings determine whether the clipboard changes.
+
+## Viewer search and navigation
 
 `list`, `search`, and `show` accept `--tui`; `brief` and mutating commands such as `restore`, `resume`, `delete`, and `project` do not. Platform/project launch filters stay active during browsing and live search.
 
@@ -137,7 +220,11 @@ In a transcript, `/` finds case-sensitive literal text. Typing previews a match;
 
 `ctrl+f` opens a case-insensitive fuzzy line picker: `ndl` can match `needle`, with spaces still significant. Empty input browses nonempty lines. Use arrows, `ctrl+p` / `ctrl+n`, or PageUp/PageDown to select, then Enter. Accepting a fuzzy result replaces exact find, so `n` / `N` return to marker navigation.
 
-Both modes include full collapsed tool bodies, summaries, and reconstructed diffs. A hidden match opens its detail. They search the parsed transcript, excluding raw-only metadata and content omitted by the decoder. Unopened sidecars and child sessions are outside that scope.
+Both modes include full collapsed tool bodies, summaries, and reconstructed diffs, and everything that `t`, `d`, `p` and `s` hide. They search the parsed transcript, excluding raw-only metadata and content omitted by the decoder. Group headers, times and other text the reader adds are not searched. Unopened sidecars and child sessions are outside that scope.
+
+**A hidden match is shown without changing your settings.** A call, a result, a progress note or a system message appears in place, alone, even inside a closed group. A match in an edit or in a collapsed input or result opens its detail. After you clear the search, the match stays visible until you leave it. The marker behind an opened detail does the same.
+
+A result of a search across sessions works alike. It opens the transcript at the recorded line and shows everything the viewer has from it, hidden or not. If the viewer shows nothing of that line, it opens at the nearest earlier message and reveals nothing. Press `v` for the record itself. A collapsed result opens its detail, and going back returns to its marker.
 
 | Action | Result |
 | --- | --- |
@@ -145,15 +232,18 @@ Both modes include full collapsed tool bodies, summaries, and reconstructed diff
 | Esc after accepting | Clear find and restore normal rendering; a hidden detail stays open. |
 | Later Esc, or `q` immediately outside query editing | Go back. Manual detail/child navigation restores the parent's search; returning from a search-opened detail clears its owner's query. |
 | `]` / `[` or Tab / Shift+Tab outside query editing | Move between markers, including while exact find is active. |
+| `{` `}` `(` `)`, or Enter in the prompt list | Clear find and go to that prompt or edit. |
+| `t` `d` `p` `s` `T` | Apply at once. The selected match stays visible. |
+| `m` | Sets the rendering mode for the return. |
 | Resize or return from raw view | Preserve the selected search occurrence. |
 
-Find uses “find · plain text” presentation whatever the rendering mode. Selected text is bracketed; `>` marks the fuzzy selection. Printable action keys type into an active query; `ctrl+c` still quits. Search is in-memory, requires no reindex, and does not save queries or excerpts.
+Find uses “find · plain text” presentation whatever the rendering mode. It wraps every line, so there is nothing to pan, and gives each message a heading. Selected text is bracketed; `>` marks the fuzzy selection. Printable action keys type into an active query; `ctrl+c` still quits. Search is in-memory, requires no reindex, and does not save queries or excerpts.
 
 Press `v` in list/view mode to inspect archived raw JSONL, including unknown fields and malformed records with line diagnostics. In a child, sidecar, or tool detail, it opens the corresponding containing transcript. From global search, open a result first. Scroll with `j` / `k`, pan with `h` / `l`, use `0` for the left edge and `g` / `G` for top/bottom. Esc, `q`, or `v` returns with position preserved. Terminal controls are escaped; this view works after the original session file is gone.
 
 ### Codex edit and input markers
 
-Select a patch marker with `]` / `[` and press Enter for sorted per-file add/delete/update/move details. Paths under the recorded cwd are shortened; moves show both paths.
+Select a patch marker with `(` / `)` or `]` / `[` and press Enter for sorted per-file add/delete/update/move details. Patch markers are shown at opening, and `d` hides them. Paths under the recorded cwd are shortened; moves show both paths.
 
 | Recorded evidence | Marker | Detail heading |
 | --- | --- | --- |
@@ -167,7 +257,7 @@ Select a patch marker with `]` / `[` and press Enter for sorted per-file add/del
 
 A single file uses singular wording. Failed/declined/unconfirmed groups show diagnostics and known paths without presenting candidate hunks as completed edits. Failure does not prove that no partial edit occurred, and completion does not verify today's filesystem.
 
-Executable inputs over 20 lines or 2,000 bytes become `exec · input` markers with full `Tool input` details. Correlated outputs use `exec · output`; associated successful patch results use `apply_patch · output`. Code is displayed, never executed, and code/diff details bypass Markdown interpretation. Copy, find, and raw-view controls work there too.
+Inputs and outputs are tool activity: press `t` to show them. Executable inputs over 20 lines or 2,000 bytes become `exec · input` markers with full `Tool input` details. Correlated outputs use `exec · output`; associated successful patch results use `apply_patch · output`. Code is displayed, never executed, and code/diff details bypass Markdown interpretation. Copy, find, and raw-view controls work there too.
 
 These are display changes: reopening existing archives is enough. Raw bytes, plain/Markdown exports, and global search indexing do not change. See [display implementation](../architecture.md#tool-result-display-show-vs---tui) for event normalization and associations.
 
