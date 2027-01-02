@@ -180,18 +180,19 @@ func ownText(painted string) string {
 	return strings.TrimSpace(endsInTime.ReplaceAllString(strings.TrimSpace(text), ""))
 }
 
+// shownRow is a prepared row as the window shows it: a table's with the blanks
+// between its cells.
+func shownRow(layout renderedTranscript, row int) string {
+	if region := layout.wideAt(row); region >= 0 && layout.wide[region].gaps {
+		return drawn(layout.rows[row])
+	}
+	return ansi.Strip(layout.rows[row])
+}
+
 func TestReaderScrollLatency(t *testing.T) {
 	readerLatency(t, func(t *testing.T, m Model) {
 		m = showTools(m) // the rows of the frozen workload, as before tools could be hidden
 		layout := m.viewer.active
-		// A row as the window shows it: a table's with the blanks between
-		// its cells.
-		shown := func(row int) string {
-			if region := layout.wideAt(row); region >= 0 && layout.wide[region].gaps {
-				return drawn(layout.rows[row])
-			}
-			return ansi.Strip(layout.rows[row])
-		}
 		step := m.viewer.vp.Height / 2
 		top := 0
 		measureFindLatency(t, "scroll", func() time.Duration {
@@ -203,8 +204,67 @@ func TestReaderScrollLatency(t *testing.T) {
 			screen := strings.Split(m.View(), "\n")
 			top += step
 			if m.viewer.vp.YOffset != top || m.viewer.focusedMarker != -1 ||
-				ownText(screen[1]) != strings.TrimSpace(shown(top)) {
+				ownText(screen[1]) != strings.TrimSpace(shownRow(layout, top)) {
 				t.Fatalf("wrong scroll position or painted row at %d", top)
+			}
+			return 0
+		})
+	})
+}
+
+// A wheel step over the transcript, the outline and the help. Terminals send
+// them in bursts, so each has to keep up by itself.
+func TestReaderWheelLatency(t *testing.T) {
+	readerLatency(t, func(t *testing.T, m Model) {
+		step := func(m Model, msg tea.MouseMsg) Model {
+			t.Helper()
+			next, cmd := m.Update(msg)
+			if cmd != nil {
+				t.Fatal("a wheel step scheduled unexpected work")
+			}
+			return next.(Model)
+		}
+		m = showTools(m)
+		transcript, row := m, 0
+		measureFindLatency(t, "wheel/transcript", func() time.Duration {
+			transcript, row = step(transcript, wheelDown), row+wheelStep
+			screen := strings.Split(transcript.View(), "\n")
+			if transcript.viewer.vp.YOffset != row || transcript.viewer.focusedMarker != -1 ||
+				ownText(screen[1]) != strings.TrimSpace(shownRow(m.viewer.active, row)) {
+				t.Fatalf("wrong scroll position or painted row: %d, want %d", transcript.viewer.vp.YOffset, row)
+			}
+			return 0
+		})
+		open := func(key string) Model {
+			next, _ := m.Update(keyMsg(key))
+			return next.(Model)
+		}
+		// Each goes down to its end and back up.
+		outline, at, last, msg := open("o"), 0, len(m.viewer.targets.prompts)-1, wheelDown
+		measureFindLatency(t, "wheel/outline", func() time.Duration {
+			if at == last {
+				msg = wheelUp
+			} else if at == 0 {
+				msg = wheelDown
+			}
+			outline, at = step(outline, msg), max(0, min(at+wheelRows(msg), last))
+			if screen := ansi.Strip(outline.View()); !strings.Contains(screen, fmt.Sprintf("> %3d  ", at+1)) {
+				t.Fatalf("prompt %d is not highlighted:\n%s", at+1, screen)
+			}
+			return 0
+		})
+		help := open("?")
+		rows := help.viewer.helpRows()
+		at, last, msg = 0, len(rows)-(help.viewer.height-helpChromeRows), wheelDown
+		measureFindLatency(t, "wheel/help", func() time.Duration {
+			if at == last {
+				msg = wheelUp
+			} else if at == 0 {
+				msg = wheelDown
+			}
+			help, at = step(help, msg), max(0, min(at+wheelRows(msg), last))
+			if screen := strings.Split(help.View(), "\n"); screen[1] != rows[at] {
+				t.Fatalf("the help starts on %q, want row %d", screen[1], at)
 			}
 			return 0
 		})

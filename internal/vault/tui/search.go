@@ -56,7 +56,7 @@ type searchModel struct {
 
 	input         textinput.Model
 	results       []vault.SearchResult
-	cursor        int
+	cursor, top   int    // the highlighted result and the first one on screen
 	seq           int    // increments per keystroke; latest-wins for debounce + results
 	status        string // transient status / error line
 	refreshReason string // context for a failure of this refresh sequence
@@ -76,7 +76,24 @@ func (m searchModel) setSize(width, height int) searchModel {
 	m.height = height
 	// Nothing follows the query input on its row, so no hint width is reserved.
 	boundInputWidth(&m.input, width, 0)
+	return m.window()
+}
+
+// resultRows is how many results a window of the current height shows: the
+// query, a blank row and the help take three rows, and one is left free.
+func (m searchModel) resultRows() int { return max(1, m.height-4) }
+
+// window keeps the highlighted result on screen. Everything that changes the
+// results, the highlight or the height ends here.
+func (m searchModel) window() searchModel {
+	m.cursor, m.top = pickWindow(m.cursor, m.top, len(m.results), m.resultRows())
 	return m
+}
+
+// move moves the highlight by a number of results, as far as they go.
+func (m searchModel) move(delta int) searchModel {
+	m.cursor += delta
+	return m.window()
 }
 
 // setQuery prefills the input (e.g. `search <query> --tui`) and returns the
@@ -162,19 +179,13 @@ func (m searchModel) Update(msg tea.Msg) (searchModel, tea.Cmd) {
 			}
 		}
 		m.status = ""
-		return m, nil
+		return m.window(), nil
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "down", "ctrl+n":
-			if m.cursor < len(m.results)-1 {
-				m.cursor++
-			}
-			return m, nil
+			return m.move(1), nil
 		case "up", "ctrl+p":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-			return m, nil
+			return m.move(-1), nil
 		}
 		// Any other key edits the query; re-debounce on a value change.
 		before := m.input.Value()
@@ -217,8 +228,7 @@ func (m searchModel) View() string {
 		return b.String()
 	}
 
-	rows := max(1, m.height-4) // input (1) + blank (1) + help (1) + margin
-	for i := 0; i < len(m.results) && i < rows; i++ {
+	for i := m.top; i < min(len(m.results), m.top+m.resultRows()); i++ {
 		b.WriteString(m.resultRow(m.results[i], i == m.cursor))
 		b.WriteString("\n")
 	}

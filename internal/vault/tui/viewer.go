@@ -106,8 +106,8 @@ type viewerModel struct {
 	findEpoch uint64 // high-water mark across local frame switches
 	ready     bool
 
-	// overlay stands over the frame and takes every key (overlay.go). outline
-	// and helpTop are its state while it is open.
+	// overlay stands over the frame and takes every key and wheel step
+	// (overlay.go). outline and helpTop are its state while it is open.
 	overlay overlayKind
 	outline promptOutline
 	helpTop int // first row of the help on screen
@@ -241,6 +241,9 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 	if result, ok := msg.(findResultMsg); ok {
 		return m.applyFindResult(result, true), nil, viewerNone
 	}
+	if mouse, ok := msg.(tea.MouseMsg); ok {
+		return m.wheel(wheelRows(mouse)), nil, viewerNone
+	}
 	if m.overlay != overlayNone {
 		m, cmd := m.updateOverlay(msg)
 		return m, cmd, viewerNone
@@ -252,20 +255,6 @@ func (m viewerModel) update(msg tea.Msg) (viewerModel, tea.Cmd, viewerAction) {
 	}
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
-		// Preserve the former viewport's vertical wheel step if an event
-		// arrives. This does not enable terminal mouse reporting.
-		if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionPress && !mouse.Shift {
-			offset := m.vp.YOffset
-			switch mouse.Button {
-			case tea.MouseButtonWheelUp:
-				m.vp.SetYOffset(offset - 3)
-			case tea.MouseButtonWheelDown:
-				m.vp.SetYOffset(offset + 3)
-			}
-			if m.vp.YOffset != offset {
-				m = m.scrolled(offset)
-			}
-		}
 		return m, nil, viewerNone
 	}
 

@@ -99,7 +99,16 @@ type Options struct {
 	List vault.ListOptions
 	// ResolveRememberDeletions reads the invocation project's policy on review.
 	ResolveRememberDeletions func() (bool, error)
+	// NoMouse leaves the mouse to the terminal: no wheel, click or drag
+	// reaches the TUI.
+	NoMouse bool
 }
+
+// captureMouse asks the terminal for mouse events by default. It stays off
+// until a drag can select and copy text (Task 22 of
+// docs/feat/wip/vault-tui-reading-experience): capture takes the terminal's
+// own selection away, and wheel steps alone do not make up for that.
+const captureMouse = false
 
 // Model is the root bubbletea model composing the list, viewer, and search
 // sub-models and routing keys by mode.
@@ -221,7 +230,7 @@ func Run(ctx context.Context, st *vault.VaultStore, opts Options) (Action, error
 			return tea.Quit()
 		}
 	})
-	final, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithFilter(waitForDelete), tea.WithOutput(m.deleteOutput)).Run()
+	final, err := tea.NewProgram(m, programOptions(ctx, m, opts, captureMouse)...).Run()
 	err = errors.Join(err, m.deleteOutput.finishReports(os.Stderr))
 	fm, ok := final.(Model)
 	if !ok {
@@ -234,6 +243,18 @@ func Run(ctx context.Context, st *vault.VaultStore, opts Options) (Action, error
 		return Action{}, err
 	}
 	return fm.action, nil
+}
+
+// programOptions are the options Run starts the program with. capture is
+// captureMouse there and a parameter for the tests of mouse reporting. Cell
+// motion reports the pointer only while a button is held. Bubble Tea turns
+// reporting off again with the rest of its terminal teardown.
+func programOptions(ctx context.Context, m Model, opts Options, capture bool) []tea.ProgramOption {
+	options := []tea.ProgramOption{tea.WithAltScreen(), tea.WithContext(ctx), tea.WithFilter(waitForDelete), tea.WithOutput(m.deleteOutput)}
+	if capture && !opts.NoMouse {
+		options = append(options, tea.WithMouseCellMotion())
+	}
+	return options
 }
 
 func newModel(ctx context.Context, st dataStore, opts Options) (Model, error) {
@@ -459,6 +480,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case modeRaw:
 			return m.updateRaw(msg)
 		}
+	case tea.MouseMsg:
+		return m.updateMouse(msg)
 	case clipboardWriteFailedMsg:
 		if msg.request != m.copyRequest {
 			return m, nil // a newer copy request owns the status
@@ -509,8 +532,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	// Non-key messages (debounce ticks, search results, viewport msgs) go to the
-	// active sub-model.
+	// The remaining messages, such as a cursor blink, go to the active
+	// sub-model.
 	switch m.mode {
 	case modeDelete:
 		return m, nil

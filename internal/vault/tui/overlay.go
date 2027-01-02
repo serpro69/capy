@@ -10,9 +10,10 @@ import (
 )
 
 // overlayKind is what stands over the viewer's frame. An overlay takes every
-// key and is painted in place of the frame, which stays as it was: closing it
-// shows the same rows, search, reveal and jump target again, so there is no
-// state to restore. Work of the frame that was under way goes on behind it.
+// key and wheel step and is painted in place of the frame, which stays as it
+// was: closing it shows the same rows, search, reveal and jump target again, so
+// there is no state to restore. Work of the frame that was under way goes on
+// behind it.
 type overlayKind uint8
 
 const (
@@ -32,7 +33,7 @@ func (m viewerModel) closeOverlay() viewerModel {
 }
 
 // updateOverlay routes a message to the open overlay. Only keys mean anything
-// to one: a mouse event must not reach the frame behind it.
+// to one here: a wheel step reaches it through viewerModel.wheel.
 func (m viewerModel) updateOverlay(msg tea.Msg) (viewerModel, tea.Cmd) {
 	key, ok := msg.(tea.KeyMsg)
 	switch {
@@ -67,18 +68,26 @@ func (m viewerModel) updateHelp(key tea.KeyMsg) viewerModel {
 	case "esc", "?":
 		return m.closeOverlay()
 	case "j", "down":
-		vp.SetYOffset(vp.YOffset + 1)
+		return m.scrollHelp(1)
 	case "k", "up":
-		vp.SetYOffset(vp.YOffset - 1)
+		return m.scrollHelp(-1)
 	case "ctrl+d", "pgdown", " ":
-		vp.SetYOffset(vp.YOffset + max(1, vp.Height/2))
+		return m.scrollHelp(max(1, vp.Height/2))
 	case "ctrl+u", "pgup", "b":
-		vp.SetYOffset(vp.YOffset - max(1, vp.Height/2))
+		return m.scrollHelp(-max(1, vp.Height/2))
 	case "g", "home":
-		vp.SetYOffset(0)
+		return m.scrollHelp(-vp.total)
 	case "G", "end":
-		vp.SetYOffset(vp.maxOffset())
+		return m.scrollHelp(vp.total)
 	}
+	return m
+}
+
+// scrollHelp moves the first row of the help on screen by a number of rows, as
+// far as the help goes.
+func (m viewerModel) scrollHelp(rows int) viewerModel {
+	vp := m.helpViewport(m.helpRows())
+	vp.SetYOffset(vp.YOffset + rows)
 	m.helpTop = vp.YOffset
 	return m
 }

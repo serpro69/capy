@@ -75,7 +75,7 @@ func (m viewerModel) openOutline() viewerModel {
 	}
 	at, _ := m.turn()
 	input := newQueryInput("", "") // sizeOutline gives it its prompt
-	// Only keys reach an overlay (updateOverlay), so the cursor cannot blink.
+	// No blink message reaches an overlay (updateOverlay), so the cursor is static.
 	input.Cursor.SetMode(cursor.CursorStatic)
 	m.overlay = overlayOutline
 	m.outline = promptOutline{
@@ -146,14 +146,10 @@ func (m viewerModel) updateOutline(msg tea.KeyMsg) (viewerModel, tea.Cmd) {
 	case "pgdown":
 		delta = page
 	}
-	o := &m.outline
 	if delta != 0 {
-		if len(o.matches) > 0 {
-			o.cursor = max(0, min(o.cursor+delta, len(o.matches)-1))
-			o.chosen = o.matches[o.cursor]
-		}
-		return m.sizeOutline(), nil
+		return m.moveOutline(delta), nil
 	}
+	o := &m.outline
 	before := o.input.Value()
 	var cmd tea.Cmd
 	o.input, cmd = o.input.Update(msg)
@@ -161,6 +157,17 @@ func (m viewerModel) updateOutline(msg tea.KeyMsg) (viewerModel, tea.Cmd) {
 		m = m.filterOutline()
 	}
 	return m, cmd
+}
+
+// moveOutline moves the highlight by a number of prompts, as far as the list
+// goes. Where it lands is the reader's choice.
+func (m viewerModel) moveOutline(delta int) viewerModel {
+	o := &m.outline
+	if len(o.matches) > 0 {
+		o.cursor = max(0, min(o.cursor+delta, len(o.matches)-1))
+		o.chosen = o.matches[o.cursor]
+	}
+	return m.sizeOutline()
 }
 
 // acceptOutline closes the outline and jumps to the highlighted prompt, which

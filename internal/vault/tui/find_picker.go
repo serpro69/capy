@@ -215,6 +215,16 @@ func (m viewerModel) acceptFindPicker() viewerModel {
 	return m
 }
 
+// moveFindPicker moves the highlight by a number of lines. Rows of an earlier
+// query are not on screen and take no step.
+func (m viewerModel) moveFindPicker(delta int) viewerModel {
+	if m.find.applied == m.find.id() {
+		m.find.picker.cursor += delta
+		m.find.picker = m.find.picker.window(m.height - 3)
+	}
+	return m.sizeFindInput()
+}
+
 func (m viewerModel) updateFindPicker(msg tea.Msg) (viewerModel, tea.Cmd) {
 	if key, ok := msg.(tea.KeyMsg); ok {
 		delta := 0
@@ -233,11 +243,7 @@ func (m viewerModel) updateFindPicker(msg tea.Msg) (viewerModel, tea.Cmd) {
 			delta = max(1, m.height-3)
 		}
 		if delta != 0 {
-			if m.find.applied == m.find.id() {
-				m.find.picker.cursor += delta
-				m.find.picker = m.find.picker.window(m.height - 3)
-			}
-			return m.sizeFindInput(), nil
+			return m.moveFindPicker(delta), nil
 		}
 	}
 	before := m.find.input.Value()
