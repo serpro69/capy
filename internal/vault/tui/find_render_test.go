@@ -16,7 +16,7 @@ func findTestProjection(t *testing.T, messages []vault.TranscriptMessage, width 
 	t.Helper()
 	c, err := buildFindCorpus(t.Context(), "test", messages)
 	require.NoError(t, err)
-	p, err := buildFindProjection(t.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), width)
+	p, err := buildFindProjection(t.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), width, visibility{prefs: fullTools})
 	require.NoError(t, err)
 	return c, p
 }

@@ -99,7 +99,16 @@ type Options struct {
 	List vault.ListOptions
 	// ResolveRememberDeletions reads the invocation project's policy on review.
 	ResolveRememberDeletions func() (bool, error)
+	// NoMouse leaves the mouse to the terminal: no wheel, click or drag
+	// reaches the TUI.
+	NoMouse bool
 }
+
+// captureMouse asks the terminal for mouse events by default. It stays off
+// until a drag can select and copy text (Task 22 of
+// docs/feat/wip/vault-tui-reading-experience): capture takes the terminal's
+// own selection away, and wheel steps alone do not make up for that.
+const captureMouse = false
 
 // Model is the root bubbletea model composing the list, viewer, and search
 // sub-models and routing keys by mode.
@@ -150,6 +159,9 @@ type Model struct {
 	// suspended frame can hold the edited session.
 	viewerStack []viewerFrame
 	findEpoch   uint64 // root-issued identity; never reused after reopening a session
+	// prefs is the one preference set of this invocation. It follows the reader
+	// across sessions, children and returns: every viewer gets a copy.
+	prefs readerPrefs
 
 	// clipOut is where the OSC-52 clipboard escape is written for the `c` key —
 	// os.Stderr in production, checked independently of stdout by requestCopy.
@@ -218,7 +230,7 @@ func Run(ctx context.Context, st *vault.VaultStore, opts Options) (Action, error
 			return tea.Quit()
 		}
 	})
-	final, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithFilter(waitForDelete), tea.WithOutput(m.deleteOutput)).Run()
+	final, err := tea.NewProgram(m, programOptions(ctx, m, opts, captureMouse)...).Run()
 	err = errors.Join(err, m.deleteOutput.finishReports(os.Stderr))
 	fm, ok := final.(Model)
 	if !ok {
@@ -231,6 +243,18 @@ func Run(ctx context.Context, st *vault.VaultStore, opts Options) (Action, error
 		return Action{}, err
 	}
 	return fm.action, nil
+}
+
+// programOptions are the options Run starts the program with. capture is
+// captureMouse there and a parameter for the tests of mouse reporting. Cell
+// motion reports the pointer only while a button is held. Bubble Tea turns
+// reporting off again with the rest of its terminal teardown.
+func programOptions(ctx context.Context, m Model, opts Options, capture bool) []tea.ProgramOption {
+	options := []tea.ProgramOption{tea.WithAltScreen(), tea.WithContext(ctx), tea.WithFilter(waitForDelete), tea.WithOutput(m.deleteOutput)}
+	if capture && !opts.NoMouse {
+		options = append(options, tea.WithMouseCellMotion())
+	}
+	return options
 }
 
 func newModel(ctx context.Context, st dataStore, opts Options) (Model, error) {
@@ -278,7 +302,7 @@ func newModel(ctx context.Context, st dataStore, opts Options) (Model, error) {
 		if err != nil {
 			return Model{}, fmt.Errorf("opening session %s: %w", opts.SessionID, err)
 		}
-		loaded, err := m.showSession(sess, modeList, "", 0)
+		loaded, err := m.showSession(sess, modeList, nil)
 		if err != nil {
 			return Model{}, err
 		}
@@ -436,9 +460,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.renaming {
 			return m.updateRename(msg)
 		}
-		// Local input owns every application shortcut, including Ctrl+G's
-		// root-level project editor. Existing metadata modals retain priority.
-		if m.mode == modeView && m.viewer.find.editing {
+		// Local input and an overlay own every application shortcut, including
+		// Ctrl+G's root-level project editor. Existing metadata modals retain priority.
+		if m.mode == modeView && m.viewer.takesKeys() {
 			var cmd tea.Cmd
 			m.viewer, cmd, _ = m.viewer.Update(msg)
 			return m, cmd
@@ -456,6 +480,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case modeRaw:
 			return m.updateRaw(msg)
 		}
+	case tea.MouseMsg:
+		return m.updateMouse(msg)
 	case clipboardWriteFailedMsg:
 		if msg.request != m.copyRequest {
 			return m, nil // a newer copy request owns the status
@@ -506,8 +532,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	// Non-key messages (debounce ticks, search results, viewport msgs) go to the
-	// active sub-model.
+	// The remaining messages, such as a cursor blink, go to the active
+	// sub-model.
 	switch m.mode {
 	case modeDelete:
 		return m, nil
@@ -591,7 +617,7 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
-		loaded, err := m.openSession(sess.UUID, modeList, "", 0)
+		loaded, err := m.openSession(sess.UUID, modeList, nil)
 		if err != nil {
 			return m.withError(err.Error()), nil
 		}
@@ -912,12 +938,47 @@ func (m Model) updateView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Renames the session owning the viewer, even from a subagent/inline
 		// detail view — a detail is still part of the same archived session.
 		return m.startRename(m.viewer.sess.UUID, m.viewer.sess.EffectiveTitle())
+	case "s":
+		m.prefs.system = !m.prefs.system
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
+	case "t":
+		m.prefs.tools = m.prefs.tools.next()
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
+	case "d":
+		m.prefs.hideEdits = !m.prefs.hideEdits
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
+	case "p":
+		m.prefs.hideProgress = !m.prefs.hideProgress
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
+	case "T":
+		m.prefs.hideTimes = !m.prefs.hideTimes
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
+	case "m":
+		m.prefs.plainText = !m.prefs.plainText
+		m.viewer = m.viewer.setPrefs(m.prefs)
+		return m, nil
 	case "c":
-		tm, ok := m.viewer.currentMessage()
+		// The view is empty once quitting, whatever the viewer would paint.
+		if m.quitting || !m.viewer.showsTranscript() {
+			return m.withStatus("no transcript row is visible to copy"), nil
+		}
+		if open, ok := m.viewer.groupOnTop(); ok {
+			hint := "]/[ and enter expand it"
+			if open {
+				hint = "its rows are below it"
+			}
+			return m.withStatus("a tool group has no text to copy · " + hint), nil
+		}
+		text, ok := m.viewer.copyText()
 		if !ok {
 			return m.withStatus("nothing to copy"), nil
 		}
-		return m.requestCopy(tm.Body)
+		return m.requestCopy(text)
 	}
 
 	var (
@@ -985,6 +1046,7 @@ func (m Model) popViewer() Model {
 	}
 	// Leaving the chain releases its corpus, projections and local return stack.
 	m.viewer = newViewerModel(m.styles, m.width, m.bodyHeight())
+	m.viewer.prefs = m.prefs
 	m.mode = m.prevMode
 	return m
 }
@@ -1003,14 +1065,20 @@ func (m Model) resumeViewer() Model {
 	selectedRow := -1
 	sizeChanged := m.viewer.width != m.width || m.viewer.height != m.bodyHeight()
 	m.viewer.width, m.viewer.height = m.width, m.bodyHeight()
+	// A parent suspended before a preference changed still holds the old one.
+	m.viewer.prefs = m.prefs
 	// A resize may have updated desired dimensions before its rows applied.
 	if sizeChanged || saved.wrapWidth != m.viewer.contentWidth() {
 		f := saved.find.view
 		if f.plain && f.projection != nil && f.selected >= 0 && f.selected < len(f.hits) {
 			row := f.projection.rowForHit(f.hits[f.selected])
-			if row >= saved.vp.YOffset && row < saved.vp.YOffset+saved.vp.Height {
-				// Keep a visible selection on screen when the terminal shrinks.
-				// If the reader scrolled away, restore their reading anchor instead.
+			visible := row >= saved.vp.YOffset && row < saved.vp.YOffset+saved.vp.Height
+			rewrapped := saved.wrapWidth != m.viewer.contentWidth()
+			shrankPast := row >= saved.vp.YOffset+m.viewer.viewportHeight()
+			// Follow a visible selection only when the saved offset would lose
+			// it. Otherwise, and if the reader had scrolled away, keep their
+			// reading offset.
+			if visible && (rewrapped || shrankPast) {
 				saved.anchor = f.corpus.position(f.hits[f.selected])
 				selectedRow = row
 			}
@@ -1046,7 +1114,7 @@ func (m Model) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
-		loaded, err := m.openSession(r.SessionUUID, modeSearch, r.SubagentID, r.LineIndex)
+		loaded, err := m.openSession(r.SessionUUID, modeSearch, &searchJump{subagent: r.SubagentID, line: r.LineIndex})
 		if err != nil {
 			return m.withError(err.Error()), nil
 		}
@@ -1079,32 +1147,41 @@ func getSession(ctx context.Context, store dataStore, uuid string) (*vault.Sessi
 	return sess, nil
 }
 
+// searchJump is the place a global search result names inside its session: a
+// sidecar, or the main transcript when subagent is empty, and a source line.
+// An ordinary opening has none, which is what tells it from a result on line
+// zero.
+type searchJump struct {
+	subagent string
+	line     int
+}
+
 // openSession loads the session with exactly this full ID (from the list or a
-// search hit) into the viewer and switches to view mode. After loading it jumps
-// to (subagentID, line) so a search hit lands on its match; pass "" / 0 to open
-// at the top. returnTo is the mode the viewer's back key returns to. Value
-// receiver returning the model (the bubbletea value-model convention —
-// consistent with Update/View); on error the model is returned unchanged
-// (mutations happen only after both lookups succeed).
-func (m Model) openSession(sessionID string, returnTo mode, subagentID string, line int) (Model, error) {
+// search hit) into the viewer and switches to view mode. After loading it
+// follows jump so a search hit lands on its match; pass nil to open at the
+// top. returnTo is the mode the viewer's back key returns to. Value receiver
+// returning the model (the bubbletea value-model convention — consistent with
+// Update/View); on error the model is returned unchanged (mutations happen
+// only after both lookups succeed).
+func (m Model) openSession(sessionID string, returnTo mode, jump *searchJump) (Model, error) {
 	sess, err := getSession(m.ctx, m.store, sessionID)
 	if err != nil {
 		return m, fmt.Errorf("opening session %s: %w", sessionID, err)
 	}
-	return m.showSession(sess, returnTo, subagentID, line)
+	return m.showSession(sess, returnTo, jump)
 }
 
 // showSession loads an already resolved session's files into the viewer and
 // switches to view mode (see openSession).
-func (m Model) showSession(sess *vault.Session, returnTo mode, subagentID string, line int) (Model, error) {
+func (m Model) showSession(sess *vault.Session, returnTo mode, jump *searchJump) (Model, error) {
 	files, err := m.store.GetFiles(m.ctx, sess.UUID)
 	if err != nil {
 		return m, fmt.Errorf("loading session files: %w", err)
 	}
 	m.viewer = m.viewer.loadSession(*sess, files)
 	m = m.assignFindEpoch()
-	if subagentID != "" || line > 0 {
-		m.viewer = m.viewer.jumpTo(subagentID, line)
+	if jump != nil {
+		m.viewer = m.viewer.jumpTo(jump.subagent, jump.line)
 	}
 	// A fresh open from list or search starts a new chain: any parents suspended
 	// by a previous child drill-down must not resurface behind this session.

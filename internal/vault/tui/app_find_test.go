@@ -227,6 +227,98 @@ func TestAppFindRawReturn(t *testing.T) {
 	}
 }
 
+// A height-only change while a frame is suspended keeps the saved reading
+// offset for as long as the selected occurrence is still on screen.
+func TestAppFindReturnAfterHeightChange(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rows func(height, delta int) int // viewport rows after the change; delta is the selection's distance from the top
+		keep bool
+	}{
+		{"taller", func(height, _ int) int { return height + 6 }, true},
+		{"shorter with the selection on the last row", func(_, delta int) int { return delta + 1 }, true},
+		{"shorter past the selection", func(_, delta int) int { return delta }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := findFamilyApp(t)
+			selectedRow := func(v viewerModel) int {
+				return v.find.view.projection.rowForHit(v.find.view.hits[v.find.view.selected])
+			}
+			for selectedRow(m.viewer)-m.viewer.vp.YOffset < 2 {
+				before := m.viewer.vp.YOffset
+				m = appFindKey(t, m, "k")
+				require.Less(t, m.viewer.vp.YOffset, before, "the selection needs room above it")
+			}
+			saved := m.viewer
+			row, offset := selectedRow(saved), saved.vp.YOffset
+			delta := row - offset
+			require.Less(t, delta, saved.vp.Height)
+			rows := tc.rows(saved.vp.Height, delta)
+			m = openRaw(t, m)
+			m = appFindResize(t, m, m.width, m.height-saved.vp.Height+rows)
+			m = appFindKey(t, m, "esc")
+			require.Equal(t, modeView, m.mode)
+			got := m.viewer
+			require.Equal(t, rows, got.vp.Height)
+			assert.Equal(t, saved.wrapWidth, got.wrapWidth)
+			assert.Equal(t, selectedFindPosition(t, saved), selectedFindPosition(t, got))
+			assert.Equal(t, row, selectedRow(got))
+			if tc.keep {
+				assert.Equal(t, offset, got.vp.YOffset)
+			} else {
+				assert.Equal(t, row, got.vp.YOffset)
+			}
+			assert.True(t, row >= got.vp.YOffset && row < got.vp.YOffset+got.vp.Height, "the selection stays on screen")
+		})
+	}
+}
+
+// A copy needs a transcript row on screen. A find view paints only its own
+// chrome below three rows. The normal view keeps its row down to two, where
+// the terminal drops the header.
+func TestAppCopyNeedsVisibleRow(t *testing.T) {
+	for _, tc := range []struct {
+		find     bool
+		height   int
+		quitting bool
+		copied   bool
+	}{
+		{true, 1, false, false}, {true, 2, false, false}, {true, 3, false, true},
+		{false, 1, false, false}, {false, 2, false, true}, {false, 12, true, false},
+	} {
+		t.Run(fmt.Sprintf("find=%v/height=%d/quitting=%v", tc.find, tc.height, tc.quitting), func(t *testing.T) {
+			m, _ := findFamilyApp(t)
+			if !tc.find {
+				m = appFindKey(t, m, "esc")
+			}
+			var clipboard bytes.Buffer
+			m.clipOut = &clipboard
+			m = appFindResize(t, m, m.width, tc.height)
+			require.Equal(t, tc.find, m.viewer.find.view.plain)
+			require.Equal(t, tc.height, m.viewer.height)
+			want, ok := m.viewer.copyText()
+			require.True(t, ok)
+			// The first transcript row follows one header row in both views,
+			// and the terminal drops rows from the top of a frame that is too tall.
+			frame := strings.Split(m.viewer.View(), "\n")
+			dropped := max(0, len(frame)-tc.height)
+			require.Equal(t, tc.copied || tc.quitting, len(frame) > 2 && dropped <= 1, "frame of %d rows", len(frame))
+			if m.quitting = tc.quitting; tc.quitting {
+				require.Empty(t, m.View(), "nothing is painted once quitting")
+			}
+			next, cmd := m.Update(keyMsg("c"))
+			runCmds(cmd)
+			m = next.(Model)
+			if tc.copied {
+				assert.Equal(t, osc52Sequence(want), clipboard.String())
+				return
+			}
+			assert.Empty(t, clipboard.String())
+			assert.Equal(t, "no transcript row is visible to copy", m.status)
+		})
+	}
+}
+
 func TestAppFindSuspensionPending(t *testing.T) {
 	for _, destination := range []string{"raw", "child"} {
 		for _, operation := range []string{"navigation", "resize", "clear"} {
@@ -444,7 +536,7 @@ func TestAppFindFrameLifetime(t *testing.T) {
 	}
 	// Entering from global search clears all local state and still returns there.
 	var err error
-	m, err = m.openSession(codexChildID, modeSearch, "", 1)
+	m, err = m.openSession(codexChildID, modeSearch, &searchJump{line: 1})
 	require.NoError(t, err)
 	assert.Empty(t, m.viewer.find.view.query)
 	assert.Nil(t, m.viewer.find.view.corpus)

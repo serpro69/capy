@@ -27,16 +27,24 @@ type findPicker struct {
 }
 
 func (p findPicker) window(height int) findPicker {
-	height = max(1, height)
-	if p.results == nil || len(p.results.hits) == 0 {
-		p.cursor, p.top = 0, 0
-		return p
+	count := 0
+	if p.results != nil {
+		count = len(p.results.hits)
 	}
-	p.cursor = max(0, min(p.cursor, len(p.results.hits)-1))
-	p.top = min(p.top, p.cursor)
-	p.top = max(p.top, p.cursor-height+1)
-	p.top = max(0, min(p.top, len(p.results.hits)-height))
+	p.cursor, p.top = pickWindow(p.cursor, p.top, count, height)
 	return p
+}
+
+// pickWindow bounds a cursor to a list of count rows and moves the first row
+// of a window of height rows only as far as the cursor needs to be in it.
+func pickWindow(cursor, top, count, height int) (int, int) {
+	if count == 0 {
+		return 0, 0
+	}
+	height = max(1, height)
+	cursor = max(0, min(cursor, count-1))
+	top = max(min(top, cursor), cursor-height+1)
+	return cursor, max(0, min(top, count-height))
 }
 
 // Scan the original line, retaining only a cell-bounded prefix before the first
@@ -207,6 +215,16 @@ func (m viewerModel) acceptFindPicker() viewerModel {
 	return m
 }
 
+// moveFindPicker moves the highlight by a number of lines. Rows of an earlier
+// query are not on screen and take no step.
+func (m viewerModel) moveFindPicker(delta int) viewerModel {
+	if m.find.applied == m.find.id() {
+		m.find.picker.cursor += delta
+		m.find.picker = m.find.picker.window(m.height - 3)
+	}
+	return m.sizeFindInput()
+}
+
 func (m viewerModel) updateFindPicker(msg tea.Msg) (viewerModel, tea.Cmd) {
 	if key, ok := msg.(tea.KeyMsg); ok {
 		delta := 0
@@ -225,11 +243,7 @@ func (m viewerModel) updateFindPicker(msg tea.Msg) (viewerModel, tea.Cmd) {
 			delta = max(1, m.height-3)
 		}
 		if delta != 0 {
-			if m.find.applied == m.find.id() {
-				m.find.picker.cursor += delta
-				m.find.picker = m.find.picker.window(m.height - 3)
-			}
-			return m.sizeFindInput(), nil
+			return m.moveFindPicker(delta), nil
 		}
 	}
 	before := m.find.input.Value()

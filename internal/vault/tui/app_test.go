@@ -20,9 +20,10 @@ func newTestApp(t *testing.T, opts Options) (Model, *stubStore) {
 	}
 	m, err := newModel(context.Background(), st, opts)
 	require.NoError(t, err)
-	// Give the models a real size, as the first WindowSizeMsg would.
-	tm, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
-	return tm.(Model), st
+	// Give the models a real size, as the first WindowSizeMsg would, and let
+	// an opened session finish its first layout.
+	tm, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	return settleAppFind(t, tm.(Model), cmd), st
 }
 
 func TestApp_DefaultStartsInList(t *testing.T) {

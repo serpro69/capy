@@ -149,6 +149,12 @@ type Entry struct {
 	// message that places text after a call. Text parts are TrimSpace'd and
 	// non-empty; thinking blocks are not parts.
 	Parts []Part
+	// Commentary marks a message the platform recorded as interim progress
+	// rather than an answer (Codex: a message whose phase is exactly
+	// "commentary"). An absent, unknown or malformed phase leaves it false, and
+	// Claude records none. Only the viewer reads it: it is kept out of JSON, and
+	// the scanner and the exports treat the entry like any other.
+	Commentary bool `json:"-"`
 
 	// --- EntryToolResult ---
 
@@ -204,6 +210,10 @@ func (p Part) IsCall() bool { return p.Call != nil }
 
 // ToolCall is a tool invocation inside an assistant message.
 type ToolCall struct {
+	// PhysicalLine lets the viewer interleave Codex calls with recorded edits.
+	// Nil uses the merged entry's line (Claude). Line zero is a real record.
+	PhysicalLine *int `json:"-"`
+
 	// ID is the platform's call id (Claude tool_use.id, Codex call_id). May be
 	// empty; only non-empty ids participate in result correlation.
 	ID string

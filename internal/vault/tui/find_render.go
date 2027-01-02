@@ -8,7 +8,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/serpro69/capy/internal/vault"
@@ -27,7 +26,6 @@ type findProjection struct {
 	transcript renderedTranscript
 	rows       []findRow
 	lineRows   []int
-	viewport   viewport.Model // immutable prepared content; copy before scrolling
 	// Detail rows retain the owner's corpus ordinals while their displayed
 	// transcript contains just one message (for copy and marker consumers).
 	messageOffset int
@@ -98,22 +96,25 @@ func wrapFindLine(ctx context.Context, line findLine, width int, emit func(start
 	return ctx.Err()
 }
 
-func buildFindProjection(ctx context.Context, c *findCorpus, messages []vault.TranscriptMessage, platform vault.Platform, st Styles, width int) (*findProjection, error) {
-	return buildFindTargetProjection(ctx, c, messages, platform, st, width, -1)
+func buildFindProjection(ctx context.Context, c *findCorpus, messages []vault.TranscriptMessage, platform vault.Platform, st Styles, width int, shown visibility) (*findProjection, error) {
+	return buildFindTargetProjection(ctx, c, messages, platform, st, width, -1, shown)
 }
 
-// A negative detail ordinal renders the owner. Otherwise both original fields
-// of that tool are mapped, without rebuilding or renumbering the owner's corpus.
-func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []vault.TranscriptMessage, platform vault.Platform, st Styles, width, detail int) (*findProjection, error) {
+// A negative detail ordinal renders the owner under shown. Its hidden lines
+// stay in the corpus and get no row. Otherwise both original fields of that
+// tool are mapped, without rebuilding or renumbering the owner's corpus. A
+// detail is one message at ordinal zero, shown whatever the preferences hide,
+// so shown must carry no owner reveal.
+func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []vault.TranscriptMessage, platform vault.Platform, st Styles, width, detail int, shown visibility) (*findProjection, error) {
 	p := &findProjection{width: width, lineRows: make([]int, len(c.lines)), detail: detail >= 0}
 	if p.detail {
 		p.messageOffset = detail
 		msg := messages[detail]
 		msg.Collapsed = false
 		messages = []vault.TranscriptMessage{msg}
+		shown.detail = true
 	}
-	p.transcript.messages = messages
-	p.transcript.msgRowStart = make([]int, len(messages))
+	p.transcript = newTranscriptLayout(platform, messages, shown)
 	for i := range p.lineRows {
 		p.lineRows[i] = -1
 	}
@@ -121,12 +122,27 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 		p.transcript.rows = append(p.transcript.rows, ansi.Truncate(text, max(1, width), ""))
 		p.rows = append(p.rows, findRow{line: -1})
 	}
-	li := sort.Search(len(c.lines), func(i int) bool { return c.lines[i].position.message >= p.messageOffset })
-	for mi, msg := range messages {
+	for ei, element := range p.transcript.elements {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		p.transcript.msgRowStart[mi] = len(p.rows)
+		if element.hidden {
+			p.transcript.skip(ei)
+			continue
+		}
+		mi := element.message
+		msg := messages[mi]
+		first := p.transcript.begin(ei)
+		if element.header {
+			// A header is synthetic: it has a row and a marker and no line.
+			row, _ := st.groupRows(p.transcript.groups[element.group-1], width)
+			p.transcript.markers = append(p.transcript.markers, groupMarker(element.group-1))
+			structural(row)
+			if element.closes {
+				structural("")
+			}
+			continue
+		}
 		switch {
 		case msg.Collapsed:
 			p.transcript.markers = append(p.transcript.markers, mi)
@@ -136,12 +152,30 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 				p.transcript.markers = append(p.transcript.markers, mi)
 			}
 			structural(st.MarkerOpenable.Render("▸ subagent"))
-		default:
-			structural(st.transcriptMessageHeader(msg, platform))
+		case first:
+			structural(st.transcriptMessageHeader(msg, platform, shown.prefs, width))
 		}
-		for li < len(c.lines) && c.lines[li].position.message == mi+p.messageOffset {
-			line := c.lines[li]
-			if !line.hidden || p.detail {
+		// Parts start at canonical line boundaries. Only the corpus is
+		// ordinal-sorted, so seek there even when a later call follows an edit.
+		// The calls inside a run of prose paint nothing: map the prose alone.
+		for part := element.first; part == element.first || part < element.limit; part++ {
+			pos := findPosition{message: mi + p.messageOffset}
+			end := len(msg.Body)
+			if element.limit != 0 {
+				if msg.Parts[part].Call && part != element.first {
+					continue
+				}
+				pos.field, pos.offset, end = findBody, msg.Parts[part].Start, msg.Parts[part].End
+			}
+			li := sort.Search(len(c.lines), func(i int) bool { return !c.lines[i].position.before(pos) })
+			for ; li < len(c.lines) && c.lines[li].position.message == pos.message; li++ {
+				line := c.lines[li]
+				if element.limit != 0 && line.position.offset > end {
+					break
+				}
+				if line.hidden && !p.detail {
+					continue
+				}
 				p.lineRows[li] = len(p.rows)
 				err := wrapFindLine(ctx, line, max(1, width-2), func(start, end int, text string) {
 					p.rows = append(p.rows, findRow{li, start, end})
@@ -151,13 +185,11 @@ func buildFindTargetProjection(ctx context.Context, c *findCorpus, messages []va
 					return nil, err
 				}
 			}
-			li++
 		}
-		structural("")
+		if element.closes {
+			structural("")
+		}
 	}
-	// SetContent measures every row; do this once per scope/width, off Update.
-	p.viewport = viewport.New(max(1, width), 1)
-	p.viewport.SetContent(p.transcript.content())
 	return p, ctx.Err()
 }
 
@@ -180,6 +212,12 @@ func (p *findProjection) rowForPosition(c *findCorpus, position findPosition) in
 	if position.field == 0 && message >= 0 && message < len(p.transcript.msgRowStart) {
 		return p.transcript.msgRowStart[message]
 	}
+	// A group header is a row without a line. Where these rows have no such
+	// header, its first member's element stands for it.
+	if position.field == findGroup && message >= 0 && message < len(p.transcript.msgRowStart) {
+		position.message = message
+		return p.transcript.rowForAnchor(position)
+	}
 	li := sort.Search(len(c.lines), func(i int) bool {
 		line := c.lines[i]
 		end := line.position
@@ -192,8 +230,12 @@ func (p *findProjection) rowForPosition(c *findCorpus, position findPosition) in
 		}
 		return p.rowForHit(findHit{li, position.offset, position.offset})
 	}
+	// A line without a row is hidden. Its place is its own element's: the
+	// last row of the nearest visible element before it, which for a hidden
+	// call is not the row its message starts on.
 	if message >= 0 && message < len(p.transcript.msgRowStart) {
-		return p.transcript.msgRowStart[message]
+		position.message = message
+		return p.transcript.rowForAnchor(position)
 	}
 	return 0
 }
@@ -207,8 +249,9 @@ func (p *findProjection) positionForRow(c *findCorpus, row int) findPosition {
 			return pos
 		}
 	}
-	mi := max(0, sort.Search(len(p.transcript.msgRowStart), func(i int) bool { return p.transcript.msgRowStart[i] > row })-1)
-	return findPosition{message: mi + p.messageOffset}
+	pos := p.transcript.anchorAt(row)
+	pos.message += p.messageOffset
+	return pos
 }
 
 func findLineStyle(st Styles, msg vault.TranscriptMessage, line string) lipgloss.Style {

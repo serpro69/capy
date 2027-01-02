@@ -191,10 +191,15 @@ func TestProjectPresentation_NarrowTerminal(t *testing.T) {
 					if override {
 						sess.ProjectOverride = &vault.SessionProject{CustomProject: &project}
 					}
-					v := newViewerModel(DefaultStyles(), 160, 12).loadSession(sess, files).setSize(width, 12)
-					assert.LessOrEqual(t, displayWidth(v.header()), width)
-					assert.LessOrEqual(t, displayWidth(v.View()), width)
-					assert.LessOrEqual(t, len(strings.Split(v.View(), "\n")), 12)
+					// The rows of the earlier width are clipped until their
+					// reflow applies, and fit afterwards too.
+					held := newViewerModel(DefaultStyles(), 160, 12).loadSession(sess, files).setSize(width, 12)
+					for _, v := range []viewerModel{held, reflowed(t, held)} {
+						assert.LessOrEqual(t, displayWidth(v.header()), width)
+						assert.LessOrEqual(t, displayWidth(v.View()), width)
+						assert.LessOrEqual(t, len(strings.Split(v.View(), "\n")), 12)
+					}
+					v := reflowed(t, held)
 					r := vault.SearchResult{Project: sess.EffectiveProject(), ProjectPath: sess.ProjectPath, Title: "title", Snippet: "needle"}
 					if override {
 						r.CustomProject = &project

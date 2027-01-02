@@ -99,13 +99,19 @@ func matchFindFuzzy(ctx context.Context, text string, query []rune) ([]findHit, 
 	return append([]findHit(nil), spans[:matched]...), score - int64(leading+gaps+trailing), nil
 }
 
-func findFuzzy(ctx context.Context, c *findCorpus, query string) ([]findFuzzyHit, error) {
+// foldFindQuery prepares a query for matchFindFuzzy.
+func foldFindQuery(query string) []rune {
 	runes := []rune(query)
-	if len(runes) > 256 {
-		return nil, ctx.Err()
-	}
 	for i := range runes {
 		runes[i] = findFold(runes[i])
+	}
+	return runes
+}
+
+func findFuzzy(ctx context.Context, c *findCorpus, query string) ([]findFuzzyHit, error) {
+	runes := foldFindQuery(query)
+	if len(runes) > 256 {
+		return nil, ctx.Err()
 	}
 	hits := make([]findFuzzyHit, 0)
 	for i, line := range c.lines {

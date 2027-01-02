@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/serpro69/capy/internal/vault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -375,10 +376,13 @@ func TestApp_ProjectEditorLayoutAndHelp(t *testing.T) {
 	m = press(t, m, "esc", "/")
 	m.search.results = []vault.SearchResult{{SessionUUID: st.sessions[0].UUID}}
 	assert.Contains(t, m.View(), "ctrl+g project")
+	// The reader lists the key in its help, in a transcript and in a detail.
+	const listed = `(?m)^  ctrl\+g +set the project of the session$`
 	m = press(t, m, "enter")
-	assert.Contains(t, m.View(), "ctrl+g project")
+	assert.Regexp(t, listed, ansi.Strip(strings.Join(m.viewer.helpRows(), "\n")))
 	m = press(t, m, "]", "enter")
-	assert.Contains(t, m.View(), "ctrl+g project")
+	require.True(t, m.viewer.inDetail())
+	assert.Regexp(t, listed, ansi.Strip(strings.Join(m.viewer.helpRows(), "\n")))
 	m = press(t, m, "ctrl+g")
 	m.renameInput.SetValue(strings.Repeat("界", 300))
 	st.projectErr = errors.New("cannot save")

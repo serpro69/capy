@@ -32,7 +32,7 @@ internal/
   sqliteutil/       Shared SQLite open/recovery: canary query, corruption classification, backup
   store/            SQLite FTS5 knowledge base: schema, indexing, search, cleanup, encryption, migration
   vault/            Session vault: verbatim archival, FTS5 search (per-line + chunk), discovery, import, cross-machine merge; sole session store (ADR-027)
-  vault/tui/        Interactive TUI for vault browsing, search, and session viewing (bubbletea)
+  vault/tui/        Interactive TUI for vault browsing, search, and reading conversations (bubbletea; Markdown through glamour)
   version/          Build-time version injection via ldflags
 ```
 
@@ -79,13 +79,12 @@ internal/
 export CAPY_DB_KEY=test-key-for-development   # required for knowledge store tests
 export CAPY_VAULT_KEY=test-key                # required for vault tests
 make build                                    # CGO_ENABLED=1, -tags fts5
-make build-glamour                            # + opt-in glamour TUI markdown (-tags fts5,glamour)
+make build-glamour                            # alias of build, which renders TUI Markdown
 make test                                     # all tests
 make test-race                                # with race detector
 make test-integration                         # uncached executor/execution, fts5,integration, serial packages
 make test-integration-race                    # same native suites with race detector
 go test -tags fts5 -count=1 ./internal/<pkg>/... # single package
-go test -tags fts5,glamour ./internal/vault/tui/... # glamour-tagged TUI subset
 ```
 
 ### Benchmarks

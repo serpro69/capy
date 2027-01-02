@@ -322,10 +322,11 @@ jobs:
           CAPY_DB_KEY: ci-test-key-at-least-32-characters-long!!
           CAPY_VAULT_KEY: ci-vault-key-at-least-32-characters-long!!
 
-  # The vault TUI's glamour markdown renderer is behind `-tags glamour`; the
-  # default build above never compiles it. Exercise the tagged path here so it
-  # can't bit-rot, and assert the build tag actually toggles linkage.
-  glamour:
+  # Markdown in the vault TUI ships in the standard build, and the reader is
+  # tested in both of its rendering modes by the job above. This job builds with
+  # the release's tags and checks that the renderer is linked, not what it
+  # draws. build-glamour, which once added it, must stay the same build.
+  markdown:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -334,21 +335,16 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - run: go vet -tags fts5,glamour ./internal/vault/tui/...
-
-      - run: CGO_ENABLED=1 go test -tags fts5,glamour -race ./internal/vault/tui/...
-        env:
-          CAPY_DB_KEY: ci-test-key-at-least-32-characters-long!!
-          CAPY_VAULT_KEY: ci-vault-key-at-least-32-characters-long!!
-
-      - name: Assert build tag toggles glamour linkage
+      - name: Assert the standard build links the Markdown renderer
         run: |
-          CGO_ENABLED=1 go build -tags fts5 -o capy-default ./cmd/capy/
-          CGO_ENABLED=1 go build -tags fts5,glamour -o capy-glamour ./cmd/capy/
-          if go tool nm capy-default | grep -qi glamour; then
-            echo "::error::default build unexpectedly links glamour"; exit 1
-          fi
-          if ! go tool nm capy-glamour | grep -qi glamour; then
-            echo "::error::glamour build does not link glamour"; exit 1
-          fi
-          echo "linkage OK: default excludes glamour, -tags glamour includes it"
+          CGO_ENABLED=1 go build -trimpath -tags fts5 -o capy-release ./cmd/capy/
+          go tool nm capy-release > symbols.txt
+          for package in charmbracelet/glamour yuin/goldmark alecthomas/chroma; do
+            if ! grep -qF "github.com/$package" symbols.txt; then
+              echo "::error::the standard build does not link $package"; exit 1
+            fi
+          done
+          make build && mv capy capy-build
+          make build-glamour
+          cmp capy-build capy
+          echo "linkage OK: one build, with the Markdown renderer"

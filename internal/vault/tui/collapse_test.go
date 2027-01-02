@@ -37,7 +37,7 @@ func collapseSession(t *testing.T, body string) viewerModel {
 		toolResultLine(body),
 	)
 	sess := vault.Session{UUID: "abc1234567", Title: "collapse test", RawJSONL: main}
-	return newViewerModel(DefaultStyles(), 80, 24).loadSession(sess, nil)
+	return reflowed(t, fullToolsViewer(80, 24).loadSession(sess, nil))
 }
 
 // bigBody returns a body with more than collapseToolResultLines lines. 30 is
@@ -152,7 +152,7 @@ func TestViewer_ExcludedToolResultCollapsesRegardlessOfSize(t *testing.T) {
 		toolResultLine("package main"),
 	)
 	sess := vault.Session{UUID: "def1234567", RawJSONL: main}
-	v := newViewerModel(DefaultStyles(), 80, 24).loadSession(sess, nil)
+	v := fullToolsViewer(80, 24).loadSession(sess, nil)
 
 	require.Len(t, v.active.markers, 1, "an excluded Read result collapses even when tiny")
 	row := v.active.rowForMarker(0)

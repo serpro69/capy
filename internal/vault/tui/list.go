@@ -446,6 +446,19 @@ func (m listModel) Update(msg tea.Msg) (listModel, tea.Cmd) {
 	return m, cmd
 }
 
+// step moves the highlight to the next session, or to the previous one for a
+// negative number of rows: a session is as many rows high as a wheel step
+// covers (wheelStep).
+func (m listModel) step(rows int) listModel {
+	switch {
+	case rows < 0:
+		m.list.CursorUp()
+	case rows > 0:
+		m.list.CursorDown()
+	}
+	return m
+}
+
 func (m listModel) View() string {
 	body := m.list.View()
 	if m.filtering {

@@ -62,7 +62,7 @@ func findReferenceMessages() []vault.TranscriptMessage {
 			hidden[i] = line(group%3 == 0)
 		}
 		messages = append(messages, vault.TranscriptMessage{Role: vault.RoleTool, SourceLine: group*2 + 1,
-			Collapsed: true, Diff: group%3 == 0, ToolSummary: fmt.Sprintf("Read /fixture/%03d needle08", group), Body: strings.Join(hidden, "\n")})
+			Collapsed: true, Edit: group%3 == 0, Diff: group%3 == 0, ToolSummary: fmt.Sprintf("Read /fixture/%03d needle08", group), Body: strings.Join(hidden, "\n")})
 	}
 	return messages
 }
@@ -127,7 +127,7 @@ func BenchmarkFindProjection(b *testing.B) {
 		b.Fatal(err)
 	}
 	for b.Loop() {
-		if _, err := buildFindProjection(b.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99); err != nil {
+		if _, err := buildFindProjection(b.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99, visibility{}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -139,7 +139,7 @@ func BenchmarkFindHighlight(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	p, err := buildFindProjection(b.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99)
+	p, err := buildFindProjection(b.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99, visibility{})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -193,7 +193,10 @@ func submitFindLatency(t *testing.T, cmd tea.Cmd, output chan<- findResultMsg) {
 
 func finishFindLatency(t *testing.T, m Model, output <-chan findResultMsg, submit func(tea.Cmd)) Model {
 	t.Helper()
-	deadline := time.NewTimer(10 * time.Second)
+	// This catches work that never ends. How long an interaction may take is
+	// measureFindLatency's to say: a layout of megabytes of prose takes
+	// seconds, and more on a busy host.
+	deadline := time.NewTimer(time.Minute)
 	defer deadline.Stop()
 	for m.viewer.find.running != (findWorkID{}) || m.viewer.find.pending != nil {
 		select {
@@ -204,7 +207,7 @@ func finishFindLatency(t *testing.T, m Model, output <-chan findResultMsg, submi
 		case <-t.Context().Done():
 			t.Fatal(t.Context().Err())
 		case <-deadline.C:
-			t.Fatal("search controller did not retire")
+			t.Fatal("the search or layout worker did not retire")
 		}
 	}
 	if m.viewer.find.err != "" {
@@ -224,7 +227,23 @@ func stepFindLatency(t *testing.T, m Model, msg tea.Msg) Model {
 
 func measureFindLatency(t *testing.T, name string, operation func() time.Duration) {
 	t.Helper()
-	timings := make([]time.Duration, 100)
+	if slowest := observeLatency(t, name, operation); slowest > 100*time.Millisecond {
+		t.Errorf("%s exceeded the 100 ms gate: %v", name, slowest)
+	}
+}
+
+// observeLatency logs 100 samples of an operation and returns the slowest. It
+// applies no limit: measureFindLatency does that for an interaction.
+func observeLatency(t *testing.T, name string, operation func() time.Duration) time.Duration {
+	t.Helper()
+	slowest, _ := sampleLatency(t, name, 100, operation)
+	return slowest
+}
+
+// sampleLatency logs n samples and returns the slowest and the mean allocation.
+func sampleLatency(t *testing.T, name string, n int, operation func() time.Duration) (time.Duration, uint64) {
+	t.Helper()
+	timings := make([]time.Duration, n)
 	var allocated uint64
 	for i := range timings {
 		var before, after runtime.MemStats
@@ -239,12 +258,10 @@ func measureFindLatency(t *testing.T, name string, operation func() time.Duratio
 		allocated += after.TotalAlloc - before.TotalAlloc
 	}
 	sort.Slice(timings, func(i, j int) bool { return timings[i] < timings[j] })
-	t.Logf("%-22s n=100 median=%8.3fms p95=%8.3fms max=%8.3fms bytes/op=%d", name,
-		float64(timings[49])/float64(time.Millisecond), float64(timings[94])/float64(time.Millisecond),
-		float64(timings[99])/float64(time.Millisecond), allocated/100)
-	if timings[99] > 100*time.Millisecond {
-		t.Errorf("%s exceeded the 100 ms gate: %v", name, timings[99])
-	}
+	t.Logf("%-22s n=%d median=%8.3fms p95=%8.3fms max=%8.3fms bytes/op=%d", name, n,
+		float64(timings[(n+1)/2-1])/float64(time.Millisecond), float64(timings[(n*95+99)/100-1])/float64(time.Millisecond),
+		float64(timings[n-1])/float64(time.Millisecond), allocated/uint64(n))
+	return timings[n-1], allocated / uint64(n)
 }
 
 func TestFindLatency(t *testing.T) {
@@ -378,7 +395,7 @@ func TestFindStress(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p, err := buildFindProjection(t.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99)
+			p, err := buildFindProjection(t.Context(), c, messages, vault.PlatformClaudeCode, DefaultStyles(), 99, visibility{})
 			if err != nil {
 				t.Fatal(err)
 			}

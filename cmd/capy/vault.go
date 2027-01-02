@@ -66,8 +66,8 @@ Requires CAPY_VAULT_KEY (the vault DB is encrypted at rest).`,
 		newVaultImportCmd(env),
 		newVaultReindexCmd(env),
 		newVaultListCmd(env, launchTUI),
-		newVaultSearchCmd(env),
-		newVaultShowCmd(env),
+		newVaultSearchCmd(env, launchTUI),
+		newVaultShowCmd(env, launchTUI),
 		newVaultBriefCmd(env),
 		newVaultStatsCmd(env),
 		newVaultCheckpointCmd(env),
@@ -362,7 +362,7 @@ are left untouched.`,
 // list
 // ---------------------------------------------------------------------------
 
-func newVaultListCmd(env *vaultEnv, launch func(*cobra.Command, *vaultEnv, tui.Options) error) *cobra.Command {
+func newVaultListCmd(env *vaultEnv, launch tuiLauncher) *cobra.Command {
 	var filters vault.ListOptions
 	var platformFlag string
 	var jsonOut bool
@@ -416,6 +416,7 @@ roots/all and S toggles sub-agents only. The other launch filters stay active.`,
 	cmd.Flags().BoolVar(&filters.ChildrenOnly, "children-only", false, "list only sub-agent sessions")
 	cmd.Flags().IntVar(&filters.Limit, "limit", 50, "max matching sessions (0 = unlimited; omitted: 50 plain, unlimited in TUI)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "output JSON")
+	addNoMouseFlag(cmd)
 	return cmd
 }
 
@@ -469,7 +470,7 @@ func sessionTitleCell(s vault.Session) string {
 // search
 // ---------------------------------------------------------------------------
 
-func newVaultSearchCmd(env *vaultEnv) *cobra.Command {
+func newVaultSearchCmd(env *vaultEnv, launch tuiLauncher) *cobra.Command {
 	var (
 		raw     bool
 		project string
@@ -485,7 +486,7 @@ func newVaultSearchCmd(env *vaultEnv) *cobra.Command {
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if tuiRequested(cmd) {
-				return launchTUI(cmd, env, tui.Options{Mode: "search", Query: strings.Join(args, " "), List: vault.ListOptions{Project: project}})
+				return launch(cmd, env, tui.Options{Mode: "search", Query: strings.Join(args, " "), List: vault.ListOptions{Project: project}})
 			}
 			afterT, err := parseDateFlag(after, false)
 			if err != nil {
@@ -528,6 +529,7 @@ func newVaultSearchCmd(env *vaultEnv) *cobra.Command {
 	cmd.Flags().StringVar(&before, "before", "", "only matches on or before this date (YYYY-MM-DD)")
 	cmd.Flags().IntVar(&limit, "limit", 20, "max results")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "output JSON")
+	addNoMouseFlag(cmd)
 	return cmd
 }
 
@@ -570,7 +572,7 @@ func searchPlatformCell(r vault.SearchResult) string {
 // show
 // ---------------------------------------------------------------------------
 
-func newVaultShowCmd(env *vaultEnv) *cobra.Command {
+func newVaultShowCmd(env *vaultEnv, launch tuiLauncher) *cobra.Command {
 	var format string
 	cmd := &cobra.Command{
 		Use:   "show <session-id>",
@@ -578,7 +580,7 @@ func newVaultShowCmd(env *vaultEnv) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if tuiRequested(cmd) {
-				return launchTUI(cmd, env, tui.Options{Mode: "view", SessionID: args[0]})
+				return launch(cmd, env, tui.Options{Mode: "view", SessionID: args[0]})
 			}
 			format = strings.ToLower(format)
 			if format != "text" && format != "markdown" && format != "json" {
@@ -620,6 +622,7 @@ func newVaultShowCmd(env *vaultEnv) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&format, "format", "text", "output format: text|markdown|json")
+	addNoMouseFlag(cmd)
 	return cmd
 }
 
@@ -1832,6 +1835,15 @@ func tuiRequested(cmd *cobra.Command) bool {
 	return v
 }
 
+// addNoMouseFlag declares the mouse opt-out of a command that has a TUI.
+// runVaultTUI reads it.
+func addNoMouseFlag(cmd *cobra.Command) {
+	cmd.Flags().Bool("no-mouse", false, "with --tui, leave the mouse to the terminal")
+}
+
+// tuiLauncher opens the TUI for a command: launchTUI, or a stub in tests.
+type tuiLauncher func(*cobra.Command, *vaultEnv, tui.Options) error
+
 // launchTUI opens the vault store and runs the interactive bubbletea UI for the
 // read/browse commands (list/search/show). The store is probed via Open() first
 // so a wrong key or corrupt DB surfaces as a normal error rather than after the
@@ -1847,6 +1859,7 @@ func runVaultTUI(cmd *cobra.Command, env *vaultEnv, opts tui.Options, run func(c
 	if err := st.Open(cmd.Context()); err != nil {
 		return err
 	}
+	opts.NoMouse, _ = cmd.Flags().GetBool("no-mouse")
 	opts.ResolveRememberDeletions = func() (bool, error) {
 		cfg, err := vaultConfigForCommand(cmd)
 		return cfg.RememberDeletions, err

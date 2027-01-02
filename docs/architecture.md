@@ -1629,7 +1629,7 @@ not verification of the live filesystem. Both produce unified-diff *text*
 (kept in package `vault`); `viewerToolMessage` (`transcript.go`) turns a `Diff` into
 the marker (a `Diff` wins over an empty body), and the `tui` package owns the *color*
 (`render.go` `renderDiffBody`: `+` green / `-` red / `@@` cyan), which bypasses the
-build-tagged `renderBody`/glamour seam so a diff is never markdown-mangled. The marker
+`renderMarkdownBody`/glamour path so a diff is never markdown-mangled. The marker
 shows a `(+a −b)` stat instead of a line count. A diff tool whose result carries no
 diff falls back to the plain success body. To extend the diff-view to another tool
 (e.g. `MultiEdit`), add it to `diffResultTools`. The FTS exclusion is versioned
@@ -1677,7 +1677,9 @@ headed `Tool input`, using the existing tool target/frame and Markdown bypass.
 
 Only the owning body receives `SourceAnchor`. Within the latest source-line
 group at or before a global hit, `rowForLine` prefers that body; unmarked groups
-keep the last-message rule. Local find and return retain ordinal/byte identities,
+keep the last-message rule. The group is found before filtering. A hidden one is
+revealed if the line is its own. A record the viewer omits lands on an earlier group
+and reveals nothing. Local find and return retain ordinal/byte identities,
 and all composed bodies join the immutable find corpus once. Copy includes the
 full selected body; raw view still opens the containing archive. Both build
 variants use the same policy. No stored bytes, schema, reader/index version,
@@ -1698,8 +1700,10 @@ not a sidecar, and the viewer owns no store handle — so `openFocusedMarker` re
 `openChildAction(uuid)` and the root `Model` (`app.go`) loads the child through
 `dataStore`, pushes the current viewer onto `viewerStack` as a `viewerFrame`, and pops
 it on back navigation, restoring its search and reading position (an unarchived child is a transient status line, not an
-error). To add a new openable kind, touch `renderTranscript`'s marker branch +
-`markerRowFor` (`render.go`) and `openFocusedMarker`'s role switch (`viewer.go`).
+error). To add a new openable kind, touch the marker branches of `layoutTranscript`
+and `isMarker` (`render.go`), its place in the filter and in tool groups
+(`readerPrefs.shows`, `isToolActivity` in `visibility.go`) and `openFocusedMarker`'s
+role switch (`viewer.go`).
 `transcriptMessages` is TUI-only and kept separate from `displayMessages` precisely so
 a viewer-only change cannot perturb the static `show` output.
 
@@ -1713,14 +1717,16 @@ carriage return that ends a line, writes ESC as `\x1b`) and `EscapeField` for
 single-line metadata. Neither removes anything, so colour codes in tool output
 show as text. They are applied where text becomes output, not in the model:
 
-- TUI: `wrapBody` (every body and diff row, and before glamour), `singleLine`
+- TUI: `wrapBody` (every body and diff row), `renderMarkdownBody` (before
+  glamour), `singleLine`
   (marker labels and headings), `oneLine` (titles, snippets, status),
   `shortID`, `displayPath` and the project helpers. The parsed messages keep the
   archived text, which copy and find use; find and the raw view escape in their
   own renderers (`findGlyph`, `rawDisplayText`).
-- The optional Markdown renderer decodes character references after input
-  escaping. `renderBody` falls back to escaped source for control-producing
-  numeric references. `safeMarkdownOutput` checks the complete styled result
+- The Markdown renderer decodes character references after input
+  escaping. `renderMarkdownBody` falls back to escaped source for
+  control-producing numeric references, also one that the renderer would join
+  from pieces inside a strikethrough (`joinsControl`). `safeMarkdownOutput` checks the complete styled result
   before splitting it into rows. Only numeric SGR codes, tabs and line breaks
   may accompany printable text. Clipboard writes go through `requestCopy`,
   which checks stderr independently of stdout before sending OSC-52.
@@ -1734,18 +1740,16 @@ show as text. They are applied where text becomes output, not in the model:
 
 Restore skips a sidecar whose stored name contains a control character.
 
-**Viewer invariant — one rendered row is exactly one viewport line.**
-`renderTranscript` builds a `[]rows` slice joined with `"\n"`, and the bubbletea
-viewport splits that string back on `"\n"`. The entire scroll/anchor layer
-(`msgRowStart`, `rowForMarker`, `rowForLine`/`lineForRow`, and `focusMarker`'s
-`SetYOffset`) treats the row index and the viewport line index as the same number,
-so it holds only while no row carries an embedded newline. Body rows are safe —
-`wrapBody`/`renderDiffBody` split per line — but a **marker** row `Render`s a label
-that can contain newlines (a subagent launch label falls back to the multi-line
-Task `prompt`), so marker rows are flattened through `singleLine` (`render.go`). A
-multi-line row silently shifts every later row's true line below its recorded
-`msgRowStart`; the symptom is `]`/`[` scrolling the focused marker off-screen
-(regressed once, June 2026). Any new `rows` producer must emit single-line rows.
+**Viewer invariant — one rendered row is exactly one window line.**
+`layoutTranscript` builds a slice of rows, and the window (`readerViewport`) paints
+the ones it holds. Scroll bounds, `msgRowStart`, `rowForMarker`, `rowForLine` and
+`lineForRow` all count rows, so they hold only while no row carries a newline. Body
+rows are safe: `wrapBody` and `renderDiffBody` split per line. A **marker** label can
+contain newlines (a subagent launch label falls back to the multi-line Task
+`prompt`), so marker rows are flattened through `singleLine` (`render.go`). A
+multi-line row silently shifts every later row below its recorded position. The
+symptom is `]`/`[` scrolling the focused marker off-screen (regressed once, June
+2026). Any new producer of rows must emit single-line rows.
 
 ### Codex sessions
 
@@ -1851,8 +1855,8 @@ into a path or an argument must apply the same validators.
 
 **Display.** `Platform.ShortID` shows 12 characters for Codex ids (UUIDv7 prefixes
 collide at 8) and 8 for Claude wherever the CLI or MCP prints a short id; the TUI
-already truncates at 12. Assistant headings use `Platform.DisplayName()`
-(`Claude`/`Codex`); every other surface — `list`, the `show` header, `search`,
+already truncates at 12. The viewer's header, the assistant headings of its plain
+find view and those of `show` use `Platform.DisplayName()` (`Claude`/`Codex`); every other surface — `list`, the `show` header, `search`,
 `--json`, MCP hit meta lines (`· <token>[ · child of <short id>]`, `renderVaultHit`),
 `stats`, `doctor` — prints the **stored token** (`claude-code`/`codex`), the value
 `--platform` accepts. `capy doctor` and
@@ -1867,7 +1871,7 @@ strings-only `platform.CheckVaultPlatforms` — `internal/platform` must not imp
 
 `ApplyDelete` takes an immediate write transaction and rechecks every exact UUID and effective project before mutating any rows. A missing or reassigned target invalidates the whole plan. Title edits and transcript growth preserve eligibility. Even a one-time deletion followed by reimport of the same UUID in the same effective project qualifies. The writer never reruns the selection, so a later child survives. Bounded SQL groups share one commit for all archive rows, sidecars, overrides, three search indexes and any deletion records and reader-version stamp. A failure in any group rolls back every group. A CLI output failure after commit reports the committed count.
 
-The TUI reconciles marks against the accepted list across pages. It snapshots that membership on opening review, then uses it to label added descendants outside the list. Each toggle requests a fresh plan. A request sequence discards superseded replies, and confirmation waits until the current preview reaches terminal output. On a stale result, the viewer reloads and reconciles marks before another review. On commit it clears deleted rows and marks, invalidates old search replies and reruns an active query independently of the list reload. It retains the committed count and any refresh error until the renderer writes the complete status or the viewer reports it after terminal teardown. [Operator workflow](reference/vault.md#mark-and-delete-in-the-viewer)
+The TUI reconciles marks against the accepted list across pages. It snapshots that membership on opening review, then uses it to label added descendants outside the list. Each toggle requests a fresh plan. A request sequence discards superseded replies, and confirmation waits until the current preview reaches terminal output. On a stale result, the viewer reloads and reconciles marks before another review. On commit it clears deleted rows and marks, invalidates old search replies and reruns an active query independently of the list reload. It retains the committed count and any refresh error until the renderer writes the complete status or the viewer reports it after terminal teardown. [Operator workflow](reference/vault.md#mark-and-delete-in-the-session-list)
 
 **Remembered deletions.** By default the transaction records each reviewed UUID and its effective project. Any retained pair excludes that UUID from disk imports, startup sweeps and live merges. Import checks the UUID after discovery and selection, before reading the transcript or sidecars. Writers recheck in their transaction, including index rebuilds, location hints and metadata-only updates. A remembered UUID yields `excluded / deleted`. A planned update whose parent disappeared after a one-time local delete yields `skipped / session disappeared` before any child write. `vault.remember_deletions = false` affects only the creation of records by future local deletes.
 
@@ -1926,7 +1930,8 @@ source-line diagnostic, and terminal controls/invalid UTF-8 display as escapes.
 Formatting and viewport preparation run in a cancellable Bubble Tea command,
 with a sequence guard rejecting stale results. The formatted content is kept only
 while raw mode is open. The previous screen and child-session stack stay suspended;
-return restores them, rewrapping the transcript only if the terminal changed size.
+return restores them, and lays the transcript out again only if the terminal
+changed size.
 Horizontal scrolling makes long strings accessible without altering JSON escapes.
 The view reads existing `GetSession`/sidecar bytes and performs no archive writes.
 
@@ -1951,9 +1956,10 @@ snippets from full-line matches and keeps the selected row reachable.
 
 `find_render.go` maps original bytes through grapheme-aware wrapping and escaped
 control text. Search bypasses glamour and labels the view “find · plain text” in
-both builds. Selected exact text has ASCII brackets on each affected row; a fuzzy
+both rendering modes. Selected exact text has ASCII brackets on each affected row; a fuzzy
 selection brackets its first-to-last matched span, and `>` marks the picker row.
-Corpus/projection caches are immutable and keyed by scope and width. Highlighting
+The caches are immutable. The corpus belongs to its scope and outlives a change of width
+or filter. A projection also depends on the width and the visibility. Highlighting
 does not rewrap, and resize retains occurrence identity. Clearing returns to the
 normal renderer at the containing message.
 
@@ -1979,13 +1985,88 @@ These paths use no store search, archive write, external process or persisted
 query history, and need no reindex. Existing global FTS and raw JSONL modes keep
 their separate contracts.
 
-The viewer's markdown rendering upgrades from plain word-wrap to styled
-[glamour](https://github.com/charmbracelet/glamour) output when built with the
-optional `glamour` build tag (`make build-glamour` / `-tags fts5,glamour`) — a
-`//go:build glamour` vs `!glamour` `renderBody` seam (`render_glamour.go` /
-`render_default.go`), kept off the default build so it links no extra dependency. A
-CI linkage guard asserts the default binary excludes glamour symbols and the tagged
-binary includes them.
+### Conversation reader
+
+The viewer (`internal/vault/tui/`) shows a filtered conversation over the
+complete list of canonical messages. Filters, groups, search, jumps and copy all
+refer to canonical positions, never to rows. [User guide](reference/vault.md#read-a-conversation),
+[feature design](feat/wip/vault-tui-reading-experience/design.md).
+
+**Elements and visibility.** `TranscriptMessage.Parts` records the prose and calls
+of an assistant body as byte spans. `reader_parts.go` turns messages and parts into
+`displayElement`s in physical order: a Codex call stands at its own line, also
+where an edit event separates two calls of one entry, and Claude keeps its merged
+snapshot order. An element is an edit by `TranscriptMessage.Edit`, which the
+decoders set from recorded evidence, never by a tool's name. `visibility`
+records the filter a layout was built with: the root model's `readerPrefs`, the
+frame's opened tool groups and at most one temporary `reveal`. A hidden element
+keeps its place and has no row, so a hidden edit still separates two groups.
+Search runs over every canonical message. It reveals the selected match or opens
+its detail, and never changes a preference. Global results resolve their source
+line before filtering.
+
+**Drafts and final layouts.** `draftTranscript` runs on Update and uses the escaped
+source in place of Markdown, so the first frame never waits for the renderer and
+never shows hidden text. `ensureLayout` (`reflow.go`) compares the rows on screen
+with those the frame wants, by width, visibility and mode, and queues a final
+layout. That runs on the frame's one worker, which the in-session search shares
+(`viewer_find.go`): one job running and one replaceable job waiting. Only Update
+installs a result, at the element and row the reader has reached by then
+(`land`). Filters apply on their key. Where rows must wait for the worker, as in a
+committed search, those just hidden are left out of the frame, focus and copy
+(`concealed`, `windowRows`).
+
+**Rows.** An element has one set of rows at a time. `bodyForm` says whether they are
+text no mode changes, escaped source, rendered, or the source of a failed
+rendering, and so which layouts can reuse them. A hidden element keeps
+its rows for as long as they would serve: until the width changes, and for prose
+until the mode does. Trailing padding is removed from rendered rows.
+The rows hold the text an element owns, and rows of structure such as headings and a
+prompt's top and bottom border. `paintRow` (`conversation.go`) adds what stands
+beside the text for the visible window only: a prompt's side borders, the `●` / `·`
+cues, the times of assistant messages and the focus. User and assistant prose leaves the first two cells
+blank for them (`proseGutter`). `arrange` decides which elements have a heading, a
+cue, a time or a blank row after them. Copy reads the archived text of the top
+row's owner, so nothing painted is ever copied. The plain find view has a heading
+for every message instead, which uses `Platform.DisplayName()`.
+
+**Markdown.** [glamour](https://github.com/charmbracelet/glamour)
+(`renderMarkdownBody` in `render_glamour.go`) renders user and assistant prose in
+the reader's own styles. `m` switches to the plain source. The standard build links
+the renderer, which adds about 10 MB and 9 ms of package initialization to every
+start, hooks included. `make build-glamour` is an alias of `make build`. A CI step
+asserts the linkage. `planMarkdown` (`markdown_blocks.go`) parses the document
+first and cuts it into prose, which goes to glamour, and code blocks and tables,
+which never do. `codeRows` keeps one row for each line of code and highlights blocks of
+up to 1,024 lines and 64 KiB (`highlightedRows`). `tableRows` draws aligned
+tables with the inline markup of their cells. It stores the blanks between cells as
+a length (`gap`), so a wide column costs no padding. A message with HTML outside
+code and tables is shown as its escaped source, since glamour drops the tags. A
+document whose tables could take more than 65,536 cells below their headers is not
+parsed and is shown as its escaped source (`maxTableCells`): the parser makes a cell
+for every declared column of every row, so a few kilobytes could otherwise take
+gigabytes. Some prose, such as a very long word, still costs the renderer far more
+than its size. That runs in the worker and cannot be interrupted.
+
+**Wide regions.** Code blocks and tables are recorded with the layout as
+`wideSpan`s. Each has a horizontal offset that belongs to the frame's rows and is
+dropped with them. `h` and `l` move every region in the window within its own
+bounds (`pan.go`).
+
+**Jumps.** `navIndex` lists the prompts and edits of a transcript once, when it is
+opened. A jump sets the frame's `goal`, and `landOnGoal` puts it on the first row
+whenever rows are installed or the height changes, so a target the last page clamps
+is still the start of the next jump. The reader's own scroll gives the goal up. A
+jump from a committed search puts the normal rows back on its key (`leaveFind`).
+
+**Overlays.** The prompt list (`outline.go`) and the help (`overlay.go`) stand over
+the frame, take every key and change nothing behind them, so closing one restores
+nothing. Mouse reporting is off: selection stays with the terminal.
+
+The opt-in latency and memory checks run with `CAPY_FIND_BENCH=1`
+(`reader_bench_test.go`, `reader_large_bench_test.go`, `find_bench_test.go`,
+`find_lifecycle_bench_test.go`). Every
+interaction has a limit of 100 ms on a transcript of 10,000 lines.
 
 ## Configuration
 

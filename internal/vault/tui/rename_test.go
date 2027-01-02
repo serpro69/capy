@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/serpro69/capy/internal/vault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -379,7 +380,9 @@ func TestApp_RenameHelpAdvertised(t *testing.T) {
 	next, _ := m.Update(keyMsg("enter"))
 	m = next.(Model)
 	require.Equal(t, modeView, m.mode)
-	assert.Contains(t, m.View(), "e rename")
+	help := ansi.Strip(strings.Join(m.viewer.helpRows(), "\n"))
+	assert.Regexp(t, `(?m)^  e +rename the session$`, help)
+	assert.Contains(t, ansi.Strip(m.View()), "? help", "the footer names the key that lists it")
 
 	// Search help (needs results for the results-footer help line).
 	next, _ = m.Update(keyMsg("q"))
@@ -572,7 +575,7 @@ func TestApp_RenameFromSubagentDetailTargetsOwningSession(t *testing.T) {
 	next, _ = m.Update(keyMsg("enter"))
 	m = next.(Model)
 	require.True(t, m.viewer.inDetail(), "the subagent detail is open")
-	assert.Contains(t, m.View(), "e rename", "the detail view's help advertises rename too")
+	assert.Regexp(t, `(?m)^  e +rename the session$`, ansi.Strip(strings.Join(m.viewer.helpRows(), "\n")), "the detail view's help advertises rename too")
 
 	next, _ = m.Update(keyMsg("e"))
 	m = next.(Model)

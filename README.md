@@ -213,21 +213,27 @@ Add `--tui` to `vault list`, `search`, or `show` for interactive browsing. Proje
 | `f` in the list | Filter by title, project, or UUID. |
 | `m` / `a` / `A` in the list | Toggle the highlighted mark, mark all matches across pages, or clear all marks. |
 | `x` in the list | Review marked sessions. Before confirming with `y`, use `d` to toggle descendants or Escape to cancel. |
-| `]` / `[`, then `enter` in the viewer | Select and open a collapsed tool result or diff. |
+| `?` in the viewer | Show every key that works in the current view. |
+| `t` / `d` / `p` in the viewer | Show or hide tool activity (off, grouped, full), edits and progress notes. |
+| `o`, `{` / `}` in the viewer | List the prompts, or go to the previous or next one. |
+| `(` / `)` in the viewer | Go to the previous or next edit. |
+| `]` / `[`, then `enter` in the viewer | Select and open an edit, a subagent, a tool group or a long tool result. |
+| `h` / `l` in the viewer | Move wide code and tables sideways. |
 | `/` in the viewer | Find exact, case-sensitive text; `n` / `N` move between matches. |
 | `ctrl+f` in the viewer | Find a line with fuzzy matching. |
 | `v` | Inspect the archived raw JSONL. |
 | `e` (`ctrl+e` in search) | Rename a session. |
 | `ctrl+g` | Change its project label. |
-| `c` in the viewer | Copy the current message. |
+| `m` in the viewer | Switch between rendered Markdown and its plain source. |
+| `c` in the viewer | Copy the message, call, result or edit at the top of the window. |
 | `r` / `R` | Restore / resume a session. |
 | `esc` / `q` outside query editing | Esc clears active find before going back; `q` goes back immediately. |
 
-Viewer search includes collapsed tool content; it does not search unopened child sessions. For styled Markdown in user and assistant messages, build with `make build-glamour`. The [vault reference](docs/reference/vault.md) covers advanced filters, exports, navigation, and environment variables.
+A transcript opens on the conversation, with user and assistant messages rendered as Markdown. Tool calls, their results and system messages are hidden until you ask for them. Viewer search finds hidden and collapsed text too, but not unopened child sessions. See [Read a conversation](docs/reference/vault.md#read-a-conversation) for the viewer, and the rest of the vault reference for filters, exports and environment variables.
 
 #### Codex edits and executable inputs
 
-Codex patches appear as expandable file-change groups with paths, counts, and diffs. Failed, declined, incomplete, and unconfirmed changes are labelled accordingly; archived evidence does not verify the current filesystem. Long executable inputs also collapse into markers and can be read or searched without executing them. Existing archives gain this presentation when reopened, without reimport or reindexing. See the [marker reference](docs/reference/vault.md#codex-edit-and-input-markers) for exact labels and their meaning.
+Codex patches appear as expandable file-change groups with paths, counts, and diffs. Failed, declined, incomplete, and unconfirmed changes are labelled accordingly; archived evidence does not verify the current filesystem. Long executable inputs also collapse into markers, which `t` shows. They can be read or searched without executing them. Existing archives gain this presentation when reopened, without reimport or reindexing. See the [marker reference](docs/reference/vault.md#codex-edit-and-input-markers) for exact labels and their meaning.
 
 ### Restore and resume
 
